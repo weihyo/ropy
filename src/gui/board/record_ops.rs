@@ -221,6 +221,7 @@ impl RopyBoard {
                         board.apply_history_snapshot(snapshot, cx);
                         cx.notify();
                     }
+                    Err(error) if crate::demo::active(cx) => crate::demo::fail(cx, error),
                     Err(error) => tracing::warn!(%error, "failed to reload display snapshot"),
                 }
             });

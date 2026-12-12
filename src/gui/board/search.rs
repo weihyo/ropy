@@ -131,6 +131,7 @@ fn render_search_field(
         .p(px(2.0))
         .child(
             Input::new(&board.search_input)
+                .id("history-search")
                 .aria_label(t!("search_records"))
                 .appearance(false)
                 .flex_1()

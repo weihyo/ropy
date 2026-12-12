@@ -6524,6 +6524,7 @@ dependencies = [
  "clipboard-win",
  "dirs 7.0.0",
  "enigo",
+ "futures-channel",
  "futures-lite",
  "global-hotkey",
  "gpui-kit",

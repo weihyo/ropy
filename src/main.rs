@@ -14,6 +14,8 @@ pub mod clipboard;
 pub mod config;
 /// Shared application constants.
 pub mod constants;
+/// Developer-only interactive demo and startup guard.
+pub mod demo;
 /// GPUI windowing, rendering, and interaction.
 pub mod gui;
 rust_i18n::i18n!("assets/locales", fallback = "en");
@@ -30,14 +32,17 @@ pub mod utils;
 pub mod promo;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(ready) = benchmark::parse(&std::env::args_os().skip(1).collect::<Vec<_>>())? {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if demo::try_run(&args).map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+
+    if let Some(ready) = benchmark::parse(&args)? {
         benchmark::run(ready)?;
         return Ok(());
     }
 
-    if let Some(command) =
-        promo::PromoCommand::parse(&std::env::args_os().skip(1).collect::<Vec<_>>())?
-    {
+    if let Some(command) = promo::PromoCommand::parse(&args)? {
         command.run()?;
         return Ok(());
     }
@@ -55,8 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     #[cfg(target_os = "linux")]
-    let Some(instance) = linux::Instance::start(std::env::args_os().any(|arg| arg == "--show"))?
-    else {
+    let Some(instance) = linux::Instance::start(args.iter().any(|arg| arg == "--show"))? else {
         return Ok(());
     };
 

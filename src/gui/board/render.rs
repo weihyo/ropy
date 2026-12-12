@@ -21,6 +21,21 @@ use crate::{
 
 impl Render for RopyBoard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let body = self.render_board(window, cx);
+        if crate::demo::ready(cx) {
+            return gpui_kit::div()
+                .id("demo-ready")
+                .test_support()
+                .size_full()
+                .child(body)
+                .into_any_element();
+        }
+        body
+    }
+}
+
+impl RopyBoard {
+    fn render_board(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let mut base = v_flex()
             .id("ropy-board")
             .track_focus(&self.focus_handle)
@@ -86,7 +101,7 @@ impl Render for RopyBoard {
             );
         }
 
-        let body: AnyElement = match self.active_panel {
+        match self.active_panel {
             ActivePanel::Settings => base
                 .on_key_down(cx.listener(Self::on_settings_key_down))
                 .child(render_settings_content(self, cx))
@@ -122,13 +137,9 @@ impl Render for RopyBoard {
                 .child(render_search_input(self, window, cx))
                 .child(self.render_records_list(window, cx))
                 .into_any_element(),
-        };
-
-        body
+        }
     }
-}
 
-impl RopyBoard {
     fn render_history_feedback(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         match self.history_mutation {
             super::record_ops::HistoryMutationState::Running => {

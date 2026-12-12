@@ -278,6 +278,7 @@ fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> imp
         .gap_1()
         .child(
             record_button
+                .disabled(crate::demo::active(cx))
                 .xsmall()
                 .compact()
                 .icon(Icon::empty().path("icons/hotkey-record.svg"))
@@ -299,6 +300,7 @@ fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> imp
                 .xsmall()
                 .compact()
                 .icon(Icon::empty().path("icons/check.svg"))
+                .disabled(crate::demo::active(cx))
                 .accessibility_label(t!("settings_hotkey_save"))
                 .tooltip(t!("settings_hotkey_save"))
                 .on_click(cx.listener(|board, _, window, cx| {
@@ -310,6 +312,7 @@ fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> imp
         );
     settings_control(
         Input::new(&board.settings_editor.settings_activation_key_input)
+            .disabled(crate::demo::active(cx))
             .aria_label(t!("settings_activation_key"))
             .border_color(border_color)
             .suffix(actions),
@@ -505,23 +508,31 @@ fn render_clear_history_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
 
 fn render_open_dirs_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let log_button = Button::new("open-log-button")
+        .disabled(crate::demo::active(cx))
         .small()
         .ghost()
         .border_1()
         .border_color(cx.theme().border)
         .label(t!("settings_open_log"))
-        .on_click(cx.listener(|_, _, _, _| {
+        .on_click(cx.listener(|_, _, _, cx| {
+            if crate::demo::active(cx) {
+                return;
+            }
             let log_dir = crate::utils::logging::log_dir();
             crate::utils::open_in_file_manager(&log_dir);
         }));
 
     let config_button = Button::new("open-config-button")
+        .disabled(crate::demo::active(cx))
         .small()
         .ghost()
         .border_1()
         .border_color(cx.theme().border)
         .label(t!("settings_open_config"))
-        .on_click(cx.listener(|_, _, _, _| {
+        .on_click(cx.listener(|_, _, _, cx| {
+            if crate::demo::active(cx) {
+                return;
+            }
             if let Ok(config_dir) = crate::config::Settings::config_dir() {
                 crate::utils::open_in_file_manager(&config_dir);
             }

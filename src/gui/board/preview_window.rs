@@ -881,12 +881,14 @@ impl RopyBoard {
 
 enum Content {
     Text {
+        record_id: u64,
         title: SharedString,
         details: SharedString,
         lines: Arc<Vec<SharedString>>,
         scroll: ListState,
     },
     Image {
+        record_id: u64,
         path: PathBuf,
         load: ImageLoad,
     },
@@ -967,6 +969,7 @@ impl PreviewWindow {
                 _ => ImageLoad::Failed,
             };
             Content::Image {
+                record_id: record.id,
                 path: PathBuf::from(record.content),
                 load,
             }
@@ -992,6 +995,7 @@ impl PreviewWindow {
                 .collect();
             let scroll = ListState::new(lines.len(), ListAlignment::Top, px(200.));
             Content::Text {
+                record_id: record.id,
                 title: title.into_owned().into(),
                 details: details.into(),
                 lines: Arc::new(lines),
@@ -1046,7 +1050,7 @@ impl PreviewWindow {
                     .child(Scrollbar::vertical(scroll))
                     .into_any_element()
             }
-            Content::Image { path, load } => {
+            Content::Image { path, load, .. } => {
                 let source = path.clone();
                 let load = *load;
                 // Canvas uses resolved geometry so header/font scaling and resizing
@@ -1117,7 +1121,29 @@ impl PreviewWindow {
 }
 
 impl PreviewWindow {
-    fn render_header(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    // The preview can change records without changing windows. Do not signal
+    // an image as ready merely because the dimensions and canvas are known.
+    fn demo_target(&self, window: &mut Window, cx: &mut App) -> gpui_kit::ElementId {
+        match &self.content {
+            Content::Text { record_id, .. } => ("preview-record", *record_id).into(),
+            Content::Image {
+                load: ImageLoad::Failed,
+                ..
+            } => "preview-load-error".into(),
+            Content::Image {
+                record_id, path, ..
+            } => {
+                let image = gpui_kit::Resource::Path(path.clone().into());
+                match window.use_asset::<gpui_kit::ImgResourceLoader>(&image, cx) {
+                    Some(Ok(_)) => ("preview-record", *record_id).into(),
+                    Some(Err(_)) => "preview-load-error".into(),
+                    None => "preview-loading".into(),
+                }
+            }
+        }
+    }
+
+    fn render_header(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let (title, details): (SharedString, SharedString) = match &self.content {
             Content::Text { title, details, .. } => (title.clone(), details.clone()),
             Content::Image { load, .. } => {
@@ -1133,6 +1159,15 @@ impl PreviewWindow {
                 (t!("preview_image").into_owned().into(), details.into())
             }
         };
+        let heading = div().font_weight(gpui_kit::FontWeight::MEDIUM).child(title);
+        let heading = if crate::demo::active(cx) {
+            heading
+                .id(self.demo_target(window, cx))
+                .test_support()
+                .into_any_element()
+        } else {
+            heading.into_any_element()
+        };
         div()
             .id("preview-header")
             .test_support()
@@ -1145,7 +1180,7 @@ impl PreviewWindow {
             .border_b_1()
             .border_color(cx.theme().border)
             .text_xs()
-            .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(title))
+            .child(heading)
             .child(
                 div()
                     .id("preview-details")
@@ -1235,7 +1270,7 @@ impl PreviewWindow {
 }
 
 impl Render for PreviewWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let image_content = matches!(self.content, Content::Image { .. });
         div()
             .id("preview-root")
@@ -1274,7 +1309,7 @@ impl Render for PreviewWindow {
                     cx.stop_propagation();
                 }
             }))
-            .child(self.render_header(cx))
+            .child(self.render_header(window, cx))
             .child(
                 div()
                     .id("preview-canvas")

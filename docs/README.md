@@ -22,6 +22,7 @@ Start with the [English README](../README.md) or [中文 README](../README.zh-CN
 | Evaluate the native preview window on Wayland | [Native preview popup on Wayland](wayland-preview-window.md) |
 | Choose tests, reproduce CI, or collect native regression evidence | [Testing](testing.md) |
 | Capture isolated promotional screenshots on macOS | [Promotional screenshots](promo-screenshots.md) |
+| Exercise the history popup, settings and preview with disposable data | [Interactive demo and GPUI Kit Driver](gpui-kit-driver.md) |
 | Maintain documentation and verify its facts | [Contributing: maintain documentation](../CONTRIBUTING.md#maintain-documentation) |
 
 ## Validate and release

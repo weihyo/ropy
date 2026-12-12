@@ -222,6 +222,10 @@ impl RopyBoard {
                     return;
                 }
                 this.dismiss_preview(cx);
+                // A simulated acknowledgement must never trigger a native paste.
+                if crate::demo::active(cx) {
+                    return;
+                }
                 match mode {
                     ConfirmMode::CopyToClipboard => {
                         if !this.pinned {

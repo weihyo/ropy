@@ -375,6 +375,7 @@ const fn preview_surface(role: ColorRole) -> (ColorRole, ColorRole) {
 
 fn theme_menu(busy: bool, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let owner = cx.entity().downgrade();
+    let isolated = crate::demo::active(cx);
     Button::new("themes-more")
         .ghost()
         .label(t!("themes_more"))
@@ -384,14 +385,18 @@ fn theme_menu(busy: bool, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
             let folder = owner.clone();
             let reload = owner.clone();
             menu.item(
-                PopupMenuItem::new(t!("themes_export")).on_click(move |_, window, cx| {
-                    let _ = export.update(cx, |board, cx| board.export_theme(window, cx));
-                }),
+                PopupMenuItem::new(t!("themes_export"))
+                    .disabled(isolated)
+                    .on_click(move |_, window, cx| {
+                        let _ = export.update(cx, |board, cx| board.export_theme(window, cx));
+                    }),
             )
             .item(
-                PopupMenuItem::new(t!("themes_open_folder")).on_click(move |_, window, cx| {
-                    let _ = folder.update(cx, |board, cx| board.open_themes_folder(window, cx));
-                }),
+                PopupMenuItem::new(t!("themes_open_folder"))
+                    .disabled(isolated)
+                    .on_click(move |_, window, cx| {
+                        let _ = folder.update(cx, |board, cx| board.open_themes_folder(window, cx));
+                    }),
             )
             .item(
                 PopupMenuItem::new(t!("themes_reload")).on_click(move |_, _, cx| {

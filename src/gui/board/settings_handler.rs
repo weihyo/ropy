@@ -124,7 +124,9 @@ impl RopyBoard {
             return;
         }
 
-        if let Err(error) = Self::sync_autostart_state_for(next_value) {
+        if !crate::demo::active(cx)
+            && let Err(error) = Self::sync_autostart_state_for(next_value)
+        {
             tracing::warn!(error = ?error, "failed to sync auto-start state");
             if let Err(rollback_error) = Self::persist_settings_update(cx, |settings| {
                 settings.autostart.enabled = previous_value;

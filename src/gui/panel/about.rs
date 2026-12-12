@@ -2,7 +2,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     Context, ImageSource, Resource, StatefulInteractiveElement,
     component::{
-        ActiveTheme, Icon, Sizable,
+        ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex, v_flex,
     },
@@ -29,9 +29,11 @@ fn render_social_link_button(
     icon: Icon,
     tooltip: String,
     url: &'static str,
+    disabled: bool,
 ) -> impl IntoElement {
     div().rounded_md().p_1().child(
         Button::new(id)
+            .disabled(disabled)
             .ghost()
             .icon(icon)
             .accessibility_label(tooltip.clone())
@@ -109,6 +111,7 @@ pub(crate) fn render_about_content(
                     // License
                     .child(
                         Button::new("license-button")
+                            .disabled(crate::demo::active(cx))
                             .small()
                             .ghost()
                             .label(t!("about_license"))
@@ -127,12 +130,14 @@ pub(crate) fn render_about_content(
                                 Icon::empty().path("icons/github.svg").size(px(32.0)),
                                 t!("about_github_tooltip").into_owned(),
                                 GITHUB_URL,
+                                crate::demo::active(cx),
                             ))
                             .child(render_social_link_button(
                                 "xiaohongshu-button",
                                 Icon::empty().path("icons/xiaohongshu.svg").size(px(32.0)),
                                 t!("about_xiaohongshu_tooltip").into_owned(),
                                 XIAOHONGSHU_URL,
+                                crate::demo::active(cx),
                             )),
                     ),
             ),
@@ -219,6 +224,7 @@ fn render_update_section(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl
         | UpdateStatus::RolledBack
         | UpdateStatus::Error(_) => Some(
             Button::new("update-check-button")
+                .disabled(crate::demo::active(cx))
                 .small()
                 .ghost()
                 .label(t!("update_check_now"))

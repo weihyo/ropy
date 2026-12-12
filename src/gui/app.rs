@@ -54,17 +54,18 @@ impl AssetSource for Assets {
     }
 }
 
-/// Create the main application window.
-///
-/// The window is always created hidden — Ropy is a tray-resident clipboard
-/// manager and is only revealed by the global hotkey or the tray menu,
-/// regardless of how the process was launched.
+pub(crate) struct OpenedPopup {
+    pub(crate) handle: WindowHandle<Root>,
+    pub(crate) board: Entity<RopyBoard>,
+}
+
+/// Normal startup keeps the popup hidden. The interactive demo has no tray.
 pub(crate) fn create_window(
     cx: &mut App,
     shared_records: SharedRecords,
     last_copy: Arc<Mutex<CopyTracker>>,
     copy_tx: async_channel::Sender<crate::clipboard::CopyRequest>,
-) -> Task<gpui_kit::Result<WindowHandle<Root>>> {
+) -> Task<gpui_kit::Result<OpenedPopup>> {
     open_window(cx, move |window, cx| {
         cx.new(|cx| RopyBoard::new(shared_records, last_copy, copy_tx, window, cx))
     })
@@ -73,7 +74,7 @@ pub(crate) fn create_window(
 pub(crate) fn reopen_window(
     cx: &mut App,
     board: Entity<RopyBoard>,
-) -> Task<gpui_kit::Result<WindowHandle<Root>>> {
+) -> Task<gpui_kit::Result<OpenedPopup>> {
     open_window(cx, move |window, cx| {
         board.update(cx, |board, cx| board.attach_window(window, cx));
         board
@@ -83,7 +84,7 @@ pub(crate) fn reopen_window(
 fn open_window(
     cx: &mut App,
     build_board: impl FnOnce(&mut Window, &mut App) -> Entity<RopyBoard> + 'static,
-) -> Task<gpui_kit::Result<WindowHandle<Root>>> {
+) -> Task<gpui_kit::Result<OpenedPopup>> {
     let bounds = Bounds::centered(None, default_window_size(), cx);
     #[cfg(target_os = "linux")]
     if let Some(rules) = cx.try_global::<crate::linux::hyprland::PopupRules>()
@@ -92,25 +93,32 @@ fn open_window(
         tracing::warn!(%error, "failed to prepare Hyprland floating popup");
     }
     let window_opacity_percent = GlobalSettings::read(cx, |s| s.window.opacity_percent);
-    cx.open_window(
+    let opening = gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             kind: WindowKind::PopUp,
             app_id: Some("com.ropy.app".into()),
             titlebar: None,
-            show: false,
+            show: crate::demo::active(cx),
             window_background: background_appearance_for_opacity(window_opacity_percent),
             ..Default::default()
         },
+        cx,
         move |window, cx| {
             window.set_window_title(MAIN_WINDOW_TITLE);
             apply_current_theme(window, cx, window_opacity_percent);
             apply_window_opacity(window, window_opacity_percent);
 
-            let view = build_board(window, cx);
-            cx.new(|cx| Root::new(view, window, cx))
+            build_board(window, cx)
         },
-    )
+    );
+    cx.spawn(async move |_| {
+        let (handle, board) = opening.await?;
+        let handle = handle
+            .downcast::<Root>()
+            .ok_or_else(|| gpui_kit::private::anyhow::anyhow!("expected a Kit popup root"))?;
+        Ok(OpenedPopup { handle, board })
+    })
 }
 
 #[cfg(test)]

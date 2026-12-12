@@ -449,6 +449,18 @@ mod tests {
         })
     }
 
+    fn reopen_hotkey_board(
+        cx: &gpui_kit::TestAppContext,
+        board: &gpui_kit::Entity<crate::gui::board::RopyBoard>,
+    ) -> gpui_kit::AnyWindowHandle {
+        crate::gui::app::wait_for_test_window(cx, |cx| {
+            crate::gui::app::reopen_window(cx, board.clone())
+        })
+        .expect("reopen board")
+        .handle
+        .into()
+    }
+
     fn open_hotkey_board(
         cx: &gpui_kit::TestAppContext,
         directory: &std::path::Path,
@@ -581,11 +593,7 @@ mod tests {
                 cx.update_window(handle, |_, window, _| window.remove_window())
                     .expect("close window");
                 cx.run_until_parked();
-                handle = crate::gui::app::wait_for_test_window(cx, |cx| {
-                    crate::gui::app::reopen_window(cx, board.clone())
-                })
-                .expect("reopen board")
-                .into();
+                handle = reopen_hotkey_board(cx, &board);
             }
             cx.update_window(handle, |_, window, cx| {
                 board.update(cx, |board, cx| {
@@ -691,11 +699,8 @@ mod tests {
             .expect("complete registration");
         cx.run_until_parked();
         cx.update(|cx| assert!(!board.read(cx).settings_editor.hotkey.saving));
-        let handle = crate::gui::app::wait_for_test_window(cx, |cx| {
-            crate::gui::app::reopen_window(cx, board.clone())
-        })
-        .expect("reopen board");
-        cx.update_window(handle.into(), |_, window, cx| {
+        let handle = reopen_hotkey_board(cx, &board);
+        cx.update_window(handle, |_, window, cx| {
             board.update(cx, |board, cx| {
                 assert_eq!(board.resolve_activation_key_input(cx), "ctrl+shift+v");
                 assert!(!board.has_pending_hotkey(cx));

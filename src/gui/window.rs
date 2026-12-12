@@ -6,6 +6,8 @@
 
 use std::cfg_select;
 
+use super::app::OpenedPopup;
+
 use gpui_kit::{
     App, AppContext, AsyncApp, Context, Entity, Global, Window, WindowHandle, component::Root,
 };
@@ -55,21 +57,8 @@ struct Popup {
 impl Global for Popup {}
 
 impl Popup {
-    fn install(
-        handle: WindowHandle<Root>,
-        lifetime: PopupLifetime,
-        show_on_start: bool,
-        cx: &mut App,
-    ) {
-        let Some(board) = handle.read(cx).ok().and_then(|root| {
-            root.view()
-                .clone()
-                .downcast::<super::board::RopyBoard>()
-                .ok()
-        }) else {
-            tracing::error!("failed to retain popup state");
-            return;
-        };
+    fn install(popup: OpenedPopup, lifetime: PopupLifetime, show_on_start: bool, cx: &mut App) {
+        let OpenedPopup { handle, board } = popup;
         cx.set_global(Self {
             handle: Some(handle),
             board,
@@ -92,7 +81,7 @@ impl Popup {
 /// Retain the board independently of a native window. GPUI's Wayland backend
 /// does not hide/remap a surface, so dismissal closes that window instead.
 pub(crate) fn install(
-    handle: WindowHandle<Root>,
+    popup: OpenedPopup,
     platform: &std::rc::Rc<dyn gpui_kit::Platform>,
     show_on_start: bool,
     cx: &mut App,
@@ -101,7 +90,8 @@ pub(crate) fn install(
     let _ = platform;
     #[cfg(target_os = "linux")]
     let activation = if crate::linux::is_wayland() {
-        handle
+        popup
+            .handle
             .update(cx, |_, window, _| {
                 crate::linux::activation::Activation::new(window, platform.clone())
             })
@@ -124,9 +114,9 @@ pub(crate) fn install(
         }
         _ => PopupLifetime::Resident,
     };
-    Popup::install(handle, lifetime, show_on_start, cx);
+    Popup::install(popup, lifetime, show_on_start, cx);
     #[cfg(target_os = "linux")]
-    if cx.has_global::<Popup>() {
+    {
         cx.global_mut::<Popup>().activation = activation;
     }
 }
@@ -166,7 +156,7 @@ pub(crate) fn with_window(
             let popup = cx.global_mut::<Popup>();
             let actions = popup.opening.take().unwrap_or_default();
             match result {
-                Ok(handle) => {
+                Ok(OpenedPopup { handle, .. }) => {
                     popup.handle = Some(handle);
                     for action in actions {
                         action(handle, cx);
@@ -253,7 +243,7 @@ pub(crate) fn activate_from_hotkey(cx: &AsyncApp, token: Option<&str>) {
 /// Dismiss the active popup. Wayland destroys the native window; resident
 /// backends hide it through their platform API.
 pub(crate) fn hide_window<T>(window: &mut Window, cx: &Context<'_, T>, pinned: bool) {
-    if pinned {
+    if pinned || crate::demo::active(cx) {
         return;
     }
     if cx
@@ -391,22 +381,26 @@ mod tests {
     };
 
     fn install_hidden_test_popup(cx: &TestAppContext) {
+        install_hidden_test_popup_with_records(cx, Vec::new());
+    }
+
+    fn install_hidden_test_popup_with_records(cx: &TestAppContext, records: Vec<ClipboardRecord>) {
         let (copy_tx, _copy_rx) = async_channel::unbounded();
-        let handle = crate::gui::app::wait_for_test_window(cx, |cx| {
+        let popup = crate::gui::app::wait_for_test_window(cx, |cx| {
             gpui_kit::init(cx);
             cx.set_global(GlobalSettings::new(Settings::default()));
             cx.set_global(GlobalRepository::new(None));
             bind_application_keys(cx);
             crate::gui::create_window(
                 cx,
-                Arc::new(RwLock::new(Vec::new())),
+                Arc::new(RwLock::new(records)),
                 Arc::new(Mutex::new(CopyTracker::default())),
                 copy_tx,
             )
         })
         .unwrap();
         cx.update(|cx| {
-            Popup::install(handle, PopupLifetime::Transient, false, cx);
+            Popup::install(popup, PopupLifetime::Transient, false, cx);
         });
     }
 
@@ -560,22 +554,8 @@ mod tests {
                 )
             })
             .collect();
-        let (copy_tx, _copy_rx) = async_channel::unbounded();
-        let handle = crate::gui::app::wait_for_test_window(cx, |cx| {
-            gpui_kit::init(cx);
-            cx.set_global(GlobalSettings::new(Settings::default()));
-            cx.set_global(GlobalRepository::new(None));
-            bind_application_keys(cx);
-            crate::gui::create_window(
-                cx,
-                Arc::new(RwLock::new(records)),
-                Arc::new(Mutex::new(CopyTracker::default())),
-                copy_tx,
-            )
-        })
-        .unwrap();
+        install_hidden_test_popup_with_records(cx, records);
         cx.update(|cx| {
-            Popup::install(handle, PopupLifetime::Transient, false, cx);
             assert!(cx.windows().is_empty(), "startup must remain hidden");
             board(cx).unwrap().update(cx, |board, _| {
                 board.update_manager.status = UpdateStatus::Checking;
@@ -588,6 +568,12 @@ mod tests {
             cx.update(show);
             cx.run_until_parked();
             let handle = cx.read(window_handle).expect("visible popup");
+            cx.read(|cx| {
+                assert_eq!(
+                    handle.read(cx).unwrap().view().entity_id(),
+                    retained.entity_id()
+                );
+            });
             cx.update_window(handle.into(), |_, window, cx| {
                 assert_eq!(cx.windows().len(), 1, "only one popup may exist");
                 assert_eq!(board(cx).unwrap().entity_id(), retained.entity_id());
@@ -626,7 +612,15 @@ mod tests {
         cx.update(|cx| {
             let handle = window_handle(cx).unwrap();
             let input = retained.read(cx).search_input.entity_id();
-            Popup::install(handle, PopupLifetime::Transient, true, cx);
+            Popup::install(
+                OpenedPopup {
+                    handle,
+                    board: retained.clone(),
+                },
+                PopupLifetime::Transient,
+                true,
+                cx,
+            );
             show(cx);
             assert_eq!(
                 retained.read(cx).search_input.entity_id(),

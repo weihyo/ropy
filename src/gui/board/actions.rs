@@ -419,6 +419,10 @@ impl RopyBoard {
 
     fn dismiss_popup(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.dismiss_preview(cx);
+        if crate::demo::active(cx) {
+            window.remove_window();
+            return;
+        }
         self.clear_search(window, cx);
         hide_window(window, cx, self.pinned);
         if self.pinned {

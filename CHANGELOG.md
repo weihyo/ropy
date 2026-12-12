@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### New features
+
+- Add a debug-only `--demo` mode for trying history, settings and previews with disposable data and an in-memory clipboard.
+
 ## [0.7.5] - 2026-12-12
 
 ### Improvements

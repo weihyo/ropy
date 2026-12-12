@@ -19,12 +19,9 @@ impl UpdateManager {
     pub(super) fn new() -> Self {
         Self {
             status: UpdateStatus::Idle,
-            managed: matches!(
-                crate::updater::installation::Installation::current(),
-                Ok(crate::updater::installation::Installation::Managed)
-            ),
+            managed: false,
             release: None,
-            schedule: crate::updater::schedule::CheckSchedule::load(),
+            schedule: crate::updater::schedule::CheckSchedule::default(),
             restart_child: None,
         }
     }
@@ -52,6 +49,15 @@ impl UpdateManager {
 
 impl RopyBoard {
     pub(crate) fn start_update_checks(&mut self, cx: &mut Context<'_, Self>) {
+        if crate::demo::active(cx) {
+            return;
+        }
+        // Only normal startup may inspect an installation and its saved schedule.
+        self.update_manager.managed = matches!(
+            crate::updater::installation::Installation::current(),
+            Ok(crate::updater::installation::Installation::Managed)
+        );
+        self.update_manager.schedule = crate::updater::schedule::CheckSchedule::load();
         if crate::updater::transaction::take_rollback_notice() {
             self.update_manager.status = UpdateStatus::RolledBack;
         } else if crate::updater::transaction::is_staged() {
@@ -89,11 +95,13 @@ impl RopyBoard {
     }
 
     pub(crate) fn restart_after_update(&mut self, cx: &mut Context<'_, Self>) {
-        if !matches!(
-            self.update_manager.status,
-            UpdateStatus::ReadyToRestart
-                | UpdateStatus::Error(crate::updater::errors::UpdateFailure::Restart)
-        ) {
+        if crate::demo::active(cx)
+            || !matches!(
+                self.update_manager.status,
+                UpdateStatus::ReadyToRestart
+                    | UpdateStatus::Error(crate::updater::errors::UpdateFailure::Restart)
+            )
+        {
             return;
         }
         self.update_manager.status = UpdateStatus::Restarting;
@@ -122,7 +130,7 @@ impl RopyBoard {
     }
 
     pub(crate) fn check_for_update_async(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.update_manager.begin_check() {
+        if crate::demo::active(cx) || !self.update_manager.begin_check() {
             return;
         }
         cx.notify();
@@ -172,6 +180,9 @@ impl RopyBoard {
     }
 
     pub(crate) fn download_update(&mut self, cx: &mut Context<'_, Self>) {
+        if crate::demo::active(cx) {
+            return;
+        }
         let release = match &self.update_manager.status {
             UpdateStatus::Available(info) => info.clone(),
             UpdateStatus::Error(_) => match &self.update_manager.release {

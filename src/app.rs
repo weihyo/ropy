@@ -246,14 +246,14 @@ pub(crate) fn launch(#[cfg(target_os = "linux")] instance: crate::linux::Instanc
 
         let opening = crate::gui::create_window(cx, shared_records, last_copy.clone(), copy_tx);
         cx.spawn(async move |cx| {
-            let window_handle = opening.await.unwrap_or_else(|error| {
+            let popup = opening.await.unwrap_or_else(|error| {
                 tracing::error!(%error, "fatal: failed to create window");
                 std::process::exit(1);
             });
             cx.update(|cx| {
                 finish_startup(
                     cx,
-                    window_handle,
+                    popup,
                     last_copy,
                     settings.hotkey.activation_key,
                     &platform,
@@ -269,7 +269,7 @@ pub(crate) fn launch(#[cfg(target_os = "linux")] instance: crate::linux::Instanc
 
 fn finish_startup(
     cx: &mut App,
-    window_handle: gpui_kit::WindowHandle<gpui_kit::component::Root>,
+    popup: crate::gui::app::OpenedPopup,
     last_copy: Arc<Mutex<CopyTracker>>,
     activation_key: String,
     platform: &std::rc::Rc<dyn gpui_kit::Platform>,
@@ -287,36 +287,27 @@ fn finish_startup(
     let tray = crate::gui::start_tray_handler(cx);
     crate::gui::tray::TrayState::install(cx, tray);
 
-    let board_view = window_handle
-        .update(cx, |root, _, _cx| {
-            root.view().clone().downcast::<RopyBoard>().ok()
-        })
-        .ok()
-        .flatten();
+    let board = &popup.board;
+    board.update(cx, |board, _| {
+        board.set_hotkey_tx(hotkey_tx);
+    });
 
-    if let Some(board) = &board_view {
-        board.update(cx, |board, _| {
-            board.set_hotkey_tx(hotkey_tx);
-        });
-
-        board.update(cx, |board, cx| board.refresh_records_from_repository(cx));
-        board.update(cx, RopyBoard::start_update_checks);
-        cx.spawn(async move |cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(2))
-                .await;
-            if repository_ready && let Err(error) = crate::updater::transaction::confirm_startup() {
-                tracing::error!(%error, "failed to confirm updated application startup");
-            }
-        })
-        .detach();
-    } else {
-        tracing::error!("failed to downcast root view to RopyBoard");
-    }
+    board.update(cx, |board, cx| board.refresh_records_from_repository(cx));
+    board.update(cx, RopyBoard::start_update_checks);
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(2))
+            .await;
+        if repository_ready && let Err(error) = crate::updater::transaction::confirm_startup() {
+            tracing::error!(%error, "failed to confirm updated application startup");
+        }
+    })
+    .detach();
 
     #[cfg(target_os = "linux")]
     {
-        let _ = window_handle
+        let _ = popup
+            .handle
             .update(cx, |_, window, _| crate::gui::window::initialize(window))
             .map(|result| {
                 if let Err(error) = result {
@@ -328,7 +319,7 @@ fn finish_startup(
     let show_on_start = instance.show_on_start();
     #[cfg(not(target_os = "linux"))]
     let show_on_start = false;
-    crate::gui::window::install(window_handle, platform, show_on_start, cx);
+    crate::gui::window::install(popup, platform, show_on_start, cx);
     #[cfg(target_os = "linux")]
     instance.install(cx);
 }

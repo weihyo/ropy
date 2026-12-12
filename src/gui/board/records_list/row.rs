@@ -616,6 +616,8 @@ fn decorate_record_card(
         })
     })
     .id(("record", ctx.record.id))
+    .test_support()
+    .aria_selected(ctx.flags.is_selected())
     .on_click(move |event, window, cx| {
         if overlay_visible {
             return;

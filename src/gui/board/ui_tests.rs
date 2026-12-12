@@ -1340,9 +1340,7 @@ fn test_board_controls_expose_localized_accessible_names(cx: &mut TestAppContext
             assert_eq!(window.find(id).label(), Some(label.as_ref()), "{id}");
         }
         assert_eq!(
-            window
-                .find(("input", board.read(cx).search_input.entity_id()))
-                .label(),
+            window.find("history-search").label(),
             Some(t!("search_records").as_ref())
         );
         window.click("about-button", cx);
@@ -2437,7 +2435,8 @@ async fn test_copy_completion_from_closed_window_preserves_new_request(cx: &mut 
     let new_handle = cx
         .update(|cx| crate::gui::app::reopen_window(cx, board.clone()))
         .await
-        .unwrap();
+        .unwrap()
+        .handle;
     cx.update_window(new_handle.into(), |_, window, cx| {
         board.update(cx, |board, cx| board.confirm_record(window, cx, 0));
     })
@@ -2512,23 +2511,19 @@ fn test_native_activation_initializes_hidden_board(cx: &mut TestAppContext) {
         cx.set_global(GlobalRepository::new(None));
     });
     let (copy_tx, _copy_rx) = async_channel::unbounded();
-    let handle = crate::gui::app::wait_for_test_window(cx, |cx| {
-        crate::gui::create_window(
-            cx,
-            Arc::new(RwLock::new(vec![record(1)])),
-            Arc::new(Mutex::new(CopyTracker::default())),
-            copy_tx,
-        )
-    })
-    .unwrap();
+    let crate::gui::app::OpenedPopup { handle, board } =
+        crate::gui::app::wait_for_test_window(cx, |cx| {
+            crate::gui::create_window(
+                cx,
+                Arc::new(RwLock::new(vec![record(1)])),
+                Arc::new(Mutex::new(CopyTracker::default())),
+                copy_tx,
+            )
+        })
+        .unwrap();
     cx.update_window(handle.into(), |root, window, cx| {
-        let board = root.downcast::<gpui_kit::component::Root>().unwrap();
-        let board = board
-            .read(cx)
-            .view()
-            .clone()
-            .downcast::<RopyBoard>()
-            .unwrap();
+        let root = root.downcast::<gpui_kit::component::Root>().unwrap();
+        assert_eq!(root.read(cx).view().entity_id(), board.entity_id());
         assert!(!board.read(cx).activated, "startup must stay inactive");
         window.render_frame(cx);
         assert!(window.try_find("settings-button").is_none());
@@ -2538,14 +2533,7 @@ fn test_native_activation_initializes_hidden_board(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    cx.update_window(handle.into(), |root, window, cx| {
-        let root = root.downcast::<gpui_kit::component::Root>().unwrap();
-        let board = root
-            .read(cx)
-            .view()
-            .clone()
-            .downcast::<RopyBoard>()
-            .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
         assert!(board.read(cx).activated);
         window.render_frame(cx);
         assert!(window.find("settings-button").visible());
