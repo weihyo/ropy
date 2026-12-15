@@ -119,7 +119,7 @@ struct ActivationWindowGeometry {
 fn calculate_activation_window_geometry(
     work_area: MonitorWorkArea,
     logical_size: Size<Pixels>,
-    scale_factor: f32,
+    scale_factor: f64,
     frame_extents: WindowFrameExtents,
 ) -> ActivationWindowGeometry {
     let scale_factor = if scale_factor.is_finite() && scale_factor.is_sign_positive() {
@@ -131,14 +131,12 @@ fn calculate_activation_window_geometry(
         clippy::cast_possible_truncation,
         reason = "physical pixel sizes fit in i32 on every supported platform"
     )]
-    let client_width =
-        ((Into::<f32>::into(logical_size.width) * scale_factor).round() as i32).max(1);
+    let client_width = ((f64::from(logical_size.width) * scale_factor).round() as i32).max(1);
     #[expect(
         clippy::cast_possible_truncation,
         reason = "physical pixel sizes fit in i32 on every supported platform"
     )]
-    let client_height =
-        ((Into::<f32>::into(logical_size.height) * scale_factor).round() as i32).max(1);
+    let client_height = ((f64::from(logical_size.height) * scale_factor).round() as i32).max(1);
     let width = client_width + frame_extents.left + frame_extents.right;
     let height = client_height + frame_extents.top + frame_extents.bottom;
     let left = work_area.left + ((work_area.width() - width).max(0) / 2);
@@ -160,13 +158,13 @@ fn window_frame_extents(hwnd: *mut std::ffi::c_void) -> WindowFrameExtents {
             return WindowFrameExtents::default();
         }
 
-        let mut window_rect = std::mem::zeroed::<RECT>();
-        if GetWindowRect(hwnd, &mut window_rect) == 0 {
+        let mut window_rect = RECT::default();
+        if GetWindowRect(hwnd, &raw mut window_rect) == 0 {
             return WindowFrameExtents::default();
         }
 
-        let mut client_rect = std::mem::zeroed::<RECT>();
-        if GetClientRect(hwnd, &mut client_rect) == 0 {
+        let mut client_rect = RECT::default();
+        if GetClientRect(hwnd, &raw mut client_rect) == 0 {
             return WindowFrameExtents::default();
         }
 
@@ -178,8 +176,8 @@ fn window_frame_extents(hwnd: *mut std::ffi::c_void) -> WindowFrameExtents {
             x: client_rect.right,
             y: client_rect.bottom,
         };
-        if ClientToScreen(hwnd, &mut client_top_left) == 0
-            || ClientToScreen(hwnd, &mut client_bottom_right) == 0
+        if ClientToScreen(hwnd, &raw mut client_top_left) == 0
+            || ClientToScreen(hwnd, &raw mut client_bottom_right) == 0
         {
             return WindowFrameExtents::default();
         }
@@ -194,7 +192,7 @@ fn window_frame_extents(hwnd: *mut std::ffi::c_void) -> WindowFrameExtents {
 }
 
 #[cfg(target_os = "windows")]
-fn current_monitor_scale_factor(hwnd: *mut std::ffi::c_void) -> Option<f32> {
+fn current_monitor_scale_factor(hwnd: *mut std::ffi::c_void) -> Option<f64> {
     // SAFETY: see module-level note.
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     if monitor.is_null() {
@@ -205,19 +203,18 @@ fn current_monitor_scale_factor(hwnd: *mut std::ffi::c_void) -> Option<f32> {
     let mut dpi_y = 0;
     // SAFETY: `monitor` came from `MonitorFromWindow` above and out-pointers
     // address the locals just declared.
-    let status = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
-    if status == 0 && dpi_x > 0 && dpi_x == dpi_y {
-        return Some(dpi_x as f32 / USER_DEFAULT_SCREEN_DPI as f32);
-    }
-
-    // SAFETY: per-monitor DPI failed, fall back to the window-scoped query.
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    let effective_dpi = if dpi > 0 {
-        dpi
+    let status =
+        unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi_x, &raw mut dpi_y) };
+    let dpi = if status == 0 && dpi_x > 0 && dpi_x == dpi_y {
+        dpi_x
     } else {
-        USER_DEFAULT_SCREEN_DPI
+        // SAFETY: The window handle is live for this call.
+        unsafe { GetDpiForWindow(hwnd) }
     };
-    Some(effective_dpi as f32 / USER_DEFAULT_SCREEN_DPI as f32)
+    if dpi == 0 {
+        return Some(1.0);
+    }
+    Some(f64::from(dpi) / f64::from(USER_DEFAULT_SCREEN_DPI))
 }
 
 #[cfg(target_os = "windows")]
@@ -231,12 +228,15 @@ fn reset_window_geometry_with_current_monitor_dpi(
         return false;
     }
 
+    let Ok(info_size) = u32::try_from(size_of::<MONITORINFO>()) else {
+        return false;
+    };
     let mut monitor_info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..unsafe { std::mem::zeroed() }
+        cbSize: info_size,
+        ..MONITORINFO::default()
     };
     // SAFETY: `monitor` is the handle just returned by `MonitorFromWindow`.
-    if unsafe { GetMonitorInfoW(monitor, &mut monitor_info) } == 0 {
+    if unsafe { GetMonitorInfoW(monitor, &raw mut monitor_info) } == 0 {
         return false;
     }
 

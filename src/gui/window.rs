@@ -96,17 +96,20 @@ pub(crate) fn install_driver_reopen(popup: &OpenedPopup, cx: &mut App) {
     let reopening = Rc::new(Cell::new(None));
     let requested = reopening.clone();
     cx.intercept_keystrokes(move |event, window, cx| {
-        if event.keystroke.key != "ropy_reopen"
-            || !crate::demo::active(cx)
-            || cx
-                .global::<Popup>()
-                .handle
-                .is_none_or(|handle| handle.window_id() != window.window_handle().window_id())
+        if event.keystroke.key != "ropy_reopen" || !crate::demo::active(cx) {
+            return;
+        }
+        // Use the GPUI handle, not the platform's HasWindowHandle trait.
+        let id = Window::window_handle(window).window_id();
+        if cx
+            .global::<Popup>()
+            .handle
+            .is_none_or(|handle| handle.window_id() != id)
         {
             return;
         }
         cx.stop_propagation();
-        requested.set(Some(window.window_handle().window_id()));
+        requested.set(Some(id));
         window.defer(cx, |window, cx| {
             if let Some(board) = board(cx) {
                 board.update(cx, |b, _| b.suspend_history());
@@ -344,6 +347,7 @@ pub(crate) fn active_window<T>(window: &mut Window, cx: &Context<'_, T>) {
             cx.activate(true);
         }
         target_os = "windows" => {
+            let _ = cx;
             if let Ok(window_handle) = HasWindowHandle::window_handle(window)
                 && let RawWindowHandle::Win32(win32_handle) = window_handle.as_raw()
             {

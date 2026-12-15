@@ -8,6 +8,9 @@ use windows_sys::Win32::{
 
 use crate::gui::app::MAIN_WINDOW_TITLE;
 
+/// Return true only if this process created the single-instance mutex.
+/// If it already existed, try to bring the running instance to the foreground.
+#[must_use]
 pub fn ensure_single_instance() -> bool {
     let mutex_name = "RopySingleInstanceMutex";
     let wide_name: Vec<u16> = OsStr::new(mutex_name)

@@ -413,31 +413,29 @@ mod tests {
     #[rstest::rstest]
     #[case(zip::CompressionMethod::Stored)]
     #[case(zip::CompressionMethod::Deflated)]
-    #[expect(clippy::unwrap_used)]
     fn test_extract_zip_supported_compression_preserves_binary(
         #[case] compression: zip::CompressionMethod,
-    ) {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         use std::io::Write;
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir()?;
         let archive_path = tmp.path().join("update.zip");
-        let file = std::fs::File::create(&archive_path).unwrap();
+        let file = std::fs::File::create(&archive_path)?;
         let mut archive = zip::ZipWriter::new(file);
-        archive
-            .start_file(
-                "ropy-windows/ropy.exe",
-                zip::write::SimpleFileOptions::default().compression_method(compression),
-            )
-            .unwrap();
-        archive.write_all(b"ropy update fixture").unwrap();
-        archive.finish().unwrap();
+        archive.start_file(
+            "ropy-windows/ropy.exe",
+            zip::write::SimpleFileOptions::default().compression_method(compression),
+        )?;
+        archive.write_all(b"ropy update fixture")?;
+        archive.finish()?;
         let out_dir = tmp.path().join("extracted");
-        std::fs::create_dir(&out_dir).unwrap();
+        std::fs::create_dir(&out_dir)?;
 
-        let binary = extract_binary(&archive_path, &out_dir).unwrap();
+        let binary = extract_binary(&archive_path, &out_dir)?;
 
         assert_eq!(binary, out_dir.join("ropy-windows/ropy.exe"));
-        assert_eq!(std::fs::read(binary).unwrap(), b"ropy update fixture");
+        assert_eq!(std::fs::read(binary)?, b"ropy update fixture");
+        Ok(())
     }
 
     #[cfg(target_os = "windows")]
