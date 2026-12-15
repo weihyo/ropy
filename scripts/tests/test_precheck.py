@@ -10,6 +10,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 FORMAT_COMMAND = "cargo fmt --all --check"
+CLIPPY_COMMANDS = [
+    "cargo clippy --locked --workspace --all-targets -- -D warnings",
+    "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
+]
 
 
 class PrecheckTests(unittest.TestCase):
@@ -21,6 +25,7 @@ class PrecheckTests(unittest.TestCase):
         self.env = dict(
             os.environ,
             PATH=f"{self.work}:/usr/bin:/bin",
+            CARGO="cargo",
             PRECHECK_TEST_LOG=str(self.log),
             PRECHECK_FAIL_COMMAND="",
         )
@@ -105,6 +110,19 @@ fi
         self.assertEqual(result.returncode, 17, result.stderr)
         self.assertFalse(any("clippy" in command or "cargo test" in command for command in commands))
 
+    def test_precheck_clippy_only_runs_both_feature_sets(self):
+        result, commands = self.run_precheck("--check", "--clippy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands, CLIPPY_COMMANDS)
+
+    def test_precheck_either_clippy_failure_stops_before_tests(self):
+        for failed in CLIPPY_COMMANDS:
+            with self.subTest(failed=failed):
+                self.log.unlink(missing_ok=True)
+                result, commands = self.run_precheck("--check", "--rust", fail_command=failed)
+                self.assertEqual(result.returncode, 17, result.stderr)
+                self.assertEqual(commands[-1], failed)
+
     def test_precheck_split_phases_match_full_ci_gate(self):
         result, full = self.run_precheck("--check")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -115,7 +133,7 @@ fi
         result, rust = self.run_precheck("--check", "--rust")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(full, light + rust)
-        self.assertIn("cargo clippy --locked --workspace --all-targets --all-features -- -D warnings", rust)
+        self.assertEqual([c for c in rust if c.startswith("cargo clippy ")], CLIPPY_COMMANDS)
         test_command = "cargo test --locked --workspace --all-features"
         self.assertIn(test_command, rust)
         # Benchmark binaries must not run as part of the test gate.
@@ -124,7 +142,7 @@ fi
         self.assertFalse(any(c.startswith("cargo check") for c in full))
 
     def test_precheck_invalid_arguments_fail_before_running_checks(self):
-        for args in (("--unknown",), ("--light", "--rust")):
+        for args in (("--unknown",), ("--light", "--rust"), ("--rust", "--clippy")):
             with self.subTest(args=args):
                 result, commands = self.run_precheck(*args)
                 self.assertEqual(result.returncode, 2, result.stderr)

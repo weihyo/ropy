@@ -104,6 +104,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Lint all targets with default and all features
+        shell: bash
+        run: ./scripts/precheck.sh --check --clippy
+
       - name: Build all targets
         run: cargo build --locked --workspace --all-targets --all-features
 

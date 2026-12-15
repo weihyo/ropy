@@ -21,10 +21,11 @@ The full gate formats locally, checks resources, Markdown links and script tests
 CI uses the same script without modifying files:
 
 - `./scripts/precheck.sh --check --light` verifies Rust formatting, i18n, icons, themes, Markdown links and anchors, the vendored GPUI Kit skill snapshots and script tests before compilation.
-- `./scripts/precheck.sh --check --rust` runs Clippy, tests, the isolated Linux tray regression and documentation.
+- `./scripts/precheck.sh --check --rust` runs Clippy, tests, the isolated Linux tray regression and documentation checks.
+- `./scripts/precheck.sh --check --clippy` or `make clippy` runs only Clippy. It checks every workspace target with default features first, then with all features. Both runs deny warnings. Enabling Demo and Driver can hide unused code in the default build.
 - `./scripts/precheck.sh --check` runs both phases for local CI reproduction.
 
-After the lightweight gate passes, core-only Linux tests, Linux desktop checks, and macOS/Windows builds and unit tests run concurrently. These unit tests do not replace packaged GUI E2E tests. The aggregate `Precheck (fmt + clippy + test + i18n/icons/themes)` check passes only when every required job, including the preserved cross-platform check names, passes; [main branch protection](releasing.md#main-branch-protection) records which checks are required.
+After the lightweight gate passes, core-only Linux tests and the three desktop jobs run concurrently. Linux runs both Clippy checks in the Rust phase. macOS and Windows run the same checks before building and testing, so Clippy also checks platform-specific code. These tests do not replace packaged GUI E2E tests. The aggregate `Precheck (fmt + clippy + test + i18n/icons/themes)` check passes only when every required job, including the preserved cross-platform check names, passes; [main branch protection](releasing.md#main-branch-protection) records which checks are required.
 
 ## Packaged desktop test builds
 

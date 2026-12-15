@@ -31,7 +31,8 @@ Run `make` or `make help` for the available targets. [Makefile](../Makefile) own
 | --- | --- |
 | `make build` / `make build-release` | Build the default desktop package in debug / release mode |
 | `make run` | Build and launch the debug application |
-| `make check` / `make clippy` | Check or lint all workspace targets and features |
+| `make check` | Check all workspace targets with all features enabled |
+| `make clippy` | Lint all workspace targets with default features, then with all features. Fail on warnings in either run |
 | `make test` | Run workspace tests for all targets and features |
 | `make fmt` / `make fmt-check` | Format or check Rust across both packages |
 | `make doc` | Generate workspace rustdoc with warnings treated as errors |
