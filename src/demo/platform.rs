@@ -15,7 +15,6 @@ use gpui_kit::{
     ForegroundExecutor, Keymap, Menu, MenuItem, PathPromptOptions, Platform, PlatformDisplay,
     PlatformInfo, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
     PlatformWindow, Result, Task, ThermalState, WindowAppearance, WindowParams,
-    private::anyhow::anyhow,
 };
 
 pub(super) struct DemoPlatform {
@@ -135,7 +134,7 @@ impl Platform for DemoPlatform {
         unavailable()
     }
     fn path_for_auxiliary_executable(&self, _: &str) -> Result<PathBuf> {
-        Err(anyhow!("not available in demo"))
+        Err(DemoUnavailable.into())
     }
     fn write_credentials(&self, _: &str, _: &str, _: &[u8]) -> Task<Result<()>> {
         unavailable()
@@ -148,8 +147,12 @@ impl Platform for DemoPlatform {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("not available in demo")]
+struct DemoUnavailable;
+
 fn unavailable<T>() -> Task<Result<T>> {
-    Task::ready(Err(anyhow!("not available in demo")))
+    Task::ready(Err(DemoUnavailable.into()))
 }
 
 fn cancelled<T>() -> oneshot::Receiver<Result<Option<T>>> {

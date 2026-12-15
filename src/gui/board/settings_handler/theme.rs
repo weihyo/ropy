@@ -17,16 +17,15 @@ impl RopyBoard {
         value: f32,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> bool {
+    ) {
         let opacity_percent = value.round() as u8;
         if self.settings_editor.window_opacity_percent == opacity_percent {
-            return false;
+            return;
         }
         self.settings_editor.window_opacity_percent = opacity_percent;
         crate::gui::app::apply_current_theme(window, cx, opacity_percent);
         crate::gui::app::apply_window_opacity(window, opacity_percent);
         cx.notify();
-        true
     }
 
     pub(crate) fn save_selected_theme(

@@ -1,14 +1,13 @@
 use gpui_kit::{
     Context, Focusable, Window,
     component::{
-        ActiveTheme, Icon, Sizable,
+        ActiveTheme, Icon, IconName, Sizable, ThemeStyled,
         button::{Button, ButtonVariants},
         h_flex,
         input::Input,
     },
     div,
-    prelude::{InteractiveElement, IntoElement, ParentElement, Styled},
-    px,
+    prelude::{FluentBuilder, InteractiveElement, IntoElement, ParentElement, Styled},
 };
 use rust_i18n::t;
 
@@ -41,72 +40,36 @@ pub(crate) const fn next_content_filter(current: ContentFilter, forward: bool) -
     CYCLE[next]
 }
 
-fn create_search_option_button(
-    element_id: impl Into<gpui_kit::ElementId>,
-    label: impl Into<gpui_kit::SharedString>,
-    is_active: bool,
-    tooltip: impl Into<gpui_kit::SharedString>,
-    cx: &gpui_kit::App,
-) -> Button {
-    let id = element_id.into();
-    let tooltip = tooltip.into();
-    let button = if is_active {
-        let accent = cx.theme().accent;
-        let variant = gpui_kit::component::button::ButtonCustomVariant::new(cx)
-            .color(accent)
-            .foreground(cx.theme().accent_foreground)
-            .hover(accent)
-            .active(accent);
-        Button::new(id).custom(variant)
-    } else {
-        Button::new(id).ghost().opacity(0.6)
-    };
-
-    button
-        .toggled(is_active)
-        .xsmall()
-        .compact()
-        .rounded(px(4.0))
-        .text_xs()
-        .label(label)
-        .accessibility_label(tooltip.clone())
-        .tooltip(tooltip)
-}
-
 fn create_case_sensitive_button(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> Button {
-    create_search_option_button(
+    filter_button(
         "search-case-sensitive-btn",
-        "Aa",
+        Icon::new(IconName::CaseSensitive),
         board.filter_state.search_options.case_sensitive,
         t!("search_case_sensitive"),
         cx,
     )
+    .small()
     .on_click(cx.listener(|this, _, _, cx| {
         this.toggle_case_sensitive_search();
         this.sync_filtered_records_and_reveal(cx);
         cx.notify();
     }))
-    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-        cx.stop_propagation();
-    })
 }
 
 fn create_whole_word_button(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> Button {
-    create_search_option_button(
+    filter_button(
         "search-whole-word-btn",
-        "W",
+        Icon::new(IconName::WholeWord),
         board.filter_state.search_options.whole_word,
         t!("search_match_whole_word"),
         cx,
     )
+    .small()
     .on_click(cx.listener(|this, _, _, cx| {
         this.toggle_whole_word_search();
         this.sync_filtered_records_and_reveal(cx);
         cx.notify();
     }))
-    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-        cx.stop_propagation();
-    })
 }
 
 /// Render the search input field with search options
@@ -115,20 +78,13 @@ fn render_search_field(
     window: &Window,
     cx: &Context<'_, RopyBoard>,
 ) -> impl IntoElement {
-    let border_color = if board.search_input.focus_handle(cx).is_focused(window) {
-        cx.theme().ring
-    } else {
-        cx.theme().border
-    };
-    h_flex()
+    search_capsule(cx)
         .flex_1()
         .min_w_0()
-        .items_center()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(border_color)
-        .rounded(px(16.0))
-        .p(px(2.0))
+        .when(
+            board.search_input.focus_handle(cx).is_focused(window),
+            |field| field.focus_ring_style(window, cx),
+        )
         .child(
             Input::new(&board.search_input)
                 .id("history-search")
@@ -138,136 +94,101 @@ fn render_search_field(
                 .min_w_0()
                 .px_1()
                 .py_1()
-                .prefix(Icon::empty().path("icons/search.svg").size(px(16.0)))
+                .prefix(Icon::empty().path("icons/search.svg").size_4())
                 .suffix(
                     h_flex()
                         .key_context("RopyCommand")
-                        .items_center()
                         .gap_0p5()
-                        .child(div().w(px(1.0)).h_3().bg(cx.theme().border).opacity(0.45))
+                        .child(div().w_px().h_3().bg(cx.theme().border).opacity(0.45))
                         .child(create_case_sensitive_button(board, cx))
                         .child(create_whole_word_button(board, cx)),
                 ),
         )
 }
 
-/// Render content type filter buttons (text, image, files only)
-fn render_filter_buttons(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
-    let text_filter_tooltip = t!("filter_text");
-    let image_filter_tooltip = t!("filter_image");
-    let files_filter_tooltip = t!("filter_files");
-
-    let text_button = if board.filter_state.content_filter == ContentFilter::Text {
-        Button::new("filter-text-btn").primary()
-    } else {
-        Button::new("filter-text-btn").ghost()
-    };
-
-    let image_button = if board.filter_state.content_filter == ContentFilter::Image {
-        Button::new("filter-image-btn").primary()
-    } else {
-        Button::new("filter-image-btn").ghost()
-    };
-
-    let files_button = if board.filter_state.content_filter == ContentFilter::Files {
-        Button::new("filter-files-btn").primary()
-    } else {
-        Button::new("filter-files-btn").ghost()
-    };
-
+fn search_capsule(cx: &gpui_kit::App) -> gpui_kit::Div {
     h_flex()
-        .items_center()
-        .bg(cx.theme().secondary)
+        .bg(cx.theme().tokens.secondary)
         .border_1()
         .border_color(cx.theme().border)
-        .rounded(px(16.0))
-        .p(px(2.0))
-        .gap(px(1.0))
-        .key_context("RopyCommand")
-        .child(
-            text_button
-                .toggled(board.filter_state.content_filter == ContentFilter::Text)
-                .icon(Icon::empty().path("icons/filter-text.svg"))
-                .accessibility_label(text_filter_tooltip.clone())
-                .tooltip(text_filter_tooltip)
-                .rounded(px(14.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_content_filter(ContentFilter::Text);
-                    this.sync_filtered_records_and_reveal(cx);
-                    cx.notify();
-                }))
-                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                }),
-        )
-        .child(
-            image_button
-                .toggled(board.filter_state.content_filter == ContentFilter::Image)
-                .icon(Icon::empty().path("icons/filter-image.svg"))
-                .accessibility_label(image_filter_tooltip.clone())
-                .tooltip(image_filter_tooltip)
-                .rounded(px(14.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_content_filter(ContentFilter::Image);
-                    this.sync_filtered_records_and_reveal(cx);
-                    cx.notify();
-                }))
-                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                }),
-        )
-        .child(
-            files_button
-                .toggled(board.filter_state.content_filter == ContentFilter::Files)
-                .icon(Icon::empty().path("icons/filter-files.svg"))
-                .accessibility_label(files_filter_tooltip.clone())
-                .tooltip(files_filter_tooltip)
-                .rounded(px(14.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_content_filter(ContentFilter::Files);
-                    this.sync_filtered_records_and_reveal(cx);
-                    cx.notify();
-                }))
-                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                }),
-        )
+        .rounded_full_style(cx)
+        .p_0p5()
+        .gap_0p5()
 }
 
-/// Render favorites filter button (separate from other filter buttons, with capsule wrapper)
-fn render_favorites_button(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
-    let favorites_filter_tooltip = t!("filter_favorites");
+fn filter_button(
+    id: &'static str,
+    icon: Icon,
+    selected: bool,
+    label: impl Into<gpui_kit::SharedString>,
+    cx: &gpui_kit::App,
+) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .ghost()
+        .when(selected, ButtonVariants::primary)
+        .toggled(selected)
+        .icon(icon)
+        .accessibility_label(label.clone())
+        .tooltip(label)
+        .rounded_full_style(cx)
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+}
 
-    let favorites_button = if board.filter_state.favorites_only {
-        Button::new("filter-favorites-btn").primary()
-    } else {
-        Button::new("filter-favorites-btn").ghost()
-    };
-
-    h_flex()
-        .items_center()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(px(16.0))
-        .p(px(2.0))
-        .key_context("RopyCommand")
-        .child(
-            favorites_button
-                .toggled(board.filter_state.favorites_only)
-                .icon(Icon::empty().path("icons/filter-star.svg"))
-                .accessibility_label(favorites_filter_tooltip.clone())
-                .tooltip(favorites_filter_tooltip)
-                .rounded(px(14.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_favorites_only();
-                    this.sync_filtered_records_and_reveal(cx);
-                    cx.notify();
-                }))
-                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                }),
+fn render_filter_buttons(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+    let content_filter = |filter, id, icon, label| {
+        filter_button(
+            id,
+            icon,
+            board.filter_state.content_filter == filter,
+            label,
+            cx,
         )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.toggle_content_filter(filter);
+            this.sync_filtered_records_and_reveal(cx);
+            cx.notify();
+        }))
+    };
+    search_capsule(cx)
+        .key_context("RopyCommand")
+        .child(content_filter(
+            ContentFilter::Text,
+            "filter-text-btn",
+            Icon::empty().path("icons/filter-text.svg"),
+            t!("filter_text"),
+        ))
+        .child(content_filter(
+            ContentFilter::Image,
+            "filter-image-btn",
+            Icon::empty().path("icons/filter-image.svg"),
+            t!("filter_image"),
+        ))
+        .child(content_filter(
+            ContentFilter::Files,
+            "filter-files-btn",
+            Icon::empty().path("icons/filter-files.svg"),
+            t!("filter_files"),
+        ))
+}
+
+fn render_favorites_button(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+    search_capsule(cx).key_context("RopyCommand").child(
+        filter_button(
+            "filter-favorites-btn",
+            Icon::empty().path("icons/filter-star.svg"),
+            board.filter_state.favorites_only,
+            t!("filter_favorites"),
+            cx,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.toggle_favorites_only();
+            this.sync_filtered_records_and_reveal(cx);
+            cx.notify();
+        })),
+    )
 }
 
 /// Render the search input section with content type filter buttons

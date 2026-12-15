@@ -9,7 +9,7 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         popover::Popover,
-        slider::{Slider, SliderState},
+        slider::{Slider, SliderEvent, SliderState},
         v_flex,
     },
     div, rgb,
@@ -73,11 +73,14 @@ impl ColorEditor {
             },
         )];
         for (slider, shift) in sliders.iter().zip([16, 8, 0]) {
-            // Observe the value itself: GPUI 0.8 accessibility actions notify
-            // the slider without emitting SliderEvent::Change.
-            subscriptions.push(
-                cx.observe_in(slider, window, move |editor, slider, window, cx| {
-                    let value = slider_byte(slider.read(cx).value().end());
+            subscriptions.push(cx.subscribe_in(
+                slider,
+                window,
+                move |editor, _, event: &SliderEvent, window, cx| {
+                    let SliderEvent::Change(value) = event else {
+                        return;
+                    };
+                    let value = slider_byte(value.end());
                     if value == channel(editor.value, shift) {
                         return;
                     }
@@ -87,8 +90,8 @@ impl ColorEditor {
                     });
                     cx.emit(ColorEdited);
                     cx.notify();
-                }),
-            );
+                },
+            ));
         }
         Self {
             input,
@@ -208,9 +211,8 @@ mod tests {
         clippy::unwrap_used,
         reason = "test setup and window updates must succeed"
     )]
-    fn test_rgb_slider_state_change_without_change_event_updates_color(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
+    fn test_rgb_slider_keyboard_step_updates_hex_and_preview(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::{TestQueryExt, TestWindowExt};
         cx.update(gpui_kit::init);
         let (handle, editor) = crate::gui::app::wait_for_test_window(cx, |cx| {
             gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |window, cx| {
@@ -219,9 +221,18 @@ mod tests {
         })
         .unwrap();
         cx.update_window(handle, |_, window, cx| {
-            let red = editor.read(cx).sliders[0].clone();
-            // Use the same public setter as the locked Slider accessibility action.
-            red.update(cx, |slider, cx| slider.set_value(19., window, cx));
+            window.render_frame(cx);
+            window.click("theme-color-swatch", cx);
+            window.render_frame(cx);
+            let red = t!("themes_red");
+            for _ in 0..6 {
+                if window.find_by_label(&red).focused() == Some(true) {
+                    break;
+                }
+                window.press("tab", cx);
+            }
+            assert_eq!(window.find_by_label(&red).focused(), Some(true));
+            window.press("right", cx);
         })
         .unwrap();
         cx.run_until_parked();

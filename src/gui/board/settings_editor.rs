@@ -1,14 +1,14 @@
 use gpui_kit::{
-    AppContext, Context, Entity, SharedString, Window,
+    AppContext, Context, Entity, ScrollHandle, SharedString, Subscription, Window,
     component::{
         IndexPath,
-        input::InputState,
+        input::{InputEvent, InputState},
         select::{SelectEvent, SelectState},
         slider::{SliderEvent, SliderState},
     },
 };
 
-use super::RopyBoard;
+use super::{LimitEdit, RopyBoard, StorageLimit};
 use crate::config::LayoutMode;
 
 #[expect(clippy::redundant_pub_crate)]
@@ -50,6 +50,8 @@ pub(crate) struct SettingsEditor {
     pub(crate) settings_activation_key_input: Entity<InputState>,
     pub(crate) settings_max_history_input: Entity<InputState>,
     pub(crate) settings_max_storage_input: Entity<InputState>,
+    _subscriptions: [Subscription; 6],
+    pub(crate) scroll: ScrollHandle,
     pub(crate) settings_window_opacity_slider: Entity<SliderState>,
     pub(crate) panel_state: SettingsPanelState,
     pub(crate) theme: theme::ThemeEditor,
@@ -62,11 +64,11 @@ pub(crate) struct SettingsEditor {
     pub(crate) update_settings: UpdateSettingsState,
 }
 
-pub(super) fn build_window_opacity_slider(
+fn build_window_opacity_slider(
     opacity_percent: u8,
-    window: &mut Window,
+    window: &Window,
     cx: &mut Context<'_, RopyBoard>,
-) -> Entity<SliderState> {
+) -> (Entity<SliderState>, Subscription) {
     let slider = cx.new(|_| {
         SliderState::new()
             .min(f32::from(
@@ -79,31 +81,15 @@ pub(super) fn build_window_opacity_slider(
             .default_value(f32::from(opacity_percent))
     });
 
-    cx.subscribe_in(
+    let subscription = cx.subscribe_in(
         &slider,
         window,
         |this, _, event: &SliderEvent, window, cx| match event {
-            SliderEvent::Change(value) => {
-                this.preview_window_opacity(value.start(), window, cx);
-            }
+            SliderEvent::Change(value) => this.preview_window_opacity(value.end(), window, cx),
             SliderEvent::Release(_) => this.save_window_opacity(window, cx),
         },
-    )
-    .detach();
-
-    // GPUI 0.8 accessibility actions notify SliderState without emitting slider
-    // events. Wait for queued pointer Change events before checking for a value
-    // they did not preview, so dragging still saves only on Release.
-    cx.observe_in(&slider, window, |_, slider, window, cx| {
-        cx.defer_in(window, move |this, window, cx| {
-            if this.preview_window_opacity(slider.read(cx).value().start(), window, cx) {
-                this.save_window_opacity(window, cx);
-            }
-        });
-    })
-    .detach();
-
-    slider
+    );
+    (slider, subscription)
 }
 
 fn layout_mode_items() -> Vec<SharedString> {
@@ -121,16 +107,16 @@ pub(super) fn sync_layout_select_items(
 ) {
     let items = layout_mode_items();
     layout_select.update(cx, |state, cx| {
-        state.set_items(items.clone(), window, cx);
+        state.set_items(items, window, cx);
         state.set_selected_index(Some(IndexPath::default().row(selected_layout)), window, cx);
     });
 }
 
-pub(super) fn build_layout_select(
+fn build_layout_select(
     selected_layout: usize,
     window: &mut Window,
     cx: &mut Context<'_, RopyBoard>,
-) -> Entity<SelectState<Vec<SharedString>>> {
+) -> (Entity<SelectState<Vec<SharedString>>>, Subscription) {
     let layout_select = cx.new(|cx| {
         SelectState::new(
             layout_mode_items(),
@@ -139,7 +125,7 @@ pub(super) fn build_layout_select(
             cx,
         )
     });
-    cx.subscribe_in(
+    let subscription = cx.subscribe_in(
         &layout_select,
         window,
         |this, _entity, event: &SelectEvent<Vec<SharedString>>, window, cx| {
@@ -155,17 +141,15 @@ pub(super) fn build_layout_select(
                 this.save_selected_layout(window, cx);
             }
         },
-    )
-    .detach();
-
-    layout_select
+    );
+    (layout_select, subscription)
 }
 
-pub(super) fn build_language_select(
+fn build_language_select(
     selected_language: usize,
     window: &mut Window,
     cx: &mut Context<'_, RopyBoard>,
-) -> Entity<SelectState<Vec<SharedString>>> {
+) -> (Entity<SelectState<Vec<SharedString>>>, Subscription) {
     let language_items: Vec<SharedString> = crate::gui::settings::available_languages()
         .iter()
         .map(crate::gui::settings::language_display_name)
@@ -178,7 +162,7 @@ pub(super) fn build_language_select(
             cx,
         )
     });
-    cx.subscribe_in(
+    let subscription = cx.subscribe_in(
         &language_select,
         window,
         |this, _entity, event: &SelectEvent<Vec<SharedString>>, window, cx| {
@@ -194,10 +178,8 @@ pub(super) fn build_language_select(
                 this.save_selected_language(window, cx);
             }
         },
-    )
-    .detach();
-
-    language_select
+    );
+    (language_select, subscription)
 }
 
 impl SettingsEditor {
@@ -208,6 +190,14 @@ impl SettingsEditor {
         let activation_key_placeholder = RopyBoard::hotkey_placeholder_text(activation_key);
         let settings_activation_key_input = cx
             .new(|cx| InputState::new(window, cx).placeholder(activation_key_placeholder.clone()));
+        let hotkey_subscription = cx.subscribe(
+            &settings_activation_key_input,
+            |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
         let settings_max_history_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(settings.storage.max_history_records.to_string())
@@ -216,7 +206,31 @@ impl SettingsEditor {
             InputState::new(window, cx)
                 .placeholder(settings.storage.max_storage_records.to_string())
         });
-        let settings_window_opacity_slider =
+        let [history_subscription, storage_subscription] = [
+            (&settings_max_history_input, StorageLimit::History),
+            (&settings_max_storage_input, StorageLimit::Storage),
+        ]
+        .map(|(input, limit)| {
+            cx.subscribe_in(
+                input,
+                window,
+                move |board, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change | InputEvent::Focus => {
+                        // Tab reveals the input, but not the error below it.
+                        if matches!(limit.edit(board, cx), LimitEdit::Invalid { .. }) {
+                            board
+                                .settings_editor
+                                .scroll
+                                .scroll_to_item(crate::gui::panel::settings::STORAGE_SECTION);
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => board.save_storage_limit(limit, window, cx),
+                    InputEvent::Blur => {}
+                },
+            )
+        });
+        let (settings_window_opacity_slider, opacity_subscription) =
             build_window_opacity_slider(settings.window.opacity_percent, window, cx);
 
         let theme = theme::ThemeEditor::new(window, cx);
@@ -225,13 +239,14 @@ impl SettingsEditor {
             .iter()
             .position(|mode| mode == &layout_mode)
             .unwrap_or_default();
-        let layout_select = build_layout_select(selected_layout, window, cx);
+        let (layout_select, layout_subscription) = build_layout_select(selected_layout, window, cx);
 
         let selected_language = crate::gui::settings::available_languages()
             .iter()
             .position(|lang| lang == &settings.language)
             .unwrap_or(0);
-        let language_select = build_language_select(selected_language, window, cx);
+        let (language_select, language_subscription) =
+            build_language_select(selected_language, window, cx);
 
         Self {
             hotkey: HotkeyEditorState::default(),
@@ -240,6 +255,15 @@ impl SettingsEditor {
             settings_activation_key_input,
             settings_max_history_input,
             settings_max_storage_input,
+            _subscriptions: [
+                hotkey_subscription,
+                history_subscription,
+                storage_subscription,
+                opacity_subscription,
+                layout_subscription,
+                language_subscription,
+            ],
+            scroll: ScrollHandle::new(),
             settings_window_opacity_slider,
             theme,
             selected_layout,

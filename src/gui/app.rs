@@ -81,6 +81,15 @@ pub(crate) fn reopen_window(
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+enum PopupError {
+    #[error("expected a Kit popup root")]
+    UnexpectedRoot,
+    #[cfg(test)]
+    #[error("test window did not open")]
+    TestWindowPending,
+}
+
 fn open_window(
     cx: &mut App,
     build_board: impl FnOnce(&mut Window, &mut App) -> Entity<RopyBoard> + 'static,
@@ -116,7 +125,7 @@ fn open_window(
         let (handle, board) = opening.await?;
         let handle = handle
             .downcast::<Root>()
-            .ok_or_else(|| gpui_kit::private::anyhow::anyhow!("expected a Kit popup root"))?;
+            .ok_or(PopupError::UnexpectedRoot)?;
         Ok(OpenedPopup { handle, board })
     })
 }
@@ -135,7 +144,7 @@ pub(crate) fn wait_for_test_window<T: 'static>(
     cx.run_until_parked();
     match task.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(result) => result,
-        Poll::Pending => gpui_kit::private::anyhow::bail!("test window did not open"),
+        Poll::Pending => Err(PopupError::TestWindowPending.into()),
     }
 }
 

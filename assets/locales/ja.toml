@@ -74,10 +74,8 @@ settings_max_history = "最大表示件数"
 settings_max_history_save = "最大表示件数を保存"
 settings_max_storage = "最大保存件数"
 settings_max_storage_save = "最大保存件数を保存"
-settings_max_storage_invalid_warning = "保存数の値が無効です"
-settings_max_storage_lt_history_warning = "保存数は表示数以上である必要があります"
+settings_limit_range = "%{min} 以上 %{max} 以下の整数を入力してください。"
 settings_autostart = "自動起動"
-settings_max_history_invalid_warning = "履歴数の値が無効です"
 settings_paste_immediately = "確認後すぐ貼り付け"
 settings_hover_preview = "ホバー プレビュー"
 settings_space_preview = "スペース プレビュー"
@@ -119,7 +117,7 @@ update_rolled_back = "更新を起動できなかったため、以前のバー�
 update_retry = "再ダウンロード"
 
 # ヘルプ / キーボードショートカット
-help_title = "キーボードショートカット"
+help_title = "ショートカット一覧"
 help_key = "キー"
 help_action = "操作"
 help_search = "検索にフォーカス"
@@ -146,8 +144,8 @@ help_confirm = "選択項目を確認"
 help_confirm_plain_text = "選択項目をプレーンテキストとして確認"
 help_delete = "選択項目を削除"
 help_favorite = "お気に入りを切り替え"
-help_cycle_filter = "カテゴリーフィルターを循環"
-help_toggle_favorites_filter = "お気に入りフィルターを切り替え"
+help_cycle_filter = "カテゴリーを切り替え"
+help_toggle_favorites_filter = "お気に入りで絞り込む"
 help_hide = "ウィンドウを隠す"
 help_pin = "ウィンドウのピン留めを切り替え"
 
@@ -157,6 +155,10 @@ settings_hotkey_update_failed = "ホットキーを更新できませんでし�
 promo_name = "Ropy"
 promo_description = "Rust と GPUI で構築された軽量クロスプラットフォームのクリップボードマネージャー。"
 promo_code = 'fn main() { println!("Hello, Ropy!"); }'
+promo_grid_command = "cargo run --release"
+promo_grid_preview = "スペース長押しでプレビュー。\n離すと閉じます。"
+promo_grid_meeting = "デザインレビュー\n金曜日 10:30"
+promo_grid_tasks = "アイコンを 2× で書き出し\nREADME を更新"
 
 # Startup recovery
 settings_recovery_required = "設定を読み込めませんでした。設定の保存と履歴の自動削除を停止し、自動起動の状態を維持しています。config.toml を修復して Ropy を再起動してください。"

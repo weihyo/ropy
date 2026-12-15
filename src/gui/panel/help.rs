@@ -12,7 +12,6 @@ use gpui_kit::{
     },
     div,
     prelude::{FluentBuilder, InteractiveElement, IntoElement, ParentElement, Styled},
-    px,
 };
 use rust_i18n::t;
 
@@ -249,7 +248,7 @@ fn render_column_header(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
         .mb_1()
         .gap_4()
         .rounded_md()
-        .bg(cx.theme().secondary)
+        .bg(cx.theme().tokens.secondary)
         .child(
             div()
                 .id("help-keys-header")
@@ -304,7 +303,7 @@ pub(crate) fn render_help_content(
             rows.push(
                 div()
                     .w_full()
-                    .h(px(1.))
+                    .h_px()
                     .child(Separator::horizontal())
                     .into_any_element(),
             );
@@ -314,16 +313,16 @@ pub(crate) fn render_help_content(
 
     // The column header sits outside the scroll area, so it stays put while the
     // rows scroll under it.
-    v_flex().size_full().child(header).child(col_header).child(
-        v_flex()
-            .id("help-content")
-            .overflow_y_scroll()
-            .size_full()
-            .flex_1()
-            .min_h_0()
-            .pb_4()
-            .children(rows),
-    )
+    v_flex()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .child(header)
+        .child(col_header)
+        .child(super::common::panel_scroll(
+            "help-content",
+            v_flex().w_full().min_w_0().pb_4().children(rows),
+        ))
 }
 
 fn render_row(row: ShortcutRow, cx: &Context<'_, RopyBoard>) -> AnyElement {
@@ -339,6 +338,8 @@ fn render_row(row: ShortcutRow, cx: &Context<'_, RopyBoard>) -> AnyElement {
         .test_support()
         .aria_label(format!("{label}: {keys}"))
         .w_full()
+        .min_w_0()
+        .flex_shrink_0()
         .px_2()
         .py_1p5()
         .gap_4()
@@ -356,6 +357,8 @@ fn render_row(row: ShortcutRow, cx: &Context<'_, RopyBoard>) -> AnyElement {
                 .id(SharedString::from(format!("help-action-{id}")))
                 .test_support()
                 .flex_1()
+                .min_w_0()
+                .whitespace_normal()
                 .text_sm()
                 .text_color(cx.theme().foreground)
                 .child(label),

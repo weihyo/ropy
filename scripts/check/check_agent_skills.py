@@ -47,13 +47,15 @@ def cargo_versions(root: Path, problems: list[str]) -> dict[str, str]:
     """Return the locked engine version and the declared gpui-kit version."""
     manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     locked = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
-    engines = {
+    locked_versions = {
         package["name"]: package["version"]
         for package in locked["package"]
-        if package["name"] in {"gpui-kit", "gpui-pre"}
+        if package["name"] in {"gpui-kit", "gpui"}
     }
     kit = manifest["dependencies"]["gpui-kit"]["version"]
-    if engines.get("gpui-kit") != kit:
+    if "gpui" not in locked_versions:
+        problems.append("Cargo.lock: missing gpui package")
+    if locked_versions.get("gpui-kit") != kit:
         problems.append(f"Cargo.lock: locked gpui-kit must match the adapter target {kit}")
     dev_kit = manifest.get("dev-dependencies", {}).get("gpui-kit", {}).get("version")
     if dev_kit != kit:
@@ -61,10 +63,7 @@ def cargo_versions(root: Path, problems: list[str]) -> dict[str, str]:
             f"Cargo.toml: dev-dependencies.gpui-kit version {dev_kit!r} "
             f"must match dependencies.gpui-kit version {kit!r}"
         )
-    return {
-        "gpui-kit": kit,
-        "gpui-pre": engines["gpui-pre"],
-    }
+    return {**locked_versions, "gpui-kit": kit}
 
 
 def check(root: Path, snapshots: dict) -> list[str]:

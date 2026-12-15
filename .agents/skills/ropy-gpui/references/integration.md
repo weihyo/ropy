@@ -1,16 +1,30 @@
-# Ropy integration with GPUI Kit 0.13.0
+# Ropy integration with GPUI Kit 1.0.0
 
 ## Source and refresh policy
 
-Checked against [GPUI Kit v0.13.0](https://github.com/longbridge/gpui-kit/releases/tag/v0.13.0), commit `24bbe05a8345e463355792e6d070f2269aec2e7a`. Normal and development dependencies use 0.13.0; the selected engine is `gpui-pre` 0.3.16. Optional GPUI Fast entries in Cargo.lock (now 0.1.22) do not mean Ropy switched rendering engines.
+Checked against [GPUI Kit v1.0.0](https://github.com/longbridge/gpui-kit/releases/tag/v1.0.0), commit `9c586e3a6ee147841a75aed97a33dcc8f47a870f`. The `gpui-pre` feature selects official `gpui` 0.3.0 for both normal and development builds. GPUI Fast remains optional and inactive.
 
 Use the official `gpui-kit` and `gpui-kit-design-guides` skills alongside the `ropy-gpui` adapter for visible UI work. First read the relevant guide sections, then the component family convention, then verify the exact signature in the installed source. Keep Ropy-specific guidance in `ropy-gpui`; replace the two official skill directories only with an unmodified upstream snapshot. Upstream `script/check-ai` commands do not run in this repository.
 
 This reference adapts [GPUI Kit documentation](https://gpui-kit.com) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), adding Ropy-specific scope, verification and recommendations. Code examples retain their upstream Apache-2.0 terms.
 
+## 1.0.0 migration
+
+Use the Kit root export for `#[derive(IntoElement)]`, as in [GridMasonry](../../../../src/gui/board/records_list/masonry.rs). Kit uses `gpui-pre-macros` to resolve generated paths through `gpui_kit`. The GPUI prelude's derive expects a direct `gpui` dependency.
+
+Single-line inputs now paste each line break as a space. The [history search test](../../../../src/gui/board/ui_tests.rs) checks the pasted query and resulting record. The [Wayland modifier handler](https://docs.rs/crate/gpui_platform_linux/0.3.0/source/src/linux/wayland/client.rs#2122) still unwraps the keymap state, so this upgrade does not resolve [#397](https://github.com/weihyo/ropy/issues/397).
+
+Use public Kit exports. Convert application errors into `gpui_kit::Result` at the API boundary; the hidden `private` module is for macros. Use `Switch::on_change` with the requested value, not an inversion of the last rendered state. Pair a button's visual selection with `toggled` for switches or `aria_selected` for a choice within a set.
+
+Keep window-bound control subscriptions with the [settings editor](../../../../src/gui/board/settings_editor.rs) or [theme editor](../../../../src/gui/board/settings_editor/theme.rs) so replacing the editor drops them. Use `SliderEvent::Change` for previews and `Release` for persistence. In [Base 1.0.0](https://docs.rs/crate/gpui-base/1.0.0/source/src/slider.rs), keyboard and accessibility steps emit both events when the value changes. `set_value` only resynchronizes the control. Test user edits through Tab and arrow keys, not by calling the setter.
+
+[Panel scrolling](../../../../src/gui/panel/common.rs) uses `overflow_y_scrollbar` for ordinary content and `vertical_scrollbar` with a retained handle when a validation error must scroll into view. Let deferred focus navigation finish before asserting visibility. Keep history virtualized. Measure masonry heights and gaps in rem and convert them to pixels at layout time. Use the image loader's fallback rather than probing the filesystem in a row renderer.
+
+For [README screenshots](../../../../docs/promo-screenshots.md), use the [in-process Driver session](../../../../src/promo/screenshot.rs) with `HeadlessAppContext` and the platform renderer. Check `has_asset` before `fetch_asset`: fetching an uncached image starts the load and can hide a missing image row. Keep external Driver transports disabled for this mode.
+
 ## 0.13.0 migration
 
-Window creation returns a foreground task. Await startup and retain or await popup requests; never block the GUI thread or drop a pending open as if it were a synchronous result. Keep the retained board and one in-flight main popup. An outdated preview completion must not remain visible. The selected gpui-pre Linux backend still lacks the early Wayland keymap fix; this upgrade does not close Ropy #397.
+Window creation returns a foreground task. Await startup and retain or await popup requests; never block the GUI thread or drop a pending open as if it were a synchronous result. Keep the retained board and one in-flight main popup. An outdated preview completion must not remain visible.
 
 ## 0.12.0 migration
 
@@ -71,8 +85,8 @@ Existing UI integration tests cover shortcut editing, persistence and focus; hos
 
 | Priority | Ropy surface | Recommendation and evidence needed |
 | --- | --- | --- |
-| Blocked upstream | Slider keyboard focus | The themed `gpui_component::slider::Slider` still exposes `tab_stop` and `tab_index` in 0.10.0, not `track_focus` (which remains on `gpui-base::slider::Slider`). Do not call the missing builder or replace the themed control just to obtain it. |
-| Blocked upstream | Theme catalog selection | `gpui_component::button::Button` still has no `selected_accent` builder in 0.10.0. Keep the catalog's outline buttons with `.selected(...)`; recheck the published API before adopting accent-filled selection in a later release. |
+| Supported | Slider keyboard focus | The themed `Slider` owns its focus handle and exposes `tab_stop` and `tab_index`. Only the unstyled Base slider exposes `track_focus`. Use the themed control and verify focus and keyboard changes through its localized label. |
+| Blocked upstream | Theme catalog selection | `gpui_component::button::Button` still has no `selected_accent` builder in 1.0.0. Keep the catalog's outline buttons with `.selected(...)`; recheck the published API before adopting accent-filled selection in a later release. |
 | Covered | Search input and Chinese text entry | `TestInput` now covers preedit, commit, cancellation, and `unmark_text` on the production search input. Still verify native IME candidate windows and focus separately; the helper does not run an OS IME. |
 | Next | Hold-Space preview and modified gestures | Use `TestEventExt` or `click_with_modifiers` when adding regression cases, reducing manually constructed event boilerplate while keeping held-key and focus-loss assertions. Do not rewrite passing tests solely for style. |
 | Evaluate | History list and masonry scrolling | The custom history layouts own virtualized scroll state. Verify trackpad edge behavior, selection visibility and scrollbar geometry before adopting the shared boundary-bounce behavior; the upgrade alone does not prove custom surfaces inherit it. |

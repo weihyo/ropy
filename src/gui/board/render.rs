@@ -47,7 +47,7 @@ impl RopyBoard {
             .size_full()
             .px_4()
             .pb_4()
-            .bg(cx.theme().background);
+            .bg(cx.theme().tokens.background);
 
         if !self.activated {
             return gpui_kit::div().size_full().child(base).into_any_element();

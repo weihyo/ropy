@@ -1,13 +1,16 @@
-"""Verify capture failures terminate only the child started by the script."""
+"""Check the offscreen capture CLI without requiring a GPU or desktop."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     "capture_promo", Path(__file__).resolve().parents[1] / "capture_promo.py"
@@ -17,113 +20,105 @@ spec.loader.exec_module(promo)
 
 
 class CapturePromoTests(unittest.TestCase):
-    def test_capture_main_uses_reported_artifact_or_explicit_binary(self):
-        for explicit in (False, True):
-            with self.subTest(explicit=explicit), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                stale = root / "target/debug/ropy"
-                stale.parent.mkdir(parents=True)
-                stale.write_bytes(b"stale")
-                binary = root / "custom-target/aarch64-apple-darwin/debug/ropy"
-                binary.parent.mkdir(parents=True)
-                binary.write_bytes(b"current")
-                message = {"reason": "compiler-artifact", "target": {"name": "ropy", "kind": ["bin"]},
-                           "executable": str(binary)}
-                def run(args, **kwargs):
-                    return subprocess.CompletedProcess(args, 0, stdout=json.dumps(message))
-                args = ["capture_promo.py", "--output", str(root / "output")]
-                if explicit:
-                    args += ["--binary", str(binary)]
-                with patch.object(promo, "ROOT", root), \
-                     patch.object(promo.platform, "system", return_value="Darwin"), \
-                     patch.object(promo.subprocess, "run", side_effect=run) as commands, \
-                     patch.object(promo.subprocess, "check_output", return_value=json.dumps({"target_directory": str(root / "target")})), \
-                     patch.object(promo, "capture_theme", return_value=root / "image.png") as capture, \
-                     patch.object(sys, "argv", args), patch("builtins.print"):
-                    promo.main()
-                self.assertEqual(capture.call_count, 4)
-                self.assertTrue(all(call.args[0] == binary.resolve() for call in capture.call_args_list))
-                self.assertEqual(commands.call_args_list[-1].args[0][0], str(binary.resolve()))
-                builds = [call for call in commands.call_args_list if call.args[0][0] == "cargo"]
-                self.assertEqual(len(builds), 0 if explicit else 1)
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.output = self.root / "output"
+        self.binary = self.root / "custom target/debug/ropy"
+        self.binary.parent.mkdir(parents=True)
+        self.binary.touch()
 
-    def test_capture_build_failure_or_missing_artifact_never_starts_capture(self):
+    def capture(self, *args):
+        argv = ["capture_promo.py", "--output", str(self.output), *args]
+        with patch.object(promo, "ROOT", self.root), \
+             patch.object(promo.platform, "system", return_value="Darwin"), \
+             patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as output:
+            promo.main()
+        return Path(output.getvalue().strip())
+
+    def test_capture_default_and_explicit_binary_publish_only_the_hero(self):
+        builds = []
+
+        def run(args, **kwargs):
+            if args[0] == "cargo":
+                builds.append(args)
+                self.assertEqual(args[args.index("--features") + 1], "driver")
+                artifact = {"reason": "compiler-artifact", "target": {"name": "ropy", "kind": ["bin"]},
+                            "executable": str(self.binary)}
+                return subprocess.CompletedProcess(args, 0, stdout=json.dumps(artifact))
+
+            self.assertEqual(Path(args[0]), self.binary)
+            self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+            if args[1] == "--compose-promo":
+                self.assertEqual(args[2], "--hero")
+                hero, light, grid = map(Path, args[3:])
+                hero.write_text(f"{light.read_text()},{grid.read_text()}")
+            else:
+                self.assertEqual(args[1:3], ["--promo", "--screenshot"])
+                self.assertIn(args[3:-2], (["ropy-light"], ["--grid", "ropy-dark"]))
+                Path(args[-1]).write_text(" ".join(args[3:-1]))
+            return subprocess.CompletedProcess(args, 0)
+
+        with patch.dict(os.environ, clear=True), patch.object(promo.subprocess, "run", side_effect=run):
+            hero = self.capture()
+            self.assertEqual(hero, self.output / "ropy-hero.png")
+            self.assertEqual(hero.read_text(), "ropy-light en,--grid ropy-dark en")
+            self.assertEqual(list(self.output.iterdir()), [hero])
+            self.assertEqual(len(builds), 1)
+
+            explicit = self.capture("--language", "zh-CN", "--binary", str(self.binary))
+            self.assertEqual(len(builds), 1)
+            self.assertEqual(explicit, hero)
+            self.assertEqual(hero.read_text(), "ropy-light zh-CN,--grid ropy-dark zh-CN")
+            self.assertEqual(list(self.output.iterdir()), [hero])
+
+    def test_capture_build_failure_or_missing_artifact_never_uses_stale_binary(self):
+        stale = self.root / "target/debug/ropy"
+        stale.parent.mkdir(parents=True)
+        stale.touch()
         for status in (0, 7):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                stale = root / "target/debug/ropy"
-                stale.parent.mkdir(parents=True)
-                stale.write_bytes(b"stale")
-                def run(args, **kwargs):
-                    result = subprocess.CompletedProcess(args, status if args[0] == "cargo" else 0,
-                                                         stdout="")
-                    if kwargs.get("check"):
-                        result.check_returncode()
-                    return result
-                with patch.object(promo, "ROOT", root), \
-                     patch.object(promo.platform, "system", return_value="Darwin"), \
-                     patch.object(promo.subprocess, "run", side_effect=run), \
-                     patch.object(promo.subprocess, "check_output", return_value=json.dumps({"target_directory": str(root / "target")})), \
-                     patch.object(promo, "capture_theme") as capture, \
-                     patch.object(sys, "argv", ["capture_promo.py", "--output", str(root / "output")]), \
-                     patch("builtins.print"):
-                    with self.assertRaises((RuntimeError, subprocess.CalledProcessError)):
-                        promo.main()
-                capture.assert_not_called()
+            result = subprocess.CompletedProcess(["cargo"], status, stdout="")
+            with self.subTest(status=status), patch.dict(os.environ, clear=True), \
+                 patch.object(promo.subprocess, "run", return_value=result) as run:
+                with self.assertRaises((RuntimeError, subprocess.CalledProcessError)):
+                    self.capture()
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0][0], "cargo")
 
-    def test_capture_timeout_terminates_child(self):
-        child = Mock(pid=123)
-        child.poll.return_value = None
-        with tempfile.TemporaryDirectory() as directory:
-            with patch.object(promo.subprocess, "Popen", return_value=child):
-                with self.assertRaises(TimeoutError):
-                    promo.capture_theme(Path("ropy"), Path("helper"), "ropy-light", "en", Path(directory), timeout=0)
-        child.terminate.assert_called_once()
-        child.wait.assert_called_once_with(timeout=5)
+    def test_capture_inherited_transport_rejected_before_launch(self):
+        with patch.dict(os.environ, GPUI_KIT_DRIVER="stdin"), redirect_stderr(io.StringIO()), \
+             patch.object(promo.subprocess, "run") as run:
+            with self.assertRaises(SystemExit):
+                self.capture("--binary", str(self.binary))
+            run.assert_not_called()
 
-    def test_capture_failed_screenshot_terminates_child(self):
-        child = Mock(pid=123)
-        child.poll.return_value = None
-        with tempfile.TemporaryDirectory() as directory:
-            with patch.object(promo.subprocess, "Popen", return_value=child), \
-                 patch.object(promo, "wait_ready"), \
-                 patch.object(promo.subprocess, "check_output", return_value="456"), \
-                 patch.object(promo.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "screencapture")):
-                with self.assertRaises(subprocess.CalledProcessError):
-                    promo.capture_theme(Path("ropy"), Path("helper"), "ropy-light", "en", Path(directory))
-        child.terminate.assert_called_once()
+    def test_capture_failed_render_or_composition_keeps_previous_hero_and_log(self):
+        for stage, failure in [
+            ("--promo", subprocess.TimeoutExpired("ropy", 30)),
+            ("--compose-promo", subprocess.CalledProcessError(1, "ropy")),
+        ]:
+            self.output = self.root / stage
+            self.output.mkdir()
+            hero = self.output / "ropy-hero.png"
+            hero.write_bytes(b"previous")
 
-    def test_stop_child_unresponsive_killed_and_reaped(self):
-        child = Mock()
-        child.poll.return_value = None
-        child.wait.side_effect = [subprocess.TimeoutExpired("ropy", 5), 0]
-        promo.stop_child(child)
-        child.kill.assert_called_once()
-        self.assertEqual(child.wait.call_count, 2)
+            def fail(args, **kwargs):
+                self.assertTrue(kwargs["check"])
+                self.assertGreater(kwargs["timeout"], 0)
+                target = Path(args[3] if args[1] == "--compose-promo" else args[-1])
+                target.write_bytes(b"partial")
+                if args[1] == stage:
+                    (target.parent / "profile").mkdir()
+                    raise failure
+                return subprocess.CompletedProcess(args, 0)
 
-    def test_wait_ready_exited_child_fails_without_waiting(self):
-        child = Mock()
-        child.poll.return_value = 1
-        with self.assertRaises(RuntimeError):
-            promo.wait_ready(child, Path("missing"), float("inf"))
-
-    def test_capture_waits_for_stable_frames_and_removes_temporary_data(self):
-        child = Mock(pid=123)
-        child.poll.return_value = None
-        frames = iter([b"first", b"settled", b"settled", b"settled", b"settled"])
-        def screenshot(args, **kwargs):
-            Path(args[-1]).write_bytes(next(frames))
-        with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory)
-            with patch.object(promo.subprocess, "Popen", return_value=child), \
-                 patch.object(promo, "wait_ready"), \
-                 patch.object(promo.subprocess, "check_output", return_value="456") as lookup, \
-                 patch.object(promo.subprocess, "run", side_effect=screenshot) as capture, \
-                 patch.object(promo.time, "sleep"):
-                result = promo.capture_theme(Path("ropy"), Path("helper"), "ropy-light", "en", work)
-            self.assertEqual(result.read_bytes(), b"settled")
-            self.assertEqual(capture.call_count, 5)
-            self.assertTrue(all(call.args[0][3] == "-l456" for call in capture.call_args_list))
-            self.assertTrue(all(call.args[0] == ["swift", "helper", "123"] for call in lookup.call_args_list))
-            self.assertFalse(any(path.is_dir() for path in work.iterdir()))
-        child.terminate.assert_called_once()
+            with self.subTest(stage=stage), patch.dict(os.environ, clear=True), \
+                 patch.object(promo.subprocess, "run", side_effect=fail):
+                with self.assertRaises(RuntimeError) as error:
+                    self.capture("--binary", str(self.binary))
+                log, = self.output.glob("*.log")
+                self.assertIn(str(log), str(error.exception))
+                self.assertIn(str(failure), log.read_text())
+                self.assertEqual(hero.read_bytes(), b"previous")
+                self.assertEqual(set(self.output.iterdir()), {hero, log})

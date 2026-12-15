@@ -25,7 +25,7 @@ mod preview;
 mod shortcut_editor;
 mod user_themes;
 
-fn focus_button(
+fn focus_control(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
     id: impl Into<gpui_kit::ElementId>,
@@ -40,7 +40,7 @@ fn focus_button(
     assert_eq!(
         window.find(id.clone()).focused(),
         Some(true),
-        "button {id:?} must be keyboard reachable"
+        "control {id:?} must be keyboard reachable"
     );
 }
 
@@ -50,7 +50,7 @@ fn test_history_buttons_keyboard_activation_does_not_request_copy(cx: &mut TestA
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         for key in ["enter", "space"] {
-            focus_button(window, cx, "search-case-sensitive-btn");
+            focus_control(window, cx, "search-case-sensitive-btn");
             window.press(key, cx);
             assert!(board.read(cx).filter_state.search_options.case_sensitive);
             assert!(board.read(cx).preview_window.is_none());
@@ -65,7 +65,7 @@ fn test_history_buttons_keyboard_activation_does_not_request_copy(cx: &mut TestA
                 cx.notify();
             });
             window.render_frame(cx);
-            focus_button(window, cx, ("delete-btn", 1_u64));
+            focus_control(window, cx, ("delete-btn", 1_u64));
             window.press("enter", cx);
             assert_eq!(board.read(cx).pending_delete_id, Some(1));
             window.press("escape", cx);
@@ -156,12 +156,16 @@ fn test_hotkey_recording_unsupported_fn_combination_keeps_recording(cx: &mut Tes
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("settings-button", cx);
+        assert_eq!(window.find("hotkey-save-button").disabled(), Some(true));
         window.click("hotkey-record-button", cx);
+        assert_eq!(window.find("hotkey-record-button").checked(), Some(true));
         let before = board.read(cx).settings_editor.pending_hotkey.clone();
         window.press("fn-a", cx);
         assert!(board.read(cx).settings_editor.hotkey.recording);
         assert_eq!(board.read(cx).settings_editor.pending_hotkey, before);
         window.press("ctrl-shift-a", cx);
+        assert_eq!(window.find("hotkey-record-button").checked(), Some(false));
+        assert_ne!(window.find("hotkey-save-button").disabled(), Some(true));
         assert!(!board.read(cx).settings_editor.hotkey.recording);
         assert_eq!(
             board.read(cx).settings_editor.pending_hotkey,
@@ -373,8 +377,7 @@ fn open_board_with_settings(
     let (tx, rx) = async_channel::unbounded();
     cx.update(|cx| {
         gpui_kit::init(cx);
-        // Entrance animations use wall-clock time; keep hitboxes stable between
-        // the pointer move, mouse-down and mouse-up frames in interaction tests.
+        // Keep hitboxes stable across pointer move, mouse-down and mouse-up frames.
         cx.set_reduce_motion(true);
         cx.set_global(GlobalSettings::new(settings));
         cx.set_global(GlobalRepository::new(None));
@@ -425,6 +428,13 @@ fn test_help_columns_align_with_their_header(cx: &mut TestAppContext) {
         let action_header = window.find("help-action-header").bounds();
         let row_keys = window.find("help-keys-board::FocusSearch").bounds();
         let row_action = window.find("help-action-board::FocusSearch").bounds();
+        let plain_text = window
+            .find("help-action-board::ConfirmSelectionPlainText")
+            .bounds();
+        assert!(
+            plain_text.right() <= action_header.right(),
+            "action must wrap inside its column"
+        );
         assert_eq!(row_keys.origin.x, keys_header.origin.x, "key column start");
         assert_eq!(
             row_keys.size.width, keys_header.size.width,
@@ -1061,6 +1071,24 @@ fn test_board_search_horizontal_arrows_move_text_cursor(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn test_history_search_multiline_paste_keeps_words_separate(cx: &mut TestAppContext) {
+    let (handle, board, _) = open_board(cx, vec![record(1), record(2)]);
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("record\r\n2".into()));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("/", cx);
+        window.press("secondary-v", cx);
+        assert_eq!(window.find("history-search").value(), Some("record 2"));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    board.read_with(cx, |board, _| {
+        assert_eq!(board.filtered_record_len(), 1);
+        assert_eq!(board.filtered_record_id_at(0), Some(2));
+    });
+}
+
+#[gpui_kit::test]
 fn test_board_search_input_ime_composition_commit_cancel_and_unmark(cx: &mut TestAppContext) {
     let mut matching = record(1);
     matching.content = "你好世界".to_string();
@@ -1322,7 +1350,7 @@ fn test_about_content_centers_in_body_and_update_row(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn test_board_controls_expose_localized_accessible_names(cx: &mut TestAppContext) {
-    let (handle, board, _) = open_board(cx, vec![]);
+    let (handle, _, _) = open_board(cx, vec![]);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         for (id, label) in [
@@ -1365,34 +1393,35 @@ fn test_board_controls_expose_localized_accessible_names(cx: &mut TestAppContext
         ] {
             assert_eq!(window.find(id).label(), Some(label.as_ref()), "{id}");
         }
-        let editor = &board.read(cx).settings_editor;
         assert_eq!(
             window
                 .find_by_label(t!("settings_window_opacity").as_ref())
                 .role(),
             Some(gpui_kit::Role::Slider)
         );
-        for (input, label) in [
-            (
-                &editor.settings_max_history_input,
-                t!("settings_max_history"),
-            ),
-            (
-                &editor.settings_max_storage_input,
-                t!("settings_max_storage"),
-            ),
+        for (id, label) in [
+            ("max-history-input", t!("settings_max_history")),
+            ("max-storage-input", t!("settings_max_storage")),
         ] {
-            assert_eq!(
-                window.find(("input", input.entity_id())).label(),
-                Some(label.as_ref())
-            );
+            assert_eq!(window.find(id).label(), Some(label.as_ref()));
         }
     })
     .unwrap();
 }
 
+fn lower_opacity_by_keyboard(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    window.render_frame(cx);
+    window.click("settings-button", cx);
+    window.simulate_next_frame(cx);
+    window.render_frame(cx);
+    let slider = window.find_by_label(t!("settings_window_opacity").as_ref());
+    assert_eq!(slider.numeric_value(), Some(100.));
+    focus_control(window, cx, slider.path().last().unwrap().clone());
+    window.press("left", cx);
+}
+
 #[gpui_kit::test]
-fn test_opacity_slider_state_change_without_pointer_events_is_saved(cx: &mut TestAppContext) {
+fn test_opacity_keyboard_step_is_saved_without_pointer_release(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let (handle, board, _) = open_board(cx, vec![]);
     cx.update(|cx| {
@@ -1402,15 +1431,7 @@ fn test_opacity_slider_state_change_without_pointer_events_is_saved(cx: &mut Tes
         ));
     });
     cx.update_window(handle, |_, window, cx| {
-        board.update(cx, |board, cx| board.open_settings_panel(window, cx));
-        // GPUI 0.8 accessibility increment/decrement calls set_value without
-        // emitting SliderEvent::Change or a pointer-release event.
-        let slider = board
-            .read(cx)
-            .settings_editor
-            .settings_window_opacity_slider
-            .clone();
-        slider.update(cx, |slider, cx| slider.set_value(99., window, cx));
+        lower_opacity_by_keyboard(window, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1509,16 +1530,16 @@ fn test_opacity_slider_save_failure_restores_state_and_preview(cx: &mut TestAppC
         ));
     });
     cx.update_window(handle, |_, window, cx| {
-        let slider = board
-            .read(cx)
-            .settings_editor
-            .settings_window_opacity_slider
-            .clone();
-        slider.update(cx, |slider, cx| slider.set_value(99., window, cx));
+        lower_opacity_by_keyboard(window, cx);
     })
     .unwrap();
     cx.run_until_parked();
-    cx.read(|cx| {
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.notifications(cx).len(),
+            1,
+            "report the failed save once"
+        );
         let editor = &board.read(cx).settings_editor;
         assert_eq!(editor.window_opacity_percent, 100);
         assert_eq!(
@@ -1533,7 +1554,177 @@ fn test_opacity_slider_save_failure_restores_state_and_preview(cx: &mut TestAppC
             GlobalSettings::read(cx, |settings| settings.window.opacity_percent),
             100
         );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_image_rows_only_load_the_original_when_the_thumbnail_fails(cx: &mut TestAppContext) {
+    use crate::repository::{ContentType, assets::thumb_path_for};
+    use gpui_kit::ImgResourceLoader;
+
+    let directory = tempfile::tempdir().unwrap();
+    let original = directory.path().join("photo.png");
+    let other = directory.path().join("other.png");
+    let image = image::RgbaImage::new(32, 24);
+    image.save(&original).unwrap();
+    image.save(&other).unwrap();
+    std::fs::write(thumb_path_for(&original), b"broken thumbnail").unwrap();
+    image.save(thumb_path_for(&other)).unwrap();
+
+    let records = [&original, &other]
+        .into_iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let mut item = record(u64::try_from(index).unwrap() + 1);
+            item.content_type = ContentType::Image;
+            item.content = path.to_string_lossy().into_owned();
+            item
+        })
+        .collect();
+    let (handle, _, _) = open_board(cx, records);
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(cx.has_asset::<ImgResourceLoader>(&original.into()));
+        assert!(cx.has_asset::<ImgResourceLoader>(&thumb_path_for(&other).into()));
+        assert!(!cx.has_asset::<ImgResourceLoader>(&other.into()));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_settings_keyboard_reveals_limit_and_preserves_invalid_edit(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("config.toml");
+    let (handle, _, _) = open_board(cx, vec![]);
+    cx.update(|cx| {
+        cx.set_global(GlobalSettings::at_path(
+            Settings::default(),
+            Some(file.clone()),
+        ));
     });
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(400.)),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("settings-button", cx);
+        let body = window.find("settings-content").bounds();
+        assert!(
+            body.bottom() <= window.viewport_size().height,
+            "{body:?} outside {:?}",
+            window.viewport_size()
+        );
+        assert!(window.find("max-history-input").bounds().top() > body.bottom());
+        focus_control(window, cx, "max-history-input");
+    })
+    .unwrap();
+    // Kit defers focus reveal until the navigation keystroke has finished dispatching.
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let body = window.find("settings-content").bounds();
+        let input = window.find("max-history-input").bounds();
+        assert!(
+            body.top() <= input.top() && input.bottom() <= body.bottom(),
+            "{input:?} in {body:?}"
+        );
+        window.input("201", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("max-history-input").value(), Some("201"));
+        assert_eq!(
+            window.find("max-history-save-button").disabled(),
+            Some(true)
+        );
+        let message = t!("settings_limit_range", min = 1, max = 200);
+        assert_eq!(
+            window.find_by_label(&message).role(),
+            Some(gpui_kit::Role::Group)
+        );
+        let error = gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .find(|text| text.text() == message)
+            .expect("localized limit error");
+        let body = window.find("settings-content").bounds();
+        assert!(
+            error.visible() && error.bounds().bottom() <= body.bottom(),
+            "limit error at {:?} outside {body:?}",
+            error.bounds()
+        );
+        assert!(!file.exists());
+        window.press("backspace", cx);
+        assert_ne!(
+            window.find("max-history-save-button").disabled(),
+            Some(true)
+        );
+        assert!(
+            !gpui_kit::base::test_support::texts(window)
+                .iter()
+                .any(|text| text.text() == message)
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        Settings::load_from_dir(directory.path())
+            .unwrap()
+            .storage
+            .max_history_records,
+        20
+    );
+}
+
+#[gpui_kit::test]
+fn test_settings_storage_save_failure_keeps_edit_for_retry(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("config.toml");
+    std::fs::create_dir(&file).unwrap();
+    let (handle, _, _) = open_board(cx, vec![]);
+    cx.update(|cx| {
+        cx.set_global(GlobalSettings::at_path(
+            Settings::default(),
+            Some(file.clone()),
+        ));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("settings-button", cx);
+        focus_control(window, cx, "max-storage-input");
+        window.input("150", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            GlobalSettings::read(cx, |s| s.storage.max_storage_records),
+            200
+        );
+        assert_eq!(window.find("max-storage-input").value(), Some("150"));
+        assert_eq!(window.notifications(cx).len(), 1);
+        std::fs::remove_dir(&file).unwrap();
+        window.click("max-storage-save-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        Settings::load_from_dir(directory.path())
+            .unwrap()
+            .storage
+            .max_storage_records,
+        150
+    );
 }
 
 #[gpui_kit::test]
@@ -1553,19 +1744,13 @@ fn test_settings_controls_share_aligned_frames(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         board.update(cx, |board, cx| board.open_settings_panel(window, cx));
         window.render_frame(cx);
-        let editor = &board.read(cx).settings_editor;
         let theme = window.within("theme-select").find("input").bounds();
-        for entity_id in [
-            editor.language_select.entity_id(),
-            editor.layout_select.entity_id(),
-        ] {
-            let control = window.within(("select", entity_id)).find("input").bounds();
+        for id in ["language-select", "layout-select"] {
+            let control = window.within(id).find("input").bounds();
             assert_eq!(control.size, theme.size);
             assert_eq!(control.right(), theme.right());
         }
-        let hotkey = window
-            .find(("input", editor.settings_activation_key_input.entity_id()))
-            .bounds();
+        let hotkey = window.find("activation-key-input").bounds();
         assert_eq!(hotkey.size, theme.size);
         assert_eq!(hotkey.right(), theme.right());
         assert!(theme.right() <= window.viewport_size().width);
@@ -1573,11 +1758,10 @@ fn test_settings_controls_share_aligned_frames(cx: &mut TestAppContext) {
             window.find("follow-system-toggle").bounds().size,
             window.find("confirm-mode-toggle").bounds().size
         );
-        let language_id = ("select", editor.language_select.entity_id());
-        window.click(language_id, cx);
-        assert_eq!(window.find(language_id).expanded(), Some(true));
+        window.click("language-select", cx);
+        assert_eq!(window.find("language-select").expanded(), Some(true));
         window.press("escape", cx);
-        assert_eq!(window.find(language_id).expanded(), Some(false));
+        assert_eq!(window.find("language-select").expanded(), Some(false));
         window.click("hotkey-record-button", cx);
         assert!(board.read(cx).settings_editor.hotkey.recording);
         window.press("escape", cx);
@@ -2377,7 +2561,7 @@ fn test_header_buttons_pointer_and_keyboard_open_corresponding_panel(cx: &mut Te
                 if activation == "click" {
                     window.click(button, cx);
                 } else {
-                    focus_button(window, cx, button);
+                    focus_control(window, cx, button);
                     window.press(activation, cx);
                 }
                 assert_eq!(board.read(cx).active_panel, panel);

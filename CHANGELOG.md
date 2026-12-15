@@ -6,7 +6,17 @@ All notable changes to this project will be documented in this file.
 
 ### New features
 
-- Add a debug-only `--demo` mode for trying history, settings and previews with disposable data and an in-memory clipboard.
+- Add a debug-only `--demo` mode for trying history, settings and previews with disposable data and an in-memory clipboard. Enable the optional GPUI Kit Driver to automate this demo and `--promo-preview` over standard input.
+
+### Improvements
+
+- Replace line breaks with spaces when pasting into history search so adjacent words stay separate. Highlight the case-sensitive and whole-word buttons when active.
+- Keep invalid history limits in the field and show the allowed range. Press Enter to save a corrected value.
+- Keep keyboard focus in view when navigating scrollable panels and scale grid cards with the interface font.
+
+### Performance improvements
+
+- Load history thumbnails without checking the file system during each redraw. Show the original image if the thumbnail is missing or damaged.
 
 ## [0.7.5] - 2026-12-12
 

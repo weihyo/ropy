@@ -46,6 +46,7 @@ use gpui_kit::{
 pub(crate) use search::{ContentFilter, SearchOptions};
 use settings_editor::SettingsEditor;
 pub(crate) use settings_editor::theme::ThemeTarget;
+pub(crate) use settings_handler::storage::{LimitEdit, StorageLimit};
 use updater_ui::UpdateManager;
 
 /// The native capture stream ended. Existing repository history remains usable.
@@ -273,6 +274,9 @@ impl RopyBoard {
     }
 
     pub(crate) fn open_settings_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.active_panel == ActivePanel::ClipboardList {
+            self.settings_editor.scroll = ScrollHandle::new();
+        }
         self.set_active_panel(ActivePanel::Settings, window, cx);
         self.settings_editor
             .panel_state

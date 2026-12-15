@@ -1,10 +1,11 @@
 use gpui_kit::{
-    Context, StatefulInteractiveElement,
+    Context,
     component::{
         ActiveTheme, Disableable, Icon, IndexPath, Sizable, StyledExt,
         button::{Button, ButtonVariants},
+        form::field,
         h_flex,
-        input::Input,
+        input::{Input, InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton},
         select::Select,
         separator::Separator,
         slider::Slider,
@@ -12,14 +13,14 @@ use gpui_kit::{
         v_flex,
     },
     div,
-    prelude::{InteractiveElement, IntoElement, ParentElement, Styled},
-    px, rems,
+    prelude::{FluentBuilder, InteractiveElement, IntoElement, ParentElement, Styled},
+    rems,
 };
 use rust_i18n::t;
 
 use crate::gui::{
-    board::{RopyBoard, filtering::ClearConfirmAction},
-    panel::common::{panel_back_button, panel_header_with_back},
+    board::{LimitEdit, RopyBoard, StorageLimit, filtering::ClearConfirmAction},
+    panel::common::{panel_back_button, panel_header_with_back, tracked_panel_scroll},
     settings::GlobalSettings,
 };
 
@@ -32,7 +33,6 @@ fn settings_row<C: IntoElement>(
 ) -> impl IntoElement {
     h_flex()
         .justify_between()
-        .items_center()
         .w_full()
         .gap_3()
         .py_2()
@@ -68,10 +68,11 @@ fn settings_section_header(
 fn settings_card(cx: &Context<'_, RopyBoard>) -> gpui_kit::Div {
     v_flex()
         .w_full()
+        .min_w_0()
         .mt_3()
-        .px_5()
+        .px_4()
         .rounded_xl()
-        .bg(cx.theme().secondary)
+        .bg(cx.theme().tokens.secondary)
 }
 
 fn section_card(
@@ -89,6 +90,9 @@ fn section_card(
     }
     card
 }
+
+// Index of the Storage card among the direct children of the scroll area below.
+pub(crate) const STORAGE_SECTION: usize = 2;
 
 pub(crate) fn render_settings_content(
     board: &RopyBoard,
@@ -131,8 +135,8 @@ pub(crate) fn render_settings_content(
     let storage_card = section_card(
         t!("settings_section_storage"),
         vec![
-            render_max_history_row(board, cx).into_any_element(),
-            render_max_storage_row(board, cx).into_any_element(),
+            render_limit_row(board, StorageLimit::History, cx).into_any_element(),
+            render_limit_row(board, StorageLimit::Storage, cx).into_any_element(),
             render_clear_history_row(board, cx).into_any_element(),
         ],
         cx,
@@ -148,19 +152,22 @@ pub(crate) fn render_settings_content(
         cx,
     );
 
-    v_flex().size_full().child(header).child(
-        v_flex()
-            .id("settings-content")
-            .overflow_y_scroll()
-            .size_full()
-            .flex_1()
-            .px_2()
-            .pb_4()
-            .child(appearance_card)
-            .child(behavior_card)
-            .child(storage_card)
-            .child(about_card),
-    )
+    v_flex()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .child(header)
+        .child(tracked_panel_scroll(
+            "settings-content",
+            v_flex()
+                .px_2()
+                .pb_4()
+                .child(appearance_card)
+                .child(behavior_card)
+                .child(storage_card)
+                .child(about_card),
+            &board.settings_editor.scroll,
+        ))
 }
 
 fn render_settings_header(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
@@ -182,6 +189,7 @@ fn render_language_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl I
         t!("settings_language"),
         settings_control(
             Select::new(&board.settings_editor.language_select)
+                .id("language-select")
                 .accessibility_label(t!("settings_language")),
         ),
         cx,
@@ -193,6 +201,7 @@ fn render_layout_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl Int
         t!("settings_layout"),
         settings_control(
             Select::new(&board.settings_editor.layout_select)
+                .id("layout-select")
                 .accessibility_label(t!("settings_layout")),
         ),
         cx,
@@ -219,7 +228,7 @@ fn render_window_opacity_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> 
                 Slider::new(&board.settings_editor.settings_window_opacity_slider)
                     .accessibility_label(t!("settings_window_opacity"))
                     .flex_1()
-                    .bg(cx.theme().accent)
+                    .bg(cx.theme().tokens.accent)
                     .text_color(cx.theme().accent_foreground)
                     .opacity(
                         if board
@@ -235,7 +244,9 @@ fn render_window_opacity_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> 
             )
             .child(
                 div()
-                    .w(px(40.0))
+                    .min_w_12()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_right()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
@@ -248,31 +259,26 @@ fn render_window_opacity_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> 
 fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let is_dirty = board.has_pending_hotkey(cx);
 
-    let border_color = if board.settings_editor.hotkey.recording {
+    let hotkey = &board.settings_editor.hotkey;
+    let border_color = if hotkey.recording {
         cx.theme().ring
     } else {
         cx.theme().input
     };
 
-    let record_tooltip = if board.settings_editor.hotkey.recording {
+    let record_tooltip = if hotkey.recording {
         t!("settings_hotkey_record_hint")
     } else {
         t!("settings_hotkey_record")
     };
 
-    let record_button = if board.settings_editor.hotkey.recording {
-        Button::new("hotkey-record-button").primary()
-    } else {
-        Button::new("hotkey-record-button")
-            .ghost()
-            .opacity(0.72_f32)
-    };
-
-    let save_button = if is_dirty {
-        Button::new("hotkey-save-button").primary()
-    } else {
-        Button::new("hotkey-save-button").ghost().opacity(0.55_f32)
-    };
+    let record_button = Button::new("hotkey-record-button")
+        .ghost()
+        .when(hotkey.recording, ButtonVariants::primary)
+        .toggled(hotkey.recording);
+    let save_button = Button::new("hotkey-save-button")
+        .ghost()
+        .when(is_dirty, ButtonVariants::primary);
 
     let actions = h_flex()
         .gap_1()
@@ -300,7 +306,8 @@ fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> imp
                 .xsmall()
                 .compact()
                 .icon(Icon::empty().path("icons/check.svg"))
-                .disabled(crate::demo::active(cx))
+                .disabled(crate::demo::active(cx) || hotkey.saving || hotkey.recording || !is_dirty)
+                .loading(hotkey.saving)
                 .accessibility_label(t!("settings_hotkey_save"))
                 .tooltip(t!("settings_hotkey_save"))
                 .on_click(cx.listener(|board, _, window, cx| {
@@ -312,6 +319,7 @@ fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> imp
         );
     settings_control(
         Input::new(&board.settings_editor.settings_activation_key_input)
+            .id("activation-key-input")
             .disabled(crate::demo::active(cx))
             .aria_label(t!("settings_activation_key"))
             .border_color(border_color)
@@ -319,106 +327,67 @@ fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> imp
     )
 }
 
-fn render_max_history_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
-    let is_dirty = board.has_pending_max_history(cx);
-    let save_button = if is_dirty {
-        Button::new("max-history-save-button").primary()
-    } else {
-        Button::new("max-history-save-button")
-            .ghost()
-            .opacity(0.55_f32)
+fn render_limit_row(
+    board: &RopyBoard,
+    limit: StorageLimit,
+    cx: &Context<'_, RopyBoard>,
+) -> impl IntoElement {
+    let (id, save_id, label, save_label) = match limit {
+        StorageLimit::History => (
+            "max-history-input",
+            "max-history-save-button",
+            t!("settings_max_history"),
+            t!("settings_max_history_save"),
+        ),
+        StorageLimit::Storage => (
+            "max-storage-input",
+            "max-storage-save-button",
+            t!("settings_max_storage"),
+            t!("settings_max_storage_save"),
+        ),
     };
-
-    settings_row(
-        t!("settings_max_history"),
-        h_flex()
-            .w(px(100.0))
-            .items_center()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_md()
-            .px_2()
-            .py_1()
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&board.settings_editor.settings_max_history_input)
-                        .aria_label(t!("settings_max_history"))
-                        .appearance(false)
-                        .px_2()
-                        .py_1(),
-                ),
-            )
-            .child(
-                save_button
-                    .accessibility_label(t!("settings_max_history_save"))
-                    .xsmall()
-                    .compact()
-                    .rounded(px(4.0))
-                    .icon(Icon::empty().path("icons/check.svg").size(px(14.0)))
-                    .on_click(cx.listener(|board, _, window, cx| {
-                        board.save_max_history(cx, window);
-                    }))
-                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    }),
-            ),
-        cx,
-    )
-}
-
-fn render_max_storage_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
-    let is_dirty = board.has_pending_max_storage(cx);
-    let save_button = if is_dirty {
-        Button::new("max-storage-save-button").primary()
-    } else {
-        Button::new("max-storage-save-button")
-            .ghost()
-            .opacity(0.55_f32)
+    let edit = limit.edit(board, cx);
+    let can_save = matches!(edit, LimitEdit::Changed(_));
+    let error = match edit {
+        LimitEdit::Invalid { min, max } => Some(t!("settings_limit_range", min = min, max = max)),
+        LimitEdit::Unchanged | LimitEdit::Changed(_) => None,
     };
+    let save = InputGroupButton::new(save_id)
+        .icon(Icon::empty().path("icons/check.svg"))
+        .accessibility_label(save_label.clone())
+        .tooltip(save_label)
+        .ghost()
+        .when(can_save, ButtonVariants::primary)
+        .disabled(!can_save)
+        .on_click(cx.listener(move |board, _, window, cx| {
+            board.save_storage_limit(limit, window, cx);
+        }));
+    let input = limit.input(board);
+    let control = InputGroup::new(("limit", input.entity_id()))
+        .w_32()
+        .small()
+        .invalid(error.is_some())
+        .when_some(error.clone(), InputGroup::aria_label)
+        .input(Input::new(input).id(id).aria_label(label.clone()))
+        .addon(
+            InputGroupAddon::new("actions")
+                .align(InputGroupAddonAlignment::InlineEnd)
+                .child(save),
+        );
 
-    settings_row(
-        t!("settings_max_storage"),
-        h_flex()
-            .w(px(100.0))
-            .items_center()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_md()
-            .px_2()
-            .py_1()
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&board.settings_editor.settings_max_storage_input)
-                        .aria_label(t!("settings_max_storage"))
-                        .appearance(false)
-                        .px_2()
-                        .py_1(),
-                ),
-            )
-            .child(
-                save_button
-                    .accessibility_label(t!("settings_max_storage_save"))
-                    .xsmall()
-                    .compact()
-                    .rounded(px(4.0))
-                    .icon(Icon::empty().path("icons/check.svg").size(px(14.0)))
-                    .on_click(cx.listener(|board, _, window, cx| {
-                        board.save_max_storage(cx, window);
-                    }))
-                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    }),
-            ),
-        cx,
-    )
+    let row = field()
+        .label_indent(false)
+        .child(settings_row(label, control, cx))
+        .when_some(error, |field, message| field.pb_2().error(message));
+    div().id(("field", input.entity_id())).child(row)
 }
 
 fn render_autostart_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let toggle = Switch::new("autostart-toggle")
         .accessibility_label(t!("settings_autostart"))
         .checked(board.settings_editor.autostart.enabled)
-        .on_click(cx.listener(|board, _, window, cx| {
-            board.toggle_autostart(window, cx);
+        .on_change(cx.listener(|board, enabled, window, cx| {
+            board.save_autostart_enabled(*enabled, window, cx);
         }));
     settings_row(t!("settings_autostart"), toggle, cx)
 }
@@ -430,16 +399,13 @@ fn render_confirm_mode_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> im
             board.confirm_mode,
             crate::config::ConfirmMode::PasteImmediately
         ))
-        .on_click(cx.listener(|board, _, window, cx| {
-            let new_mode = match board.confirm_mode {
-                crate::config::ConfirmMode::CopyToClipboard => {
-                    crate::config::ConfirmMode::PasteImmediately
-                }
-                crate::config::ConfirmMode::PasteImmediately => {
-                    crate::config::ConfirmMode::CopyToClipboard
-                }
+        .on_change(cx.listener(|board, enabled, window, cx| {
+            let mode = if *enabled {
+                crate::config::ConfirmMode::PasteImmediately
+            } else {
+                crate::config::ConfirmMode::CopyToClipboard
             };
-            board.save_confirm_mode(new_mode, window, cx);
+            board.save_confirm_mode(mode, window, cx);
         }));
     settings_row(t!("settings_paste_immediately"), toggle, cx)
 }
@@ -448,12 +414,8 @@ fn render_hover_preview_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
     let toggle = Switch::new("hover-preview-toggle")
         .accessibility_label(t!("settings_hover_preview"))
         .checked(board.settings_editor.panel_state.hover_preview_enabled)
-        .on_click(cx.listener(|board, _, window, cx| {
-            board.save_hover_preview_enabled(
-                !board.settings_editor.panel_state.hover_preview_enabled,
-                window,
-                cx,
-            );
+        .on_change(cx.listener(|board, enabled, window, cx| {
+            board.save_hover_preview_enabled(*enabled, window, cx);
         }));
     settings_row(t!("settings_hover_preview"), toggle, cx)
 }
@@ -462,12 +424,8 @@ fn render_space_preview_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
     let toggle = Switch::new("space-preview-toggle")
         .accessibility_label(t!("settings_space_preview"))
         .checked(board.settings_editor.panel_state.space_preview_enabled)
-        .on_click(cx.listener(|board, _, window, cx| {
-            board.save_space_preview_enabled(
-                !board.settings_editor.panel_state.space_preview_enabled,
-                window,
-                cx,
-            );
+        .on_change(cx.listener(|board, enabled, window, cx| {
+            board.save_space_preview_enabled(*enabled, window, cx);
         }));
     settings_row(t!("settings_space_preview"), toggle, cx)
 }
@@ -510,6 +468,7 @@ fn render_open_dirs_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let log_button = Button::new("open-log-button")
         .disabled(crate::demo::active(cx))
         .small()
+        .compact()
         .ghost()
         .border_1()
         .border_color(cx.theme().border)
@@ -525,6 +484,7 @@ fn render_open_dirs_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let config_button = Button::new("open-config-button")
         .disabled(crate::demo::active(cx))
         .small()
+        .compact()
         .ghost()
         .border_1()
         .border_color(cx.theme().border)
@@ -540,8 +500,9 @@ fn render_open_dirs_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
 
     h_flex()
         .justify_end()
-        .items_center()
+        .flex_wrap()
         .w_full()
+        .min_w_0()
         .py_3()
         .gap_1()
         .child(log_button)
@@ -552,12 +513,8 @@ fn render_auto_check_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl
     let toggle = Switch::new("auto-check-toggle")
         .accessibility_label(t!("update_auto_check"))
         .checked(board.settings_editor.update_settings.auto_check_enabled)
-        .on_click(cx.listener(|board, _, window, cx| {
-            board.save_auto_check_enabled(
-                !board.settings_editor.update_settings.auto_check_enabled,
-                window,
-                cx,
-            );
+        .on_change(cx.listener(|board, enabled, window, cx| {
+            board.save_auto_check_enabled(*enabled, window, cx);
         }));
     settings_row(t!("update_auto_check"), toggle, cx)
 }
@@ -574,15 +531,8 @@ fn render_include_prerelease_row(
                 .update_settings
                 .include_prerelease_enabled,
         )
-        .on_click(cx.listener(|board, _, window, cx| {
-            board.save_include_prerelease_enabled(
-                !board
-                    .settings_editor
-                    .update_settings
-                    .include_prerelease_enabled,
-                window,
-                cx,
-            );
+        .on_change(cx.listener(|board, enabled, window, cx| {
+            board.save_include_prerelease_enabled(*enabled, window, cx);
         }));
     settings_row(t!("update_include_prerelease"), toggle, cx)
 }

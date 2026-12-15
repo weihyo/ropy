@@ -28,18 +28,38 @@ use crate::{
     repository::{ClipboardRecord, ClipboardRepository, ContentType, errors::RepositoryError},
 };
 
+const LOGO: &str = "logo.png";
 const GAP: u32 = 12;
 const DECORATION_PADDING: u32 = 16;
 const SHADOW_OFFSET: u32 = 4;
 const SHADOW_BLUR: f32 = 4.0;
+
+#[cfg(all(feature = "driver", debug_assertions))]
+mod hero;
+#[cfg(all(feature = "driver", debug_assertions))]
+mod screenshot;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureMode {
+    Window,
+    Preview,
+    #[cfg(all(feature = "driver", debug_assertions))]
+    Screenshot(LayoutMode),
+}
 
 #[derive(Debug)]
 pub(crate) enum PromoCommand {
     Capture {
         theme: ThemeId,
         language: Language,
-        ready: PathBuf,
-        preview: bool,
+        output: PathBuf,
+        mode: CaptureMode,
+    },
+    #[cfg(all(feature = "driver", debug_assertions))]
+    Hero {
+        output: PathBuf,
+        list: PathBuf,
+        grid: PathBuf,
     },
     Compose {
         output: PathBuf,
@@ -49,8 +69,16 @@ pub(crate) enum PromoCommand {
 
 #[derive(Debug, Error)]
 pub(crate) enum PromoError {
-    #[error("usage: --promo THEME LOCALE READY_FILE | --compose-promo OUTPUT PNG PNG PNG PNG")]
+    #[error(
+        "usage: --promo[-preview] THEME LOCALE READY_FILE | --promo --screenshot [--grid] THEME LOCALE PNG | --compose-promo --hero OUTPUT LIST GRID | --compose-promo OUTPUT PNG PNG PNG PNG"
+    )]
     Arguments,
+    #[cfg(not(all(feature = "driver", debug_assertions)))]
+    #[error("offscreen promotional images require a debug build with --features driver")]
+    DriverUnavailable,
+    #[cfg(all(feature = "driver", debug_assertions))]
+    #[error("promotional Driver capture failed: {0}")]
+    Driver(String),
     #[error("unknown promotional theme or locale")]
     UnknownPreset,
     #[error("promotional capture I/O failed: {0}")]
@@ -72,8 +100,24 @@ pub(crate) enum PromoError {
 impl PromoCommand {
     pub(crate) fn parse(args: &[OsString]) -> Result<Option<Self>, PromoError> {
         match args.first().and_then(|arg| arg.to_str()) {
-            Some(mode @ ("--promo" | "--promo-preview")) => {
-                let [_, theme, language, ready] = args else {
+            Some(command @ ("--promo" | "--promo-preview")) => {
+                // Use a distinct arity: older --promo binaries reject the
+                // screenshot request rather than opening a native window.
+                let (mode, args) = if command == "--promo-preview" {
+                    (CaptureMode::Preview, &args[1..])
+                } else if args.get(1).is_some_and(|arg| arg == "--screenshot") {
+                    #[cfg(not(all(feature = "driver", debug_assertions)))]
+                    return Err(PromoError::DriverUnavailable);
+                    #[cfg(all(feature = "driver", debug_assertions))]
+                    if args.get(2).is_some_and(|arg| arg == "--grid") {
+                        (CaptureMode::Screenshot(LayoutMode::Grid), &args[3..])
+                    } else {
+                        (CaptureMode::Screenshot(LayoutMode::List), &args[2..])
+                    }
+                } else {
+                    (CaptureMode::Window, &args[1..])
+                };
+                let [theme, language, output] = args else {
                     return Err(PromoError::Arguments);
                 };
                 let theme = ThemeId::new(theme.to_str().ok_or(PromoError::Arguments)?);
@@ -86,11 +130,26 @@ impl PromoCommand {
                 Ok(Some(Self::Capture {
                     theme,
                     language,
-                    ready: ready.into(),
-                    preview: mode == "--promo-preview",
+                    output: output.into(),
+                    mode,
                 }))
             }
             Some("--compose-promo") => {
+                if args.get(1).is_some_and(|arg| arg == "--hero") {
+                    #[cfg(not(all(feature = "driver", debug_assertions)))]
+                    return Err(PromoError::DriverUnavailable);
+                    #[cfg(all(feature = "driver", debug_assertions))]
+                    {
+                        let [_, _, output, list, grid] = args else {
+                            return Err(PromoError::Arguments);
+                        };
+                        return Ok(Some(Self::Hero {
+                            output: output.into(),
+                            list: list.into(),
+                            grid: grid.into(),
+                        }));
+                    }
+                }
                 let [_, output, a, b, c, d] = args else {
                     return Err(PromoError::Arguments);
                 };
@@ -108,9 +167,11 @@ impl PromoCommand {
             Self::Capture {
                 theme,
                 language,
-                ready,
-                preview,
-            } => capture(theme, language, ready, preview),
+                output,
+                mode,
+            } => capture(theme, language, output, mode),
+            #[cfg(all(feature = "driver", debug_assertions))]
+            Self::Hero { output, list, grid } => hero::compose(&output, &list, &grid),
             Self::Compose { output, inputs } => compose(&output, &inputs),
         }
     }
@@ -130,12 +191,7 @@ fn demo_settings(theme: ThemeId, language: Language) -> Settings {
 }
 
 fn demo_records(logo: &Path, language: &Language) -> Result<Vec<ClipboardRecord>, PromoError> {
-    // A local wall-clock value keeps the displayed date identical in every timezone.
-    let created_at = Local
-        .with_ymd_and_hms(2026, 4, 2, 13, 23, 14)
-        .earliest()
-        .ok_or(PromoError::Timestamp)?;
-    Ok([
+    fixed_records([
         (
             t!("promo_name", locale = language.code()).into_owned(),
             ContentType::Text,
@@ -149,18 +205,29 @@ fn demo_records(logo: &Path, language: &Language) -> Result<Vec<ClipboardRecord>
             ContentType::Text,
         ),
         (logo.to_string_lossy().into_owned(), ContentType::Image),
-    ]
-    .into_iter()
-    .zip(0u32..)
-    .map(|((content, content_type), ix)| {
-        ClipboardRecord::new(
-            u64::from(ix) + 1,
-            content,
-            created_at - chrono::Duration::seconds(i64::from(ix)),
-            content_type,
-        )
-    })
-    .collect())
+    ])
+}
+
+fn fixed_records(
+    items: impl IntoIterator<Item = (String, ContentType)>,
+) -> Result<Vec<ClipboardRecord>, PromoError> {
+    // A local wall-clock value keeps the displayed date identical in every timezone.
+    let created_at = Local
+        .with_ymd_and_hms(2026, 4, 2, 13, 23, 14)
+        .earliest()
+        .ok_or(PromoError::Timestamp)?;
+    Ok(items
+        .into_iter()
+        .zip(0u32..)
+        .map(|((content, content_type), ix)| {
+            ClipboardRecord::new(
+                u64::from(ix) + 1,
+                content,
+                created_at - chrono::Duration::seconds(i64::from(ix)),
+                content_type,
+            )
+        })
+        .collect())
 }
 
 struct PromoView {
@@ -259,12 +326,9 @@ fn signal_when_rendered(
 }
 
 type PromoWindow = (gpui_kit::AnyWindowHandle, Entity<PromoView>);
+type Opening = Result<gpui_kit::Task<gpui_kit::Result<PromoWindow>>, PromoError>;
 
-fn open_promo_window(
-    records: Vec<ClipboardRecord>,
-    fixture: &Path,
-    cx: &mut App,
-) -> Result<gpui_kit::Task<gpui_kit::Result<PromoWindow>>, PromoError> {
+fn open_promo_window(records: Vec<ClipboardRecord>, fixture: &Path, cx: &mut App) -> Opening {
     // The board needs a healthy repository even though its deterministic records
     // are supplied directly. All storage stays inside the capture's temporary
     // directory; never open the user's default repository here.
@@ -307,6 +371,10 @@ fn open_promo_window(
                 );
                 board.activated = true;
                 board.pinned = true;
+                #[cfg(all(feature = "driver", debug_assertions))]
+                if board.layout_mode == LayoutMode::Grid {
+                    Arc::make_mut(&mut board.favorite_ids).insert(screenshot::GRID_FAVORITE);
+                }
                 board
             });
             cx.new(|_| PromoView { board })
@@ -317,40 +385,60 @@ fn open_promo_window(
 fn capture(
     theme: ThemeId,
     language: Language,
-    ready: PathBuf,
-    preview: bool,
+    output: PathBuf,
+    mode: CaptureMode,
 ) -> Result<(), PromoError> {
     let fixture = tempfile::tempdir_in(
-        ready
+        output
             .parent()
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| Path::new(".")),
     )?;
     // Keep the TempDir here until the event loop exits, not in its setup closure.
     let fixture_path = fixture.path().to_path_buf();
-    let logo = fixture_path.join("logo.png");
-    let asset = Assets::get("logo.png")
-        .ok_or_else(|| PromoError::Logo("bundled logo is missing".into()))?;
-    std::fs::write(&logo, asset.data)?;
+    let logo = fixture_path.join(LOGO);
     let mut settings = demo_settings(theme, language);
-    settings.preview.space_preview_enabled = preview;
-    let mut records = demo_records(&logo, &settings.language)?;
-    if preview {
+    settings.preview.space_preview_enabled = mode == CaptureMode::Preview;
+    let mut records = match mode {
+        #[cfg(all(feature = "driver", debug_assertions))]
+        CaptureMode::Screenshot(LayoutMode::Grid) => {
+            settings.layout.mode = LayoutMode::Grid;
+            screenshot::grid_records(&settings.language)?
+        }
+        _ => {
+            let asset = Assets::get(LOGO)
+                .ok_or_else(|| PromoError::Logo("bundled logo is missing".into()))?;
+            std::fs::write(&logo, asset.data)?;
+            demo_records(&logo, &settings.language)?
+        }
+    };
+    if mode == CaptureMode::Preview {
         records[0].content = std::iter::repeat_n(records[0].content.clone(), 1000)
             .collect::<Vec<_>>()
             .join("\n");
     }
+    let open = move |cx: &mut App| {
+        crate::demo::init_fixture(cx);
+        rust_i18n::set_locale(settings.language.code());
+        cx.set_global(GlobalSettings::at_path(
+            settings,
+            Some(fixture_path.join("config.toml")),
+        ));
+        open_promo_window(records, &fixture_path, cx)
+    };
+    #[cfg(all(feature = "driver", debug_assertions))]
+    if let CaptureMode::Screenshot(layout) = mode {
+        return screenshot::render(open, fixture.path(), &output, layout);
+    }
+
     let failure = CaptureFailure::default();
     let failure_for_app = failure.clone();
-    let platform = gpui_kit::platform::current_platform(false);
+    let platform = crate::demo::promo_platform();
     #[cfg(target_os = "macos")]
     crate::gui::set_activation_policy_accessory(platform.as_ref());
     let application = gpui_kit::Application::with_platform(platform);
     application.with_assets(Assets).run(move |cx| {
-        gpui_kit::init(cx);
-        rust_i18n::set_locale(settings.language.code());
-        cx.set_global(GlobalSettings::new(settings));
-        let opening = open_promo_window(records, &fixture_path, cx);
+        let opening = open(cx);
         cx.spawn(async move |cx| {
             let result = match opening {
                 Ok(task) => task
@@ -367,7 +455,7 @@ fn capture(
                         signal_when_rendered(
                             window,
                             Resource::Path(logo.into()),
-                            ready,
+                            output,
                             failure_for_app,
                         );
                     });
@@ -383,6 +471,10 @@ fn capture(
     failure.take().map_or(Ok(()), Err)
 }
 
+fn is_blank(image: &RgbaImage) -> bool {
+    image.pixels().all(|pixel| pixel == image.get_pixel(0, 0))
+}
+
 fn compose(output: &Path, inputs: &[PathBuf; 4]) -> Result<(), PromoError> {
     let images = inputs
         .iter()
@@ -391,10 +483,9 @@ fn compose(output: &Path, inputs: &[PathBuf; 4]) -> Result<(), PromoError> {
     let (width, height) = images[0].dimensions();
     if width == 0
         || height == 0
-        || images.iter().any(|image| {
-            image.dimensions() != (width, height)
-                || image.pixels().all(|pixel| pixel == image.get_pixel(0, 0))
-        })
+        || images
+            .iter()
+            .any(|image| image.dimensions() != (width, height) || is_blank(image))
     {
         return Err(PromoError::InvalidScreenshots);
     }

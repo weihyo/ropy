@@ -10,23 +10,23 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKER = ROOT / "scripts" / "check" / "check_agent_skills.py"
-COMMIT = "39ab849a93b5f15507b969164d49891db8d5b470"
+COMMIT = "9c586e3a6ee147841a75aed97a33dcc8f47a870f"
 CARGO_TOML = """[dependencies]
-gpui-kit = { version = "0.9.1", default-features = false, features = ["component"] }
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component"] }
 [dev-dependencies]
-gpui-kit = { version = "0.9.1", features = ["test-support"] }
+gpui-kit = { version = "1.0.0", features = ["gpui-pre", "test-support"] }
 """
 CARGO_LOCK = """version = 4
 
 [[package]]
 name = "gpui-kit"
-version = "0.9.1"
+version = "1.0.0"
 
 [[package]]
-name = "gpui-pre"
-version = "0.3.12"
+name = "gpui"
+version = "0.3.0"
 """
-ADAPTER = f"""Ropy pins GPUI Kit 0.9.1 with the gpui-pre 0.3.12 engine at commit `{COMMIT}`.
+ADAPTER = f"""Ropy pins GPUI Kit 1.0.0 with the gpui 0.3.0 engine at commit `{COMMIT}`.
 """
 
 
@@ -46,7 +46,7 @@ class AgentSkillTests(unittest.TestCase):
                 "commit": COMMIT,
                 "path": f".agents/skills/{name}",
                 "sha256": "",
-                "tag": "v0.9.1",
+                "tag": "v1.0.0",
             }
             for name in ("gpui-kit", "gpui-kit-design-guides")
         }
@@ -91,29 +91,35 @@ class AgentSkillTests(unittest.TestCase):
         self.assertIn("does not record the gpui-kit commit", result.stdout)
 
     def test_declared_versions_must_appear_in_the_adapter(self):
-        (self.root / "Cargo.toml").write_text(CARGO_TOML.replace("0.9.1", "0.9.2"), encoding="utf-8")
+        (self.root / "Cargo.toml").write_text(CARGO_TOML.replace("1.0.0", "1.0.1"), encoding="utf-8")
         result = self.run_checker()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("does not record gpui-kit 0.9.2", result.stdout)
+        self.assertIn("does not record gpui-kit 1.0.1", result.stdout)
 
-    def test_locked_engine_version_must_appear_in_the_adapter(self):
-        self.write("Cargo.lock", CARGO_LOCK.replace("0.9.1", "0.9.2"))
+    def test_locked_gpui_kit_must_match_the_manifest(self):
+        self.write("Cargo.lock", CARGO_LOCK.replace("1.0.0", "1.0.1"))
         result = self.run_checker()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("locked gpui-kit", result.stdout)
 
-    def test_locked_gpui_pre_version_must_appear_in_the_adapter(self):
-        (self.root / "Cargo.lock").write_text(CARGO_LOCK.replace("0.3.12", "0.4.0"), encoding="utf-8")
+    def test_locked_gpui_version_must_appear_in_the_adapter(self):
+        self.write("Cargo.lock", CARGO_LOCK.replace("0.3.0", "0.4.0"))
         result = self.run_checker()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("does not record gpui-pre 0.4.0", result.stdout)
+        self.assertIn("does not record gpui 0.4.0", result.stdout)
+
+    def test_missing_gpui_reports_the_required_engine(self):
+        self.write("Cargo.lock", CARGO_LOCK.replace('name = "gpui"', 'name = "gpui-pre"'))
+        result = self.run_checker()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cargo.lock: missing gpui package", result.stdout)
 
     def test_dev_dependency_drift_reports_the_mismatched_declaration(self):
         normal, dev = CARGO_TOML.split("[dev-dependencies]")
-        self.write("Cargo.toml", normal + "[dev-dependencies]" + dev.replace("0.9.1", "0.9.0"))
+        self.write("Cargo.toml", normal + "[dev-dependencies]" + dev.replace("1.0.0", "0.13.0"))
         result = self.run_checker()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("dev-dependencies.gpui-kit version '0.9.0'", result.stdout)
+        self.assertIn("dev-dependencies.gpui-kit version '0.13.0'", result.stdout)
 
     def test_update_accepts_a_replaced_snapshot(self):
         self.write(".agents/skills/gpui-kit/SKILL.md", "# GPUI Kit\n\nReplacement.\n")

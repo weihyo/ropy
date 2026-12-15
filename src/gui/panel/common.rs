@@ -1,12 +1,13 @@
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-use gpui_kit::InteractiveElement;
 use gpui_kit::{
-    Context, Keystroke, SharedString,
+    Context, Div, InteractiveElement, Keystroke, ScrollHandle, SharedString,
+    StatefulInteractiveElement,
+    base::{InteractiveElementExt, TestSupportExt},
     component::{
-        ActiveTheme, Sizable,
+        ActiveTheme, IconName, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         kbd::Kbd,
+        scroll::ScrollableElement,
     },
     div,
     prelude::{IntoElement, ParentElement, Styled},
@@ -38,6 +39,38 @@ pub(super) fn keystroke_label(key: &Keystroke) -> String {
     Kbd::format(&display_keystroke(key))
 }
 
+/// Keep the viewport addressable separately from Kit's variable-height content.
+pub(super) fn panel_scroll(id: &'static str, content: Div) -> impl IntoElement {
+    div().id(id).test_support().flex_1().min_h_0().child(
+        content
+            .overflow_y_scrollbar()
+            .id((gpui_kit::ElementId::from(id), "scroll")),
+    )
+}
+
+/// Settings and shortcuts must also reveal invalid fields outside the viewport.
+pub(super) fn tracked_panel_scroll(
+    id: &'static str,
+    content: Div,
+    scroll: &ScrollHandle,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .child(
+            content
+                .id("scroll-area")
+                .size_full()
+                .overflow_y_scroll()
+                .lock_scroll_axis()
+                .track_scroll(scroll),
+        )
+        .vertical_scrollbar(scroll)
+}
+
 /// Balanced side slots keep the title centered whatever the leading and
 /// trailing controls measure.
 fn panel_header<T, L, R>(
@@ -51,13 +84,14 @@ where
     R: IntoElement,
 {
     let header = h_flex()
-        .items_center()
+        .flex_shrink_0()
+        .gap_2()
         .mb_4()
         .pt_4()
         .child(div().flex_1().flex().items_center().child(leading))
         .child(
             div()
-                .flex_shrink_0()
+                .min_w_0()
                 .text_center()
                 .text_lg()
                 .text_color(cx.theme().foreground)
@@ -78,7 +112,7 @@ pub(super) fn panel_back_button(id: &'static str) -> Button {
     Button::new(id)
         .small()
         .ghost()
-        .label(crate::constants::BACK_ARROW)
+        .icon(IconName::ArrowLeft)
         .accessibility_label(rust_i18n::t!("back"))
 }
 

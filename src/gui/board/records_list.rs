@@ -4,9 +4,10 @@ mod row;
 
 use gpui_kit::{
     AnyElement, Context, Div, Window,
+    base::TestSupportExt,
     component::scroll::{Scrollbar, ScrollbarMode},
     div, list,
-    prelude::{IntoElement, ParentElement, Styled},
+    prelude::{InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled},
 };
 pub(super) use masonry::MasonryState;
 use masonry::{GridMasonry, grid_available_width};
@@ -51,12 +52,15 @@ impl RopyBoard {
         let state = RecordsListState::from_board(self, context);
 
         div()
+            .id("records-list")
+            .role(gpui_kit::Role::List)
+            .test_support()
             .relative()
             .w_full()
             .flex_1()
             .child(
-                list(list_state, move |index, window, cx| {
-                    state.render_row(index, window, cx)
+                list(list_state, move |index, _, cx| {
+                    state.render_list_row(index, cx)
                 })
                 .size_full(),
             )

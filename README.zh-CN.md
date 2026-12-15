@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-<img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-10-09/ropy-themes.png" alt="Ropy" width="80%">
+<img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-12-15/ropy-hero.png" alt="Ropy 剪贴板历史的浅色列表和深色网格视图" width="80%">
 </p>
 
 ## 特性
@@ -76,13 +76,24 @@ scoop install ropy
 
 ## 使用
 
-- 启动 Ropy —— 它会隐藏在系统托盘中并开始记录剪贴板历史。
-- 使用全局快捷键或托盘图标打开历史窗口。
-- 按 `/` 聚焦搜索，然后使用大小写敏感、整词匹配和类型筛选来优化结果。
-- 使用 `Up`/`Down` 或 `J`/`K` 在条目间移动，按 `Enter` 或 `1`-`5` 确认选择。
+Ropy 启动后隐藏在系统托盘中，开始记录剪贴板历史。使用全局快捷键或托盘图标打开历史窗口。
+
+### 搜索与预览
+
+1. 按 `/` 搜索。开启「全词」后，搜索 `review` 能找到 `Design review`，但不会匹配 `preview`。还可以区分大小写或按内容类型筛选。
+2. 在搜索框中按 `Enter` 返回结果列表，搜索条件会保留。用 `Up`/`Down` 或 `J`/`K` 选择记录。
+3. 按住 `Space` 预览选中的记录，松开即可关闭预览。
+
+<p align="center">
+<img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-12-15/ropy-search-preview.png" alt="搜索“review”后，选中笔记的右侧显示完整会议议程" width="80%">
+</p>
+
+### 确认与管理记录
+
+- 在结果列表中按 `Enter` 确认选择，或按 `1`–`5` 直接确认对应编号的记录。
 - 按 `Shift+Enter` 以纯文本格式粘贴富文本记录。
 - 在网格模式下，使用 `H`/`L` 在列之间移动。
-- 按住 `Space` 预览选中的记录，按 `F` 收藏它，按 `Delete` 或 `D` 删除它。
+- 按 `F` 收藏或取消收藏，按 `Delete` 或 `D` 删除选中的记录。
 - 使用行内操作置顶记录，使其排除在存储清理之外。
 - 在设置中选择 `copy_to_clipboard` 或 `paste_immediately` 确认模式。
 

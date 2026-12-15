@@ -14,7 +14,9 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-use super::common::{keystroke_label, panel_back_button, panel_header_with_back};
+use super::common::{
+    keystroke_label, panel_back_button, panel_header_with_back, tracked_panel_scroll,
+};
 use crate::{
     config::Settings,
     gui::{
@@ -42,21 +44,12 @@ pub(crate) fn render_shortcuts(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -
     );
     let disabled = GlobalSettings::read(cx, Settings::is_recovery_required);
     let shortcuts = history_shortcuts();
-    let mut content = v_flex()
-        .id("shortcuts-content")
-        .test_support()
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(&editor.scroll)
-        .gap_2()
-        .pb_3()
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("shortcuts_description")),
-        );
+    let mut content = v_flex().gap_2().pb_3().child(
+        div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(t!("shortcuts_description")),
+    );
     let mut error_targets = Vec::new();
     let mut child_index = 1; // The description is the first scroll child.
     for (group, title) in [
@@ -105,7 +98,11 @@ pub(crate) fn render_shortcuts(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -
         .min_h_0()
         .w_full()
         .child(header)
-        .child(content)
+        .child(tracked_panel_scroll(
+            "shortcuts-content",
+            content,
+            &editor.scroll,
+        ))
         .child(footer)
 }
 
@@ -163,7 +160,7 @@ fn shortcut_row(
         .gap_1()
         .p_2()
         .rounded_md()
-        .bg(cx.theme().secondary)
+        .bg(cx.theme().tokens.secondary)
         .border_1()
         .border_color(cx.theme().secondary)
         .child(
@@ -421,7 +418,7 @@ fn shortcut_controls(
                 .border_1()
                 .border_color(cx.theme().border)
                 .rounded(cx.theme().radius)
-                .bg(cx.theme().background)
+                .bg(cx.theme().tokens.background)
                 .child(
                     Button::new(SharedString::from(format!("shortcuts-key-{id}-{key}")))
                         .small()

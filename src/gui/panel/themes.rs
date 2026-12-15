@@ -1,5 +1,5 @@
 //! Theme selection and editing share a local preview, with explicit application.
-use super::common::{panel_back_button, panel_header_with_back};
+use super::common::{panel_back_button, panel_header_with_back, panel_scroll};
 use crate::gui::{
     board::{RopyBoard, theme_workspace::ThemeDraft},
     settings::GlobalSettings,
@@ -46,17 +46,10 @@ pub(crate) fn render_themes(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
         .w_full()
         .child(header)
         .child(render_preview(board, cx))
-        .child(
-            v_flex()
-                .id("themes-content")
-                .test_support()
-                .overflow_y_scroll()
-                .flex_1()
-                .min_h_0()
-                .gap_3()
-                .p_2()
-                .child(content),
-        )
+        .child(panel_scroll(
+            "themes-content",
+            v_flex().gap_3().p_2().child(content),
+        ))
         .child(
             v_flex()
                 .flex_shrink_0()
@@ -157,6 +150,7 @@ fn render_catalog(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoEl
                 .w_full()
                 .outline()
                 .selected(selected == Some(&id))
+                .aria_selected(selected == Some(&id))
                 .label(theme.name().to_owned())
                 .child(
                     h_flex().gap_1().children(
@@ -228,6 +222,7 @@ fn render_editor(draft: &ThemeDraft, cx: &Context<'_, RopyBoard>) -> impl IntoEl
         )
         .child(
             Button::new("theme-advanced")
+                .toggled(draft.advanced)
                 .small()
                 .ghost()
                 .label(if draft.advanced {

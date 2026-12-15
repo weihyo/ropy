@@ -13,6 +13,11 @@ use crate::gui::board::ActivePanel;
 #[case(&["--promo", "missing", "en", "ready"])]
 #[case(&["--promo", "ropy-light", "missing", "ready"])]
 #[case(&["--promo", "ropy-light", "en", "ready", "extra"])]
+#[case(&["--promo", "--screenshot", "ropy-light", "en"])]
+#[case(&["--promo", "--screenshot", "--grid", "ropy-dark", "en"])]
+#[case(&["--promo", "--screenshot", "missing", "en", "frame.png"])]
+#[case(&["--promo-preview", "--screenshot", "ropy-light", "en", "frame.png"])]
+#[case(&["--compose-promo", "--hero", "out.png", "one.png"])]
 #[case(&["--compose-promo", "out.png", "one.png"])]
 fn test_promo_arguments_invalid_rejected(#[case] args: &[&str]) {
     let args = args.iter().map(OsString::from).collect::<Vec<_>>();
@@ -23,6 +28,59 @@ fn test_promo_arguments_invalid_rejected(#[case] args: &[&str]) {
 fn test_promo_arguments_normal_launch_unchanged() {
     assert!(PromoCommand::parse(&[]).unwrap().is_none());
 }
+
+#[rstest]
+#[case(LayoutMode::List)]
+#[case(LayoutMode::Grid)]
+fn test_driver_screenshot_requires_opt_in_and_never_selects_a_native_window(
+    #[case] layout: LayoutMode,
+) {
+    let mut args = vec!["--promo", "--screenshot"];
+    if layout == LayoutMode::Grid {
+        args.push("--grid");
+    }
+    args.extend(["ropy-dark", "ja", "out.png"]);
+    let command = PromoCommand::parse(&args.into_iter().map(OsString::from).collect::<Vec<_>>());
+    #[cfg(all(feature = "driver", debug_assertions))]
+    assert_matches!(command, Ok(Some(PromoCommand::Capture {
+        theme, language, output, mode: CaptureMode::Screenshot(actual),
+    })) if actual == layout && theme.code() == "ropy-dark" && language.code() == "ja" && output == Path::new("out.png"));
+    #[cfg(not(all(feature = "driver", debug_assertions)))]
+    assert_matches!(command, Err(PromoError::DriverUnavailable));
+}
+
+#[cfg(all(feature = "driver", debug_assertions))]
+#[test]
+fn test_driver_hero_layers_grid_over_list_on_a_rounded_canvas() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("list.png");
+    let grid = dir.path().join("grid.png");
+    let output = dir.path().join("hero.png");
+    let light = Rgba([255, 255, 255, 255]);
+    let dark = Rgba([45, 45, 45, 255]);
+    for (path, color) in [(&list, light), (&grid, dark)] {
+        let mut frame = RgbaImage::from_pixel(800, 1100, color);
+        frame.put_pixel(400, 550, Rgba([0, 50, 50, 255]));
+        frame.save(path).unwrap();
+    }
+    let args = [
+        "--compose-promo".into(),
+        "--hero".into(),
+        output.clone().into_os_string(),
+        list.into_os_string(),
+        grid.into_os_string(),
+    ];
+    PromoCommand::parse(&args).unwrap().unwrap().run().unwrap();
+    let hero = image::open(output).unwrap().into_rgba8();
+    assert_eq!(hero.dimensions(), (1760, 1320));
+    assert_eq!(hero.get_pixel(0, 0)[3], 0);
+    assert_eq!(hero.get_pixel(1759, 1319)[3], 0);
+    assert_ne!(hero.get_pixel(80, 80), hero.get_pixel(1680, 80));
+    assert_eq!(hero.get_pixel(400, 300), &light);
+    assert_eq!(hero.get_pixel(850, 500), &dark, "the grid owns the overlap");
+    assert_eq!(hero.get_pixel(1400, 1100), &dark);
+}
+
 #[test]
 fn test_demo_records_repeatable_and_localized() {
     let logo = Path::new("demo-logo.png");
@@ -89,21 +147,34 @@ fn test_promo_input_shield_prevents_settings_and_copy(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+fn preview_probe(cx: &TestAppContext, fixture: &Path) -> PromoWindow {
+    let mut settings = demo_settings(ThemeId::default(), Language::new("en"));
+    settings.preview.space_preview_enabled = true;
+    let records = demo_records(Path::new("missing-logo.png"), &settings.language).unwrap();
+    crate::gui::app::wait_for_test_window(cx, |cx| {
+        gpui_kit::init(cx);
+        cx.set_global(GlobalSettings::at_path(
+            settings,
+            Some(fixture.join("config.toml")),
+        ));
+        open_promo_window(records, fixture, cx).unwrap()
+    })
+    .unwrap()
+}
+
+#[cfg(all(feature = "driver", debug_assertions))]
+#[gpui_kit::test]
+fn test_driver_promo_previews_selected_record_through_shield(cx: &TestAppContext) {
+    let fixture = tempfile::tempdir().unwrap();
+    let _popup = preview_probe(cx, fixture.path());
+    crate::demo::driver::verify(cx, crate::demo::driver::smoke::Fixture::Promo);
+}
+
 #[gpui_kit::test]
 fn test_preview_probe_allows_inspection_but_shields_main_controls(cx: &mut TestAppContext) {
     use gpui_kit::test::TestEventExt;
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        let mut settings = demo_settings(ThemeId::default(), Language::new("en"));
-        settings.preview.space_preview_enabled = true;
-        cx.set_global(GlobalSettings::new(settings));
-    });
-    let records = demo_records(Path::new("missing-logo.png"), &Language::default()).unwrap();
     let fixture = tempfile::tempdir().unwrap();
-    let (main, view) = crate::gui::app::wait_for_test_window(cx, |cx| {
-        open_promo_window(records, fixture.path(), cx).unwrap()
-    })
-    .unwrap();
+    let (main, view) = preview_probe(cx, fixture.path());
     cx.update_window(main, |_, window, cx| {
         window.render_frame(cx);
         window.click("settings-button", cx);
@@ -267,16 +338,16 @@ fn test_promo_arguments_valid_capture_accepted(#[case] theme: &str, #[case] lang
     let Some(PromoCommand::Capture {
         theme: actual,
         language: locale,
-        ready,
-        preview,
+        output,
+        mode,
     }) = PromoCommand::parse(&args).unwrap()
     else {
         unreachable!()
     };
-    assert!(!preview);
+    assert_eq!(mode, CaptureMode::Window);
     assert_eq!(actual.code(), theme);
     assert_eq!(locale.code(), language);
-    assert_eq!(ready, Path::new("ready"));
+    assert_eq!(output, Path::new("ready"));
 }
 
 #[gpui_kit::test]

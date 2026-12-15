@@ -1,160 +1,152 @@
-//! Storage limit handlers (`max_history_records`, `max_storage_records`).
+//! Each limit saves independently. Validate it against the other *saved* limit.
 
-use gpui_kit::{Context, Window};
+use gpui_kit::{App, Context, Entity, Window, component::input::InputState};
+use ropy_core::config::settings::StorageSettings;
 use rust_i18n::t;
 
 use super::RopyBoard;
 use crate::gui::settings::GlobalSettings;
 
+#[derive(Clone, Copy)]
+#[expect(clippy::redundant_pub_crate)]
+pub(crate) enum StorageLimit {
+    History,
+    Storage,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[expect(clippy::redundant_pub_crate)]
+pub(crate) enum LimitEdit {
+    Unchanged,
+    Invalid { min: usize, max: usize },
+    Changed(usize),
+}
+
+impl StorageLimit {
+    pub(crate) const fn input(self, board: &RopyBoard) -> &Entity<InputState> {
+        match self {
+            Self::History => &board.settings_editor.settings_max_history_input,
+            Self::Storage => &board.settings_editor.settings_max_storage_input,
+        }
+    }
+
+    pub(crate) fn edit(self, board: &RopyBoard, cx: &App) -> LimitEdit {
+        let value = self.input(board).read(cx).value();
+        GlobalSettings::read(cx, |s| self.validate(&value, &s.storage))
+    }
+
+    fn validate(self, input: &str, settings: &StorageSettings) -> LimitEdit {
+        let input = input.trim();
+        if input.is_empty() {
+            return LimitEdit::Unchanged;
+        }
+        let history = settings.max_history_records;
+        let storage = settings.max_storage_records;
+        let (current, min, max) = match self {
+            Self::History => (
+                history,
+                *StorageSettings::HISTORY_RANGE.start(),
+                storage.min(*StorageSettings::HISTORY_RANGE.end()),
+            ),
+            Self::Storage => (
+                storage,
+                history.max(*StorageSettings::STORAGE_RANGE.start()),
+                *StorageSettings::STORAGE_RANGE.end(),
+            ),
+        };
+        match input.parse::<usize>() {
+            Ok(value) if value == current => LimitEdit::Unchanged,
+            Ok(value) if (min..=max).contains(&value) => LimitEdit::Changed(value),
+            _ => LimitEdit::Invalid { min, max },
+        }
+    }
+}
+
 impl RopyBoard {
-    pub(crate) fn has_pending_max_history(&self, cx: &Context<'_, Self>) -> bool {
-        let current_max_history = GlobalSettings::read(cx, |s| s.storage.max_history_records);
-        let input = self
-            .settings_editor
-            .settings_max_history_input
-            .read(cx)
-            .value()
-            .to_string();
-        Self::has_pending_numeric_input(&input, current_max_history, Self::parse_max_history_input)
-    }
-
-    pub(crate) fn has_pending_max_storage(&self, cx: &Context<'_, Self>) -> bool {
-        let current_max_storage = GlobalSettings::read(cx, |s| s.storage.max_storage_records);
-        let input = self
-            .settings_editor
-            .settings_max_storage_input
-            .read(cx)
-            .value()
-            .to_string();
-        Self::has_pending_numeric_input(&input, current_max_storage, Self::parse_max_storage_input)
-    }
-
-    pub(crate) fn save_max_history(&mut self, cx: &mut Context<'_, Self>, window: &mut Window) {
-        let (current_max_history, current_max_storage) = GlobalSettings::read(cx, |s| {
-            (s.storage.max_history_records, s.storage.max_storage_records)
-        });
-        let max_history_input = self
-            .settings_editor
-            .settings_max_history_input
-            .read(cx)
-            .value()
-            .to_string();
-        let Ok(max_history) =
-            Self::parse_max_history_input(&max_history_input, current_max_history)
-        else {
-            self.settings_editor
-                .settings_max_history_input
-                .update(cx, |input, cx| {
-                    input.set_value("", window, cx);
-                });
-            Self::notify_settings_warning(window, cx, t!("settings_max_history_invalid_warning"));
+    pub(crate) fn save_storage_limit(
+        &mut self,
+        limit: StorageLimit,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let LimitEdit::Changed(value) = limit.edit(self, cx) else {
             return;
         };
-
-        if !Self::is_valid_storage_pair(max_history, current_max_storage) {
-            self.settings_editor
-                .settings_max_history_input
-                .update(cx, |input, cx| {
-                    input.set_value("", window, cx);
-                });
-            Self::notify_settings_warning(
-                window,
-                cx,
-                t!("settings_max_storage_lt_history_warning"),
-            );
-            return;
-        }
-
-        if max_history == current_max_history {
-            self.settings_editor
-                .settings_max_history_input
-                .update(cx, |input, cx| {
-                    input.set_value("", window, cx);
-                });
-            cx.notify();
-            return;
-        }
-
-        if let Err(error_message) = Self::persist_settings_update(cx, |settings| {
-            settings.storage.max_history_records = max_history;
+        if let Err(message) = Self::persist_settings_update(cx, |settings| match limit {
+            StorageLimit::History => settings.storage.max_history_records = value,
+            StorageLimit::Storage => settings.storage.max_storage_records = value,
         }) {
-            Self::notify_settings_save_failed(window, cx, &error_message);
+            Self::notify_settings_save_failed(window, cx, &message);
             return;
         }
 
-        self.settings_editor
-            .settings_max_history_input
-            .update(cx, |input, cx| {
-                input.set_placeholder(max_history.to_string(), window, cx);
-                input.set_value("", window, cx);
-            });
-        self.refresh_records_from_repository(cx);
+        limit.input(self).update(cx, |input, cx| {
+            input.set_placeholder(value.to_string(), window, cx);
+            input.set_value("", window, cx);
+        });
+        match limit {
+            StorageLimit::History => self.refresh_records_from_repository(cx),
+            StorageLimit::Storage => self.refresh_history(cx, true),
+        }
         Self::notify_settings_success(window, cx, t!("settings_save_success"));
         cx.notify();
     }
+}
 
-    pub(crate) fn save_max_storage(&mut self, cx: &mut Context<'_, Self>, window: &mut Window) {
-        let (current_max_history, current_max_storage) = GlobalSettings::read(cx, |s| {
-            (s.storage.max_history_records, s.storage.max_storage_records)
-        });
-        let max_storage_input = self
-            .settings_editor
-            .settings_max_storage_input
-            .read(cx)
-            .value()
-            .to_string();
-        let Ok(max_storage) =
-            Self::parse_max_storage_input(&max_storage_input, current_max_storage)
-        else {
-            self.settings_editor
-                .settings_max_storage_input
-                .update(cx, |input, cx| {
-                    input.set_value("", window, cx);
-                });
-            Self::notify_settings_warning(window, cx, t!("settings_max_storage_invalid_warning"));
-            return;
-        };
+#[cfg(test)]
+mod tests {
+    use super::{
+        LimitEdit::{Changed, Invalid, Unchanged},
+        StorageLimit::{History, Storage},
+        StorageSettings,
+    };
 
-        if !Self::is_valid_storage_pair(current_max_history, max_storage) {
-            self.settings_editor
-                .settings_max_storage_input
-                .update(cx, |input, cx| {
-                    input.set_value("", window, cx);
-                });
-            Self::notify_settings_warning(
-                window,
-                cx,
-                t!("settings_max_storage_lt_history_warning"),
+    #[test]
+    fn test_storage_limit_only_saves_a_different_number_in_range() {
+        let mut settings = StorageSettings::default();
+        settings.max_history_records = 100;
+        settings.max_storage_records = 20_000;
+        for input in ["", "   ", "0100"] {
+            assert_eq!(History.validate(input, &settings), Unchanged);
+        }
+        for input in ["abc", "0", "10001"] {
+            assert_eq!(
+                History.validate(input, &settings),
+                Invalid {
+                    min: 1,
+                    max: 10_000
+                }
             );
-            return;
         }
+        assert_eq!(History.validate(" 1 ", &settings), Changed(1));
+        assert_eq!(History.validate("10000", &settings), Changed(10_000));
+        assert_eq!(Storage.validate("100000", &settings), Changed(100_000));
+        assert_eq!(
+            Storage.validate("100001", &settings),
+            Invalid {
+                min: 100,
+                max: 100_000
+            }
+        );
+    }
 
-        if max_storage == current_max_storage {
-            self.settings_editor
-                .settings_max_storage_input
-                .update(cx, |input, cx| {
-                    input.set_value("", window, cx);
-                });
-            cx.notify();
-            return;
-        }
-
-        if let Err(error_message) = Self::persist_settings_update(cx, |settings| {
-            settings.storage.max_storage_records = max_storage;
-        }) {
-            Self::notify_settings_save_failed(window, cx, &error_message);
-            return;
-        }
-
-        self.settings_editor
-            .settings_max_storage_input
-            .update(cx, |input, cx| {
-                input.set_placeholder(max_storage.to_string(), window, cx);
-                input.set_value("", window, cx);
-            });
-
-        self.refresh_history(cx, true);
-        Self::notify_settings_success(window, cx, t!("settings_save_success"));
-        cx.notify();
+    #[test]
+    fn test_storage_limits_may_meet_but_not_cross() {
+        let mut settings = StorageSettings::default();
+        settings.max_history_records = 10;
+        settings.max_storage_records = 20;
+        assert_eq!(History.validate("20", &settings), Changed(20));
+        assert_eq!(
+            History.validate("21", &settings),
+            Invalid { min: 1, max: 20 }
+        );
+        assert_eq!(Storage.validate("10", &settings), Changed(10));
+        assert_eq!(
+            Storage.validate("9", &settings),
+            Invalid {
+                min: 10,
+                max: 100_000
+            }
+        );
     }
 }

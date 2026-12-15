@@ -1,6 +1,6 @@
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    Context, ImageSource, Resource, StatefulInteractiveElement,
+    Context, ImageSource, Resource,
     component::{
         ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
@@ -8,14 +8,13 @@ use gpui_kit::{
     },
     div, img,
     prelude::{FluentBuilder, InteractiveElement, IntoElement, ParentElement, Styled},
-    px,
 };
 use rust_i18n::t;
 
 use crate::{
     gui::{
         board::RopyBoard,
-        panel::common::{panel_back_button, panel_header_with_back},
+        panel::common::{panel_back_button, panel_header_with_back, panel_scroll},
     },
     updater::models::UpdateStatus,
 };
@@ -64,14 +63,14 @@ pub(crate) fn render_about_content(
         cx,
     );
 
-    v_flex().w_full().flex_1().min_h_0().child(header).child(
-        v_flex()
-            .id("about-content")
-            .test_support()
-            .overflow_y_scroll()
-            .flex_1()
-            .min_h_0()
-            .child(
+    v_flex()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .child(header)
+        .child(panel_scroll(
+            "about-content",
+            v_flex().child(
                 v_flex()
                     .w_full()
                     .flex_shrink_0()
@@ -85,8 +84,7 @@ pub(crate) fn render_about_content(
                         img(ImageSource::Resource(Resource::Embedded("logo.png".into())))
                             .id("about-logo")
                             .test_support()
-                            .w(px(80.0))
-                            .h(px(80.0))
+                            .size_20()
                             .rounded_md(),
                     )
                     // Version text
@@ -127,21 +125,21 @@ pub(crate) fn render_about_content(
                             .gap_2()
                             .child(render_social_link_button(
                                 "github-button",
-                                Icon::empty().path("icons/github.svg").size(px(32.0)),
+                                Icon::empty().path("icons/github.svg").size_8(),
                                 t!("about_github_tooltip").into_owned(),
                                 GITHUB_URL,
                                 crate::demo::active(cx),
                             ))
                             .child(render_social_link_button(
                                 "xiaohongshu-button",
-                                Icon::empty().path("icons/xiaohongshu.svg").size(px(32.0)),
+                                Icon::empty().path("icons/xiaohongshu.svg").size_8(),
                                 t!("about_xiaohongshu_tooltip").into_owned(),
                                 XIAOHONGSHU_URL,
                                 crate::demo::active(cx),
                             )),
                     ),
             ),
-    )
+        ))
 }
 
 fn update_status_text(status: &UpdateStatus) -> gpui_kit::SharedString {

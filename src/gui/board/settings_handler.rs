@@ -4,9 +4,8 @@ use gpui_kit::{
     Context, Window,
     component::{WindowExt, notification::Notification},
     prelude::Styled,
-    px,
+    rems,
 };
-use ropy_core::config::settings::StorageSettings;
 use rust_i18n::t;
 
 use super::{RopyBoard, settings_editor};
@@ -17,12 +16,10 @@ use crate::{
 
 mod hotkey;
 mod layout;
-mod storage;
+pub(super) mod storage;
 mod theme;
 mod update;
 mod user_themes;
-
-const SETTINGS_NOTIFICATION_MAX_WIDTH_PX: f32 = 280.0;
 
 impl RopyBoard {
     fn push_settings_notification(
@@ -30,12 +27,7 @@ impl RopyBoard {
         notification: Notification,
         cx: &mut Context<'_, Self>,
     ) {
-        window.push_notification(
-            notification
-                .w_auto()
-                .max_w(px(SETTINGS_NOTIFICATION_MAX_WIDTH_PX)),
-            cx,
-        );
+        window.push_notification(notification.w_auto().max_w(rems(17.5)), cx);
     }
 
     fn notify_settings_warning(
@@ -113,9 +105,16 @@ impl RopyBoard {
         );
     }
 
-    pub(crate) fn toggle_autostart(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(crate) fn save_autostart_enabled(
+        &mut self,
+        next_value: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let previous_value = GlobalSettings::read(cx, |s| s.autostart.enabled);
-        let next_value = !self.settings_editor.autostart.enabled;
+        if next_value == previous_value {
+            return;
+        }
 
         if let Err(error_message) = Self::persist_settings_update(cx, |settings| {
             settings.autostart.enabled = next_value;
@@ -233,89 +232,11 @@ impl RopyBoard {
         let trimmed = input.trim();
         !trimmed.is_empty() && global_hotkey::hotkey::HotKey::from_str(trimmed).is_ok()
     }
-
-    fn has_pending_numeric_input(
-        input: &str,
-        current_value: usize,
-        parser: impl Fn(&str, usize) -> Result<usize, ()>,
-    ) -> bool {
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-
-        match parser(trimmed, current_value) {
-            Ok(value) => value != current_value,
-            Err(()) => true,
-        }
-    }
-
-    const fn is_valid_storage_pair(max_history: usize, max_storage: usize) -> bool {
-        max_storage >= max_history
-    }
-
-    /// Validate max history input from settings UI.
-    /// Returns `Ok(parsed_value)` when input is valid, or `Err(())` when invalid.
-    pub(super) fn parse_max_history_input(input: &str, current_max: usize) -> Result<usize, ()> {
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            return Ok(current_max);
-        }
-
-        match trimmed.parse::<usize>() {
-            Ok(v) if StorageSettings::HISTORY_RANGE.contains(&v) => Ok(v),
-            _ => Err(()),
-        }
-    }
-
-    /// Validate max storage input from settings UI.
-    /// Returns `Ok(parsed_value)` when input is valid, or `Err(())` when invalid.
-    pub(super) fn parse_max_storage_input(input: &str, current_max: usize) -> Result<usize, ()> {
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            return Ok(current_max);
-        }
-
-        match trimmed.parse::<usize>() {
-            Ok(v) if StorageSettings::STORAGE_RANGE.contains(&v) => Ok(v),
-            _ => Err(()),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_parse_max_history_input_empty_uses_current() {
-        let current = 42usize;
-        let res = RopyBoard::parse_max_history_input("", current);
-        assert_eq!(res, Ok(current));
-    }
-
-    #[test]
-    fn test_parse_max_history_input_valid() {
-        let current = 10usize;
-        let res = RopyBoard::parse_max_history_input("100", current);
-        assert_eq!(res, Ok(100usize));
-    }
-
-    #[test]
-    fn test_parse_max_history_input_invalid_string() {
-        let current = 10usize;
-        let res = RopyBoard::parse_max_history_input("abc", current);
-        assert!(res.is_err());
-    }
-
-    #[test]
-    fn test_parse_max_history_input_out_of_range() {
-        let current = 10usize;
-        // zero is below minimum
-        assert!(RopyBoard::parse_max_history_input("0", current).is_err());
-        // above maximum (10_000)
-        assert!(RopyBoard::parse_max_history_input("10001", current).is_err());
-    }
 
     #[test]
     fn test_is_valid_hotkey_input_empty_returns_false() {
@@ -359,52 +280,5 @@ mod tests {
         let resolved = RopyBoard::resolve_hotkey_candidate_input("", "cmd+shift+v", "cmd+shift+c");
 
         assert_eq!(resolved, "cmd+shift+v");
-    }
-
-    #[test]
-    fn test_is_valid_storage_pair_storage_below_history_returns_false() {
-        assert!(!RopyBoard::is_valid_storage_pair(10, 9));
-    }
-
-    #[test]
-    fn test_is_valid_storage_pair_storage_equal_or_above_history_returns_true() {
-        assert!(RopyBoard::is_valid_storage_pair(10, 10));
-        assert!(RopyBoard::is_valid_storage_pair(10, 11));
-    }
-
-    #[test]
-    fn test_has_pending_numeric_input_empty_returns_false() {
-        assert!(!RopyBoard::has_pending_numeric_input(
-            "",
-            10,
-            RopyBoard::parse_max_history_input,
-        ));
-    }
-
-    #[test]
-    fn test_has_pending_numeric_input_same_value_returns_false() {
-        assert!(!RopyBoard::has_pending_numeric_input(
-            "10",
-            10,
-            RopyBoard::parse_max_history_input,
-        ));
-    }
-
-    #[test]
-    fn test_has_pending_numeric_input_different_value_returns_true() {
-        assert!(RopyBoard::has_pending_numeric_input(
-            "11",
-            10,
-            RopyBoard::parse_max_history_input,
-        ));
-    }
-
-    #[test]
-    fn test_has_pending_numeric_input_invalid_value_returns_true() {
-        assert!(RopyBoard::has_pending_numeric_input(
-            "abc",
-            10,
-            RopyBoard::parse_max_history_input,
-        ));
     }
 }

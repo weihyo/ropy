@@ -124,6 +124,20 @@ fn test_demo_profile_seed_uses_only_disposable_payloads() {
     }
 }
 
+#[cfg(feature = "driver")]
+#[gpui_kit::test]
+fn test_driver_demo_opens_settings_and_previews_search_result(cx: &mut TestAppContext) {
+    let (_popup, directory) = launch(cx, &["--theme", "ropy-light", "--layout", "list"]);
+    crate::demo::driver::verify(cx, crate::demo::driver::smoke::Fixture::Demo);
+    let saved = Settings::load_from_dir(&directory).unwrap();
+    assert_eq!(saved.theme.code(), "ropy-dark");
+    assert_eq!(saved.layout.mode, LayoutMode::Grid);
+    assert_eq!(saved.storage.max_history_records, 80);
+    assert_eq!(saved.storage.max_storage_records, 80);
+    cx.quit();
+    assert!(!directory.exists());
+}
+
 #[gpui_kit::test]
 fn test_demo_search_and_preview_keep_main_window_until_dismissal(cx: &mut TestAppContext) {
     let (OpenedPopup { handle, board }, directory) = launch(cx, &[]);
@@ -259,7 +273,7 @@ fn test_demo_settings_are_local_and_immediate_paste_keeps_popup(cx: &mut TestApp
             assert_eq!(window.find(id).disabled(), Some(true));
         }
         board.update(cx, |board, cx| {
-            board.toggle_autostart(window, cx);
+            board.save_autostart_enabled(true, window, cx);
             board.save_confirm_mode(ConfirmMode::PasteImmediately, window, cx);
             board.check_for_update_async(cx);
             assert_eq!(board.update_manager.status, UpdateStatus::Idle);

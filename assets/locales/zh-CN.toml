@@ -74,10 +74,8 @@ settings_max_history = "最大显示记录数"
 settings_max_history_save = "保存最大显示记录数"
 settings_max_storage = "最大存储记录数"
 settings_max_storage_save = "保存最大存储记录数"
-settings_max_storage_invalid_warning = "最大存储记录数无效"
-settings_max_storage_lt_history_warning = "最大存储记录数必须大于等于最大显示记录数"
+settings_limit_range = "请输入 %{min} 到 %{max} 之间的整数。"
 settings_autostart = "开机自动启动"
-settings_max_history_invalid_warning = "最大历史记录数无效"
 settings_paste_immediately = "确认后立即粘贴"
 settings_hover_preview = "悬停预览"
 settings_space_preview = "空格预览"
@@ -157,6 +155,10 @@ settings_hotkey_update_failed = "快捷键更新失败，已保留原设置，�
 promo_name = "Ropy"
 promo_description = "使用 Rust 和 GPUI 构建的轻量跨平台剪贴板管理器。"
 promo_code = 'fn main() { println!("Hello, Ropy!"); }'
+promo_grid_command = "cargo run --release"
+promo_grid_preview = "按住空格键预览，\n松开即可关闭。"
+promo_grid_meeting = "设计评审\n周五上午 10:30"
+promo_grid_tasks = "导出 2× 图标\n更新 README"
 
 # Startup recovery
 settings_recovery_required = "设置加载失败。已暂停保存设置和自动清理历史，并保留系统自启动状态。请修复 config.toml 后重启 Ropy。"

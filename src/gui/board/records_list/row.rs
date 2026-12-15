@@ -1,10 +1,10 @@
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 use gpui_kit::{
-    AnyElement, App, Context, Window,
+    AnyElement, App, Context, Pixels, SharedString, StyledImage,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable,
+        ActiveTheme, Disableable, Icon, IconName, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         h_flex,
         tag::{Tag, TagVariant},
@@ -15,7 +15,7 @@ use gpui_kit::{
         FluentBuilder, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
         Styled,
     },
-    px,
+    rems,
 };
 use rust_i18n::t;
 
@@ -26,9 +26,8 @@ use super::{
         record_ops::HistoryMutationState,
     },
     metrics::{
-        GRID_CARD_MAX_HEIGHT, GRID_CARD_MIN_HEIGHT, GRID_COLOR_SWATCH_GAP,
-        GRID_COLOR_SWATCH_HEIGHT, GRID_CONTENT_PREVIEW_LIMIT, GRID_CONTENT_PREVIEW_MAX_LINES,
-        GRID_IMAGE_MAX_HEIGHT, LIST_COLOR_SWATCH_SIZE_PX, LIST_CONTENT_PREVIEW_LIMIT,
+        GRID_COLOR_SWATCH_GAP, GRID_COLOR_SWATCH_HEIGHT, GRID_CONTENT_PREVIEW_LIMIT,
+        GRID_CONTENT_PREVIEW_MAX_LINES, GRID_IMAGE_MAX_HEIGHT, LIST_CONTENT_PREVIEW_LIMIT,
         LIST_CONTENT_PREVIEW_MAX_LINES, TruncateOptions, file_display_name, truncate,
     },
 };
@@ -40,21 +39,12 @@ use crate::{
 };
 
 fn render_image_record(record: &ClipboardRecord, compact: bool) -> AnyElement {
-    let path = PathBuf::from(record.content.clone());
-    let thumb_path = thumb_path_for(&path);
-
-    let display_path = if thumb_path.exists() {
-        thumb_path
-    } else {
-        path
-    };
-    let max_height = if compact {
-        GRID_IMAGE_MAX_HEIGHT
-    } else {
-        100.0
-    };
-
-    img(display_path).max_h(px(max_height)).into_any_element()
+    let path = PathBuf::from(&record.content);
+    let max_height = rems(if compact { GRID_IMAGE_MAX_HEIGHT } else { 6.25 });
+    img(thumb_path_for(&path))
+        .max_h(max_height)
+        .with_fallback(move || img(path.clone()).max_h(max_height).into_any_element())
+        .into_any_element()
 }
 
 fn render_color_swatch(color: ClipboardColor, compact: bool, cx: &App) -> gpui_kit::Div {
@@ -64,12 +54,12 @@ fn render_color_swatch(color: ClipboardColor, compact: bool, cx: &App) -> gpui_k
         .border_color(cx.theme().border);
 
     if compact {
-        swatch.w_full().h(px(GRID_COLOR_SWATCH_HEIGHT)).rounded_md()
-    } else {
         swatch
-            .w(px(LIST_COLOR_SWATCH_SIZE_PX))
-            .h(px(LIST_COLOR_SWATCH_SIZE_PX))
-            .rounded_sm()
+            .w_full()
+            .h(rems(GRID_COLOR_SWATCH_HEIGHT))
+            .rounded_md()
+    } else {
+        swatch.size_4().rounded_sm()
     }
 }
 
@@ -92,7 +82,6 @@ fn render_text_record(cx: &App, record: &ClipboardRecord, compact: bool) -> AnyE
     let text_element = div()
         .w_full()
         .min_w_0()
-        .text_color(cx.theme().secondary_foreground)
         .line_height(gpui_kit::relative(if compact { 1.25 } else { 1.5 }))
         .child(text);
     let text_element = if compact {
@@ -105,7 +94,7 @@ fn render_text_record(cx: &App, record: &ClipboardRecord, compact: bool) -> AnyE
         if compact {
             v_flex()
                 .w_full()
-                .gap(px(GRID_COLOR_SWATCH_GAP))
+                .gap(rems(GRID_COLOR_SWATCH_GAP))
                 .child(render_color_swatch(color, true, cx))
                 .child(text_element)
                 .into_any_element()
@@ -127,7 +116,6 @@ fn render_file_record(cx: &App, record: &ClipboardRecord, compact: bool) -> AnyE
     if files.is_empty() {
         return div()
             .text_sm()
-            .text_color(cx.theme().secondary_foreground)
             .child(t!("record_file_empty"))
             .into_any_element();
     }
@@ -150,12 +138,7 @@ fn render_file_record(cx: &App, record: &ClipboardRecord, compact: bool) -> AnyE
 
     v_flex()
         .gap_1()
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().secondary_foreground)
-                .child(title),
-        )
+        .child(div().text_sm().child(title))
         .child(
             div()
                 .text_xs()
@@ -183,7 +166,7 @@ fn render_content_type_badge(cx: &App, icon: &'static str) -> Tag {
             foreground: cx.theme().accent_foreground,
             border: accent,
         })
-        .child(Icon::empty().path(icon).size(px(12.0)))
+        .child(Icon::empty().path(icon).size_3())
 }
 
 fn render_rich_text_badge(cx: &App) -> Tag {
@@ -194,73 +177,33 @@ fn render_file_badge(cx: &App) -> Tag {
     render_content_type_badge(cx, "icons/filter-files.svg")
 }
 
-struct ItemStyle {
-    selected_background: gpui_kit::Hsla,
-    normal_background: gpui_kit::Hsla,
-    border: gpui_kit::Hsla,
-    selected_border: gpui_kit::Hsla,
-    meta_background: gpui_kit::Hsla,
+struct RenderContext<'a> {
+    state: &'a RecordsListState,
+    index: usize,
+    record: &'a ClipboardRecord,
+    layout_mode: LayoutMode,
 }
 
-impl ItemStyle {
-    fn from_app(cx: &App) -> Self {
-        Self {
-            selected_background: cx.theme().accent,
-            normal_background: cx.theme().secondary,
-            border: cx.theme().border,
-            selected_border: cx.theme().foreground,
-            meta_background: cx.theme().background,
+impl RenderContext<'_> {
+    const fn is_selected(&self) -> bool {
+        self.index == self.state.selected_index
+    }
+
+    fn foreground(&self, cx: &App) -> gpui_kit::Hsla {
+        if self.is_selected() {
+            cx.theme().accent_foreground
+        } else {
+            cx.theme().secondary_foreground
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FavoriteState {
-    Favorite,
-    NotFavorite,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SelectionState {
-    Selected,
-    Unselected,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum HoverPreviewState {
-    Enabled,
-    Disabled,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct RenderFlags {
-    favorite: FavoriteState,
-    selection: SelectionState,
-    hover_preview: HoverPreviewState,
-}
-
-impl RenderFlags {
-    const fn is_favorite(self) -> bool {
-        matches!(self.favorite, FavoriteState::Favorite)
-    }
-
-    const fn is_selected(self) -> bool {
-        matches!(self.selection, SelectionState::Selected)
-    }
-
-    const fn hover_preview_enabled(self) -> bool {
-        matches!(self.hover_preview, HoverPreviewState::Enabled)
-    }
-}
-
-pub(super) struct RenderContext<'a> {
-    index: usize,
-    record: &'a ClipboardRecord,
-    flags: RenderFlags,
-    layout_mode: LayoutMode,
-    overlay_visible: bool,
-    history_mutation: HistoryMutationState,
-    view: &'a gpui_kit::WeakEntity<RopyBoard>,
+struct RecordLabels {
+    add_favorite: SharedString,
+    remove_favorite: SharedString,
+    pin: SharedString,
+    unpin: SharedString,
+    delete: SharedString,
 }
 
 pub(super) struct RecordsListState {
@@ -268,11 +211,11 @@ pub(super) struct RecordsListState {
     pub(super) records: SharedRecords,
     favorite_ids: Arc<HashSet<u64>>,
     selected_index: usize,
-    layout_mode: LayoutMode,
+    labels: RecordLabels,
     hover_preview_enabled: bool,
     overlay_visible: bool,
     history_mutation: HistoryMutationState,
-    pub(super) view: gpui_kit::WeakEntity<RopyBoard>,
+    view: gpui_kit::WeakEntity<RopyBoard>,
 }
 
 impl RecordsListState {
@@ -283,7 +226,16 @@ impl RecordsListState {
             records: board.records.clone(),
             favorite_ids: board.favorite_ids.clone(),
             selected_index: board.selected_index,
-            layout_mode: board.layout_mode,
+            labels: GlobalSettings::read(context, |settings| {
+                let locale = settings.language.code();
+                RecordLabels {
+                    add_favorite: t!("record_add_favorite", locale = locale).into(),
+                    remove_favorite: t!("record_remove_favorite", locale = locale).into(),
+                    pin: t!("record_pin", locale = locale).into(),
+                    unpin: t!("record_unpin", locale = locale).into(),
+                    delete: t!("record_delete", locale = locale).into(),
+                }
+            }),
             hover_preview_enabled: board.settings_editor.panel_state.hover_preview_enabled
                 && !overlay_visible
                 && !board.is_hold_preview_active(),
@@ -293,57 +245,60 @@ impl RecordsListState {
         }
     }
 
-    pub(super) fn render_row(&self, index: usize, window: &Window, cx: &App) -> AnyElement {
-        self.render_list_row(index, window, cx)
-    }
-
-    fn render_list_row(&self, index: usize, window: &Window, cx: &App) -> AnyElement {
-        let records = read_or_recover(&self.records);
-        let Some(record_index) = self.filtered_record_indices.get(index).copied() else {
+    pub(super) fn render_list_row(&self, index: usize, cx: &App) -> AnyElement {
+        let Some(&record_index) = self.filtered_record_indices.get(index) else {
             return div().into_any_element();
         };
+        let records = read_or_recover(&self.records);
         let Some(record) = records.get(record_index) else {
             return div().into_any_element();
         };
-        let item = render_list_item(&self.render_context(index, record), window, cx);
-        drop(records);
-        item
-    }
-
-    pub(super) fn render_context<'a>(
-        &'a self,
-        index: usize,
-        record: &'a ClipboardRecord,
-    ) -> RenderContext<'a> {
-        RenderContext {
+        let ctx = RenderContext {
+            state: self,
             index,
             record,
-            flags: RenderFlags {
-                favorite: if self.favorite_ids.contains(&record.id) {
-                    FavoriteState::Favorite
-                } else {
-                    FavoriteState::NotFavorite
-                },
-                selection: if index == self.selected_index {
-                    SelectionState::Selected
-                } else {
-                    SelectionState::Unselected
-                },
-                hover_preview: if self.hover_preview_enabled {
-                    HoverPreviewState::Enabled
-                } else {
-                    HoverPreviewState::Disabled
-                },
-            },
-            layout_mode: self.layout_mode,
-            overlay_visible: self.overlay_visible,
-            history_mutation: self.history_mutation,
-            view: &self.view,
-        }
+            layout_mode: LayoutMode::List,
+        };
+        let card = h_flex()
+            .w_full()
+            .p_3()
+            .justify_between()
+            .items_start()
+            .gap_2()
+            .child(render_record_body(&ctx, cx))
+            .child(render_record_actions(&ctx, cx));
+        let card = decorate_record_card(card, &ctx, cx);
+        drop(records);
+        div().pb_2().relative().child(card).into_any_element()
+    }
+
+    pub(super) fn render_grid_card(
+        &self,
+        index: usize,
+        record: &ClipboardRecord,
+        height: Pixels,
+        cx: &App,
+    ) -> AnyElement {
+        let ctx = RenderContext {
+            state: self,
+            index,
+            record,
+            layout_mode: LayoutMode::Grid,
+        };
+        let card = v_flex()
+            .w_full()
+            .h(height)
+            .overflow_hidden()
+            .px_1p5()
+            .py_1()
+            .gap_1()
+            .child(render_grid_record_header(&ctx, cx))
+            .child(render_record_body(&ctx, cx));
+        decorate_record_card(card, &ctx, cx)
     }
 }
 
-fn render_record_body(ctx: &RenderContext<'_>, styles: &ItemStyle, cx: &App) -> AnyElement {
+fn render_record_body(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
     let compact = ctx.layout_mode == LayoutMode::Grid;
     let mut content = div()
         .flex_1()
@@ -351,8 +306,8 @@ fn render_record_body(ctx: &RenderContext<'_>, styles: &ItemStyle, cx: &App) -> 
         .id(("record-content", ctx.record.id))
         .test_support();
 
-    if ctx.flags.hover_preview_enabled() {
-        let board = ctx.view.clone();
+    if ctx.state.hover_preview_enabled {
+        let board = ctx.state.view.clone();
         let record_id = ctx.record.id;
         content = content.on_hover(move |hovered, window, cx| {
             let _ = board.update(cx, |board, cx| {
@@ -372,45 +327,26 @@ fn render_record_body(ctx: &RenderContext<'_>, styles: &ItemStyle, cx: &App) -> 
     });
 
     if !compact {
-        content = content.child(render_record_meta(
-            ctx.index,
-            ctx.record,
-            styles.meta_background,
-            true,
-            true,
-            cx,
-        ));
+        content = content.child(render_record_meta(ctx, cx).mt_1());
     }
 
     content.into_any_element()
 }
 
-fn render_record_meta(
-    index: usize,
-    record: &ClipboardRecord,
-    meta_background: gpui_kit::Hsla,
-    show_timestamp: bool,
-    with_top_margin: bool,
-    cx: &App,
-) -> gpui_kit::Div {
-    let mut meta = h_flex().items_center().gap_1();
-
-    if with_top_margin {
-        meta = meta.mt_1();
-    }
-
-    meta = meta.child(
+fn render_record_meta(ctx: &RenderContext<'_>, cx: &App) -> gpui_kit::Div {
+    let record = ctx.record;
+    let mut meta = h_flex().gap_1().child(
         div()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .bg(meta_background)
+            .bg(cx.theme().tokens.background)
             .px_1()
             .py_0()
             .rounded_sm()
-            .child((index + 1).to_string()),
+            .child((ctx.index + 1).to_string()),
     );
 
-    if show_timestamp {
+    if ctx.layout_mode == LayoutMode::List {
         meta = meta.child(
             div()
                 .text_xs()
@@ -428,105 +364,88 @@ fn render_record_meta(
     meta
 }
 
-fn render_grid_record_header(
-    ctx: &RenderContext<'_>,
-    styles: &ItemStyle,
-    cx: &App,
-) -> gpui_kit::Div {
+fn render_grid_record_header(ctx: &RenderContext<'_>, cx: &App) -> gpui_kit::Div {
     h_flex()
         .w_full()
         .justify_between()
         .items_start()
         .gap_1()
-        .child(div().flex_1().min_w_0().child(render_record_meta(
-            ctx.index,
-            ctx.record,
-            styles.meta_background,
-            false,
-            false,
-            cx,
-        )))
+        .child(div().flex_1().min_w_0().child(render_record_meta(ctx, cx)))
         .child(render_record_actions(ctx, cx))
 }
 
 fn render_record_actions(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
     let compact = ctx.layout_mode == LayoutMode::Grid;
     let record_id = ctx.record.id;
-    let view_favorite = ctx.view.clone();
-    let view_pin = ctx.view.clone();
-    let language = GlobalSettings::read(cx, |settings| settings.language.clone());
-    let favorite_label = if ctx.flags.is_favorite() {
-        t!("record_remove_favorite", locale = language.code())
-    } else {
-        t!("record_add_favorite", locale = language.code())
-    };
-    let pin_label = if ctx.record.pinned {
-        t!("record_unpin", locale = language.code())
-    } else {
-        t!("record_pin", locale = language.code())
-    };
-    let action_foreground = if ctx.flags.is_selected() {
-        cx.theme().accent_foreground
-    } else {
-        cx.theme().foreground
-    };
-    let action_style = ButtonCustomVariant::new(cx)
-        .foreground(action_foreground)
-        .hover(action_foreground.opacity(0.10))
-        .active(action_foreground.opacity(0.18));
-
-    let button = Button::new(("favorite-btn", record_id));
-    let favorite_button = if ctx.flags.is_favorite() {
-        button.primary().label("★")
-    } else {
-        button.custom(action_style).label("☆")
-    }
-    .xsmall()
-    .w_5()
-    .toggled(ctx.flags.is_favorite())
-    .disabled(ctx.history_mutation.is_running())
-    .accessibility_label(favorite_label.clone())
-    .tooltip(favorite_label)
-    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-        cx.stop_propagation();
-    })
-    .on_click(move |_event, _window, cx| {
-        let _ = view_favorite.update(cx, |this, cx| {
-            this.toggle_record_favorite(record_id, cx);
-        });
-    });
-
-    let pin_button = {
-        let button = if ctx.record.pinned {
-            Button::new(("pin-btn", record_id)).xsmall().primary()
-        } else {
-            Button::new(("pin-btn", record_id))
-                .xsmall()
-                .custom(action_style)
-        };
-        button
-            .icon(Icon::empty().path("icons/record-pin.svg"))
-            .toggled(ctx.record.pinned)
-            .disabled(ctx.history_mutation.is_running())
-            .accessibility_label(pin_label.clone())
-            .tooltip(pin_label)
+    let labels = &ctx.state.labels;
+    let button = |id: &'static str, icon: Icon, label: &SharedString| {
+        Button::new((id, record_id))
+            .xsmall()
+            .icon(icon)
+            .disabled(ctx.state.history_mutation.is_running())
+            .accessibility_label(label.clone())
+            .tooltip(label.clone())
             .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
-            .on_click(move |_event, _window, cx| {
-                let _ = view_pin.update(cx, |this, cx| {
-                    this.toggle_record_pin(record_id, cx);
-                });
-            })
     };
+    let foreground = ctx.foreground(cx);
+    let action_style = ButtonCustomVariant::new(cx)
+        .foreground(foreground)
+        .hover(foreground.opacity(0.10))
+        .active(foreground.opacity(0.18));
 
-    let delete_button = render_record_delete_button(ctx, cx);
+    let favorite = ctx.state.favorite_ids.contains(&record_id);
+    let view = ctx.state.view.clone();
+    let favorite_button = button(
+        "favorite-btn",
+        Icon::empty().path("icons/filter-star.svg"),
+        if favorite {
+            &labels.remove_favorite
+        } else {
+            &labels.add_favorite
+        },
+    )
+    .custom(action_style)
+    .when(favorite, ButtonVariants::primary)
+    .toggled(favorite)
+    .on_click(move |_, _, cx| {
+        let _ = view.update(cx, |this, cx| this.toggle_record_favorite(record_id, cx));
+    });
+
+    let pinned = ctx.record.pinned;
+    let view = ctx.state.view.clone();
+    let pin_button = button(
+        "pin-btn",
+        Icon::empty().path("icons/record-pin.svg"),
+        if pinned { &labels.unpin } else { &labels.pin },
+    )
+    .custom(action_style)
+    .when(pinned, ButtonVariants::primary)
+    .toggled(pinned)
+    .on_click(move |_, _, cx| {
+        let _ = view.update(cx, |this, cx| this.toggle_record_pin(record_id, cx));
+    });
+
+    let view = ctx.state.view.clone();
+    let danger = cx.theme().danger;
+    let delete_button = button("delete-btn", Icon::new(IconName::Close), &labels.delete)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(danger)
+                .hover(danger.opacity(0.12))
+                .active(danger.opacity(0.20)),
+        )
+        .on_click(move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.request_delete_record(record_id, window, cx)
+            });
+        });
 
     if compact {
         h_flex()
             .key_context("RopyCommand")
-            .gap(px(2.0))
-            .items_center()
+            .gap_0p5()
             .child(favorite_button)
             .child(pin_button)
             .child(delete_button)
@@ -535,163 +454,66 @@ fn render_record_actions(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
         v_flex()
             .key_context("RopyCommand")
             .items_end()
-            .gap(px(2.0))
-            .child(
-                h_flex()
-                    .gap(px(2.0))
-                    .items_center()
-                    .child(favorite_button)
-                    .child(pin_button),
-            )
+            .gap_0p5()
+            .child(h_flex().gap_0p5().child(favorite_button).child(pin_button))
             .child(delete_button)
             .into_any_element()
     }
 }
 
-fn render_record_delete_button(ctx: &RenderContext<'_>, cx: &App) -> Button {
-    let record_id = ctx.record.id;
-    let view = ctx.view.clone();
-    let language = GlobalSettings::read(cx, |settings| settings.language.clone());
-    let label = t!("record_delete", locale = language.code());
-    let style = ButtonCustomVariant::new(cx)
-        .foreground(cx.theme().danger)
-        .hover(cx.theme().danger.opacity(0.12))
-        .active(cx.theme().danger.opacity(0.20));
-
-    Button::new(("delete-btn", record_id))
-        .xsmall()
-        .w_5()
-        .custom(style)
-        .label("×")
-        .disabled(ctx.history_mutation.is_running())
-        .accessibility_label(label.clone())
-        .tooltip(label)
-        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_click(move |_event, window, cx| {
-            let _ = view.update(cx, |this, cx| {
-                this.request_delete_record(record_id, window, cx);
-            });
-        })
-}
-
-fn decorate_record_card(
-    card: gpui_kit::Div,
-    ctx: &RenderContext<'_>,
-    styles: &ItemStyle,
-) -> AnyElement {
-    let view_click = ctx.view.clone();
-    let view_move = ctx.view.clone();
+fn decorate_record_card(card: gpui_kit::Div, ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
+    let view_click = ctx.state.view.clone();
+    let view_move = ctx.state.view.clone();
     let record_id = ctx.record.id;
     let index = ctx.index;
-    let overlay_visible = ctx.overlay_visible;
+    let overlay_visible = ctx.state.overlay_visible;
 
-    card.bg(if ctx.flags.is_selected() {
-        styles.selected_background
+    let theme = cx.theme();
+    let (surface, border) = if ctx.is_selected() {
+        (theme.tokens.accent, theme.foreground)
     } else {
-        styles.normal_background
-    })
-    .rounded_md()
-    .border_color(if ctx.flags.is_selected() {
-        styles.selected_border
-    } else {
-        styles.border
-    })
-    .border_1()
-    .when(!overlay_visible, |el| {
-        el.cursor_pointer().on_mouse_move(move |event, _, cx| {
-            if event.pressed_button.is_some() {
+        (theme.tokens.secondary, theme.border)
+    };
+    card.bg(surface)
+        .text_color(ctx.foreground(cx))
+        .rounded_md()
+        .border_color(border)
+        .border_1()
+        .when(!overlay_visible, |el| {
+            el.cursor_pointer().on_mouse_move(move |event, _, cx| {
+                if event.pressed_button.is_some() {
+                    return;
+                }
+                let _ = view_move.update(cx, |board, cx| {
+                    if board.selected_index != index
+                        && !board.is_hold_preview_active()
+                        && board.filtered_record_id_at(index) == Some(record_id)
+                    {
+                        board.selected_index = index;
+                        cx.notify();
+                    }
+                });
+            })
+        })
+        .id(("record", ctx.record.id))
+        .role(gpui_kit::Role::ListItem)
+        .test_support()
+        .aria_selected(ctx.is_selected())
+        .on_click(move |event, window, cx| {
+            if overlay_visible {
                 return;
             }
-            let _ = view_move.update(cx, |board, cx| {
-                if board.selected_index != index
-                    && !board.is_hold_preview_active()
-                    && board.filtered_record_id_at(index) == Some(record_id)
-                {
-                    board.selected_index = index;
-                    cx.notify();
+            let confirm_as_plain_text = event.modifiers().shift;
+            let _ = view_click.update(cx, |this, cx| {
+                if this.filtered_record_id_at(index) != Some(record_id) {
+                    return;
+                }
+                if confirm_as_plain_text {
+                    this.confirm_record_as_plain_text(window, cx, index);
+                } else {
+                    this.confirm_record(window, cx, index);
                 }
             });
         })
-    })
-    .id(("record", ctx.record.id))
-    .test_support()
-    .aria_selected(ctx.flags.is_selected())
-    .on_click(move |event, window, cx| {
-        if overlay_visible {
-            return;
-        }
-        let confirm_as_plain_text = event.modifiers().shift;
-        let _ = view_click.update(cx, |this, cx| {
-            if this.filtered_record_id_at(index) != Some(record_id) {
-                return;
-            }
-            if confirm_as_plain_text {
-                this.confirm_record_as_plain_text(window, cx, index);
-            } else {
-                this.confirm_record(window, cx, index);
-            }
-        });
-    })
-    .into_any_element()
-}
-
-fn render_list_item(ctx: &RenderContext<'_>, window: &Window, cx: &App) -> AnyElement {
-    render_list_item_with_grid_height(ctx, window, cx, None)
-}
-
-pub(super) fn render_list_item_with_grid_height(
-    ctx: &RenderContext<'_>,
-    _window: &Window,
-    cx: &App,
-    grid_height_override: Option<f32>,
-) -> AnyElement {
-    let compact = ctx.layout_mode == LayoutMode::Grid;
-    let styles = ItemStyle::from_app(cx);
-
-    let card = if compact {
-        let card_shell = grid_height_override.map_or_else(
-            || {
-                v_flex()
-                    .w_full()
-                    .min_h(px(GRID_CARD_MIN_HEIGHT))
-                    .max_h(px(GRID_CARD_MAX_HEIGHT))
-            },
-            |grid_height| v_flex().w_full().h(px(grid_height)),
-        );
-
-        decorate_record_card(
-            card_shell.overflow_hidden().px_1p5().py_1().child(
-                v_flex()
-                    .w_full()
-                    .gap_1()
-                    .child(render_grid_record_header(ctx, &styles, cx))
-                    .child(render_record_body(ctx, &styles, cx)),
-            ),
-            ctx,
-            &styles,
-        )
-    } else {
-        decorate_record_card(
-            v_flex().w_full().p_3().child(
-                h_flex()
-                    .justify_between()
-                    .items_start()
-                    .gap_2()
-                    .child(render_record_body(ctx, &styles, cx))
-                    .child(render_record_actions(ctx, cx)),
-            ),
-            ctx,
-            &styles,
-        )
-    };
-
-    let item = if compact {
-        div().relative().min_w_0().child(card)
-    } else {
-        div().pb_2().relative().child(card)
-    };
-
-    item.into_any_element()
+        .into_any_element()
 }

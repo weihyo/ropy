@@ -4,5 +4,3 @@
 /// etc. Intentionally not in the i18n bundles — the product name stays
 /// "Ropy" in every locale.
 pub(crate) const APP_NAME: &str = "Ropy";
-
-pub(crate) const BACK_ARROW: &str = "←";

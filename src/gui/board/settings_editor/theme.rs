@@ -1,8 +1,9 @@
 //! Theme selectors keep stable theme IDs; settings remain the source of truth.
 
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, SharedString, Styled,
-    Window,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, Subscription, Window,
+    base::TestSupportExt,
     component::{
         IndexPath, h_flex,
         select::{SelectDelegate, SelectEvent, SelectItem, SelectState},
@@ -78,6 +79,8 @@ impl ThemeOption {
             // Keep the separator out of the row's line box so it cannot push
             // the command label below the other menu items' vertical center.
             return h_flex()
+                .id("customize-themes")
+                .test_support()
                 .w_full()
                 .relative()
                 .justify_center()
@@ -139,15 +142,20 @@ pub(crate) struct ThemeEditor {
     fixed: Entity<SelectState<ThemeOptions>>,
     light: Entity<SelectState<ThemeOptions>>,
     dark: Entity<SelectState<ThemeOptions>>,
+    _subscriptions: [Subscription; 3],
     system_mode: ThemeMode,
 }
 
 impl ThemeEditor {
     pub(super) fn new(window: &mut Window, cx: &mut Context<'_, RopyBoard>) -> Self {
+        let (fixed, fixed_sub) = build_select(ThemeTarget::Fixed, window, cx);
+        let (light, light_sub) = build_select(ThemeTarget::Light, window, cx);
+        let (dark, dark_sub) = build_select(ThemeTarget::Dark, window, cx);
         Self {
-            fixed: build_select(ThemeTarget::Fixed, window, cx),
-            light: build_select(ThemeTarget::Light, window, cx),
-            dark: build_select(ThemeTarget::Dark, window, cx),
+            fixed,
+            light,
+            dark,
+            _subscriptions: [fixed_sub, light_sub, dark_sub],
             system_mode: window.appearance().into(),
         }
     }
@@ -192,7 +200,7 @@ fn build_select(
     target: ThemeTarget,
     window: &mut Window,
     cx: &mut Context<'_, RopyBoard>,
-) -> Entity<SelectState<ThemeOptions>> {
+) -> (Entity<SelectState<ThemeOptions>>, Subscription) {
     let items = theme_options(target, cx);
     let selected = GlobalSettings::read(cx, |settings| {
         target.selected(
@@ -206,7 +214,7 @@ fn build_select(
         .position(|item| item.id == ThemeChoice::Theme(selected.clone()))
         .map(|ix| IndexPath::default().row(ix));
     let select = cx.new(|cx| SelectState::new(ThemeOptions(items), index, window, cx));
-    cx.subscribe_in(
+    let subscription = cx.subscribe_in(
         &select,
         window,
         move |board, _, event: &SelectEvent<ThemeOptions>, window, cx| match event {
@@ -219,9 +227,8 @@ fn build_select(
             }
             SelectEvent::Confirm(None) => {}
         },
-    )
-    .detach();
-    select
+    );
+    (select, subscription)
 }
 
 fn theme_options(target: ThemeTarget, cx: &App) -> Vec<ThemeOption> {

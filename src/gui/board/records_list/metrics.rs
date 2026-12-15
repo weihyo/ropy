@@ -15,19 +15,19 @@ pub(super) const GRID_COLUMN_COUNT: usize = 2;
 pub(super) const GRID_COLUMN_COUNT_F32: f32 = GRID_COLUMN_COUNT as f32;
 pub(super) const GRID_CONTENT_PREVIEW_LIMIT: usize = 96;
 pub(super) const GRID_CONTENT_PREVIEW_MAX_LINES: usize = 4;
-pub(super) const GRID_CARD_MIN_HEIGHT: f32 = 96.0;
-pub(super) const GRID_CARD_MAX_HEIGHT: f32 = 144.0;
-pub(super) const GRID_IMAGE_MAX_HEIGHT: f32 = 80.0;
-pub(super) const GRID_COLOR_SWATCH_HEIGHT: f32 = 48.0;
-pub(super) const GRID_COLOR_SWATCH_GAP: f32 = 6.0;
-const GRID_ESTIMATED_CARD_CHROME_HEIGHT: f32 = 40.0;
-pub(super) const GRID_ESTIMATED_TEXT_LINE_HEIGHT: f32 = 16.0;
-const GRID_ESTIMATED_FILE_TITLE_HEIGHT: f32 = 16.0;
-const GRID_ESTIMATED_FILE_DETAIL_LINE_HEIGHT: f32 = 15.0;
+// Card dimensions are in rem. Only the masonry layout resolves them to pixels.
+const GRID_CARD_MIN_HEIGHT: f32 = 6.0;
+const GRID_CARD_MAX_HEIGHT: f32 = 9.0;
+pub(super) const GRID_IMAGE_MAX_HEIGHT: f32 = 5.0;
+pub(super) const GRID_COLOR_SWATCH_HEIGHT: f32 = 3.0;
+pub(super) const GRID_COLOR_SWATCH_GAP: f32 = 0.375;
+const GRID_ESTIMATED_CARD_CHROME_HEIGHT: f32 = 2.5;
+const GRID_ESTIMATED_TEXT_LINE_HEIGHT: f32 = 1.0;
+const GRID_ESTIMATED_FILE_TITLE_HEIGHT: f32 = 1.0;
+const GRID_ESTIMATED_FILE_DETAIL_LINE_HEIGHT: f32 = 0.9375;
 const GRID_ESTIMATED_TEXT_LINE_WIDTH_UNITS: f32 = 11.0;
 pub(super) const LIST_CONTENT_PREVIEW_LIMIT: usize = 80;
 pub(super) const LIST_CONTENT_PREVIEW_MAX_LINES: usize = 3;
-pub(super) const LIST_COLOR_SWATCH_SIZE_PX: f32 = 16.0;
 
 pub(in crate::gui::board) const fn visible_list_len(
     record_count: usize,

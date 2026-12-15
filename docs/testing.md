@@ -38,9 +38,13 @@ gh run download <run-id> --dir /tmp/ropy-desktop-test
 
 The workflow resolves the source to one commit before starting the native Linux and Windows builds. Each `desktop-test-<target>-<commit>` artifact contains the platform archive, its `.sha256` checksum, `dist-manifest.json` and `source-revision.txt`. Artifacts expire after seven days. Verify the checksum and record the source revision before transferring the package to a clean GUI test environment. These builds use the selected source's cargo-dist version, native runners and system dependencies; they do not create tags or GitHub Releases.
 
+## GPUI Kit Driver
+
+Run `cargo test --locked -p ropy --features driver test_driver_` for headless checks of the startup guard and both isolated fixtures. The [native Driver check](gpui-kit-driver.md#run-the-driver-checks) requires a separate desktop and is excluded from the default test run. It verifies the stdin transport and automatic window registration, not native clipboard or global shortcuts.
+
 ## Promotional captures
 
-See [Promotional screenshots](promo-screenshots.md) for the isolated macOS capture workflow and plain 2×2 output. This checks real rendering; it does not replace clipboard or platform integration tests.
+On macOS, run `./scripts/capture-promo.sh` with `GPUI_KIT_DRIVER` unset to test the [offscreen Driver capture](promo-screenshots.md). Check that the script saves only `ropy-hero.png` and that both windows use English. The dark grid should show all eight cards without covering the light list's text or logo. This checks Metal rendering, not native window behavior or clipboard integration.
 
 ## Architecture boundaries
 
@@ -56,7 +60,7 @@ Image capture tests exercise abandoned staging, failed database commits, partial
 - `cargo test --locked --workspace --all-features`: run both packages, including the desktop tests that use the core `test` feature for fault injection. The default target selection covers unit, integration and doc tests without executing the Criterion benchmark binaries.
 - `python3 scripts/check/check_core_dependencies.py`: verify the full core dependency graph, including platform-specific and test dependencies.
 - `python3 scripts/check/check_markdown.py`: verify relative links and heading anchors in repository Markdown, skipping the vendored GPUI Kit snapshots.
-- `python3 scripts/check/check_agent_skills.py`: verify both vendored snapshot digests against `.agents/official-snapshots.json`, and that the adapter records the manifest commit, the declared `gpui-kit` version and the locked `gpui-pre` version.
+- `python3 scripts/check/check_agent_skills.py`: verify both vendored snapshot digests against `.agents/official-snapshots.json`, and that the adapter records the manifest commit, the declared `gpui-kit` version and the locked `gpui` version.
 - `make fmt-check`: check formatting in both packages.
 
 The precheck uses explicit `--workspace` selection because the default member is still the root desktop application. Core CI deliberately installs no GTK/X11 system libraries; its result participates in the required aggregate check.

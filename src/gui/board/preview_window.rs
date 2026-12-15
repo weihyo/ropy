@@ -1189,7 +1189,6 @@ impl PreviewWindow {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.))
                     .text_color(cx.theme().muted_foreground)
                     .child(details),
             )
@@ -1320,7 +1319,7 @@ impl Render for PreviewWindow {
                     .overflow_hidden()
                     .when(image_content, |canvas| {
                         canvas
-                            .bg(cx.theme().muted)
+                            .bg(cx.theme().tokens.muted)
                             .on_scroll(cx.listener(
                                 |this, event: &gpui_kit::ScrollEvent, window, cx| {
                                     this.image.zoom_at(

@@ -1,81 +1,53 @@
-"""Capture isolated Ropy windows on macOS and compose the four original PNGs."""
+"""Render the README hero with GPUI Kit Driver on macOS."""
 
 import argparse
-import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import subprocess
 import sys
 import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parents[1]
-THEMES = ("ropy-light", "ropy-dark", "nord-light", "everforest-night")
 
 
-def stop_child(child):
-    if child.poll() is None:
-        child.terminate()
-        try:
-            child.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=5)
-
-
-def wait_ready(child, ready, deadline):
-    while time.monotonic() < deadline:
-        if child.poll() is not None:
-            raise RuntimeError("Capture process exited before rendering; see capture.log")
-        if ready.exists() and ready.read_text() == str(child.pid):
-            return
-        time.sleep(0.1)
-    raise TimeoutError("Ropy did not finish rendering within the capture timeout")
-
-
-def capture_theme(binary, helper, theme, language, work, timeout=30):
-    with tempfile.TemporaryDirectory(prefix=f"{theme}-", dir=work) as runtime:
-        ready = Path(runtime) / "ready"
-        target = work / f"{theme}.png"
-        with (work / "capture.log").open("ab") as log:
-            child = subprocess.Popen(
-                [str(binary), "--promo", theme, language, str(ready)],
-                stdout=log, stderr=subprocess.STDOUT,
-            )
+def render(binary, output, language):
+    """Keep the previous hero until both captures and composition succeed."""
+    # Ropy creates each profile beside its PNG. The temporary directory also
+    # removes those profiles if a child times out.
+    with tempfile.TemporaryDirectory(dir=output.parent) as runtime:
+        work = Path(runtime)
+        light = work / "list.png"
+        grid = work / "grid.png"
+        hero = work / output.name
+        commands = [
+            [binary, "--promo", "--screenshot", "ropy-light", language, light],
+            [binary, "--promo", "--screenshot", "--grid", "ropy-dark", language, grid],
+            [binary, "--compose-promo", "--hero", hero, light, grid],
+        ]
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=output.parent, prefix="capture-", suffix=".log", delete=False,
+        ) as log:
             try:
-                deadline = time.monotonic() + timeout
-                wait_ready(child, ready, deadline)
-                previous = None
-                stable = 0
-                while time.monotonic() < deadline:
-                    if child.poll() is not None:
-                        raise RuntimeError("Capture process exited; see capture.log")
-                    window_id = subprocess.check_output(
-                        ["swift", str(helper), str(child.pid)], text=True, timeout=10
-                    ).strip()
-                    if window_id.isdecimal():
-                        subprocess.run(
-                            ["screencapture", "-x", "-o", f"-l{window_id}", str(target)],
-                            check=True, timeout=5,
-                        )
-                        digest = hashlib.sha256(target.read_bytes()).digest()
-                        stable = stable + 1 if digest == previous else 0
-                        previous = digest
-                        # Multiple captures after the renderer's readiness signal let
-                        # the compositor settle without relying on a single sleep.
-                        if stable >= 3:
-                            return target
-                    time.sleep(0.3)
-                raise TimeoutError(f"No stable Ropy window for {theme}; check Screen Recording permission")
-            finally:
-                stop_child(child)
+                for command in commands:
+                    print(*command, file=log, flush=True)
+                    subprocess.run(
+                        command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                        check=True, timeout=30,
+                    )
+                hero.replace(output)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(error, file=log)
+                raise RuntimeError(f"Could not render {output.name}; see {log.name}") from error
+        Path(log.name).unlink()
 
 
 def build_binary():
     """Use Cargo's actual executable path, including configured target overrides."""
     build = subprocess.run(
-        ["cargo", "build", "--locked", "-p", "ropy", "--bin", "ropy", "--message-format=json"],
+        ["cargo", "build", "--locked", "-p", "ropy", "--bin", "ropy",
+         "--features", "driver", "--message-format=json"],
         cwd=ROOT, stdout=subprocess.PIPE, text=True,
     )
     binary = None
@@ -94,26 +66,21 @@ def build_binary():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "target" / "promo")
+    parser.add_argument("--output", type=Path, default=ROOT / "target" / "promo",
+                        help="Directory where a successful run replaces ropy-hero.png")
     parser.add_argument("--language", default="en", choices=("en", "zh-CN", "ja"))
-    parser.add_argument("--binary", type=Path, help="Use an already built Ropy binary")
+    parser.add_argument("--binary", type=Path, help="Reuse a debug Ropy build with --features driver")
     args = parser.parse_args()
     if platform.system() != "Darwin":
-        parser.error("native screenshot capture currently requires macOS")
-    helper = ROOT / "scripts" / "promo_window.swift"
-    subprocess.run(["swift", str(helper), "--check-session"], check=True, timeout=15)
+        parser.error("promotional capture currently requires macOS with Metal")
+    if "GPUI_KIT_DRIVER" in os.environ:
+        parser.error("unset GPUI_KIT_DRIVER; offscreen capture uses an in-process session")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    # A unique run directory preserves previous artifacts and excludes stale readiness files.
-    run = Path(tempfile.mkdtemp(prefix="capture-", dir=output))
-    binary = args.binary
-    if binary is None:
-        binary = build_binary()
-    binary = binary.resolve(strict=True)
-    images = [capture_theme(binary, helper, theme, args.language, run) for theme in THEMES]
-    composite = run / "ropy-themes.png"
-    subprocess.run([str(binary), "--compose-promo", str(composite), *map(str, images)], check=True)
-    print(composite)
+    binary = (args.binary or build_binary()).resolve(strict=True)
+    hero = output / "ropy-hero.png"
+    render(binary, hero, args.language)
+    print(hero)
 
 
 if __name__ == "__main__":

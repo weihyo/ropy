@@ -4,23 +4,22 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Bounds, Pixels, RenderOnce, ScrollHandle, Window,
+    App, Bounds, IntoElement, Pixels, RenderOnce, ScrollHandle, Window,
     base::TestSupportExt,
     component::scroll::{Scrollbar, ScrollbarMode},
     div, point,
-    prelude::{InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled},
-    px, size,
+    prelude::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled},
+    px, rems, size,
 };
 
 use super::{
     metrics::{GRID_COLUMN_COUNT, GRID_COLUMN_COUNT_F32, estimated_grid_card_height},
     render_records_scrollbar,
-    row::{RecordsListState, render_list_item_with_grid_height},
+    row::RecordsListState,
 };
 use crate::{gui::SharedRecords, utils::read_or_recover};
 
-const GRID_COLUMN_GAP: f32 = 6.0;
-const GRID_ROW_GAP: f32 = 6.0;
+const GRID_GAP: gpui_kit::Rems = rems(0.375);
 const GRID_OVERSCAN_PX: f32 = 240.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,6 +126,8 @@ impl MasonryState {
         records: &SharedRecords,
     ) -> Arc<MasonryLayout> {
         let (width, rem_size) = self.geometry.get();
+        // Keyboard navigation may ask for geometry before the first frame.
+        let rem_size = if rem_size > px(0.) { rem_size } else { px(16.) };
         let mut cached = self.cached.borrow_mut();
         if let Some(cached) = cached.as_ref()
             && Arc::ptr_eq(&cached.indices, indices)
@@ -140,15 +141,19 @@ impl MasonryState {
             indices
                 .iter()
                 .filter_map(|ix| records.get(*ix))
-                .map(estimated_grid_card_height)
+                .map(|record| {
+                    f32::from(rems(estimated_grid_card_height(record)).to_pixels(rem_size))
+                })
                 .collect::<Vec<_>>()
         };
+        let gap = GRID_GAP.to_pixels(rem_size);
+        let card_width = ((width - gap) / GRID_COLUMN_COUNT_F32).max(px(1.));
         let layout = Arc::new(build_masonry_layout(
             &heights,
             GRID_COLUMN_COUNT,
-            grid_card_width(width).into(),
-            GRID_COLUMN_GAP,
-            GRID_ROW_GAP,
+            card_width.into(),
+            gap.into(),
+            gap.into(),
         ));
         *cached = Some(CachedLayout {
             indices: indices.clone(),
@@ -175,10 +180,6 @@ impl MasonryLayout {
 
 pub(super) fn grid_available_width(window: &Window) -> Pixels {
     (window.bounds().size.width - window.rem_size() * 2.0).max(px(1.0))
-}
-
-fn grid_card_width(available_width: Pixels) -> Pixels {
-    ((available_width - px(GRID_COLUMN_GAP)) / GRID_COLUMN_COUNT_F32).max(px(1.0))
 }
 
 fn masonry_visible_window(
@@ -250,11 +251,12 @@ impl RenderOnce for GridMasonry {
         let records = read_or_recover(&self.state.records);
 
         for placement in layout.visible_placements(visible_top, visible_bottom) {
+            let bounds = layout.bounds[placement.index];
             let mut child = div()
                 .absolute()
-                .top(px(placement.top))
-                .left(px(placement.left))
-                .w(layout.bounds[placement.index].size.width)
+                .top(bounds.top())
+                .left(bounds.left())
+                .w(bounds.size.width)
                 .min_w_0();
 
             if let Some(record_index) = self
@@ -264,12 +266,11 @@ impl RenderOnce for GridMasonry {
                 .copied()
                 && let Some(record) = records.get(record_index)
             {
-                let ctx = self.state.render_context(placement.index, record);
-                child = child.child(render_list_item_with_grid_height(
-                    &ctx,
-                    window,
+                child = child.child(self.state.render_grid_card(
+                    placement.index,
+                    record,
+                    bounds.size.height,
                     cx,
-                    Some(placement.height),
                 ));
             }
 
@@ -285,6 +286,7 @@ impl RenderOnce for GridMasonry {
             .child(
                 div()
                     .id("records-grid-scroll")
+                    .role(gpui_kit::Role::List)
                     .test_support()
                     .relative()
                     .size_full()
@@ -366,10 +368,12 @@ mod tests {
         let resized = state.layout(&indices, &records);
         assert!(resized.bounds[0].size.width > updated.bounds[0].size.width);
         state.set_geometry(px(600.), px(20.));
-        assert!(
-            !Arc::ptr_eq(&resized, &state.layout(&indices, &records)),
-            "rem changes must invalidate layout"
+        let zoomed = state.layout(&indices, &records);
+        assert_eq!(
+            zoomed.bounds[0].size.height,
+            resized.bounds[0].size.height * 1.25
         );
+        assert!(zoomed.bounds[0].size.width < resized.bounds[0].size.width);
         assert_eq!(state.layout(&Arc::new(vec![]), &records).bounds, []);
     }
 

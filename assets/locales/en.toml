@@ -73,16 +73,14 @@ settings_max_history = "Max Display Records"
 settings_max_history_save = "Save maximum display records"
 settings_max_storage = "Max Storage Records"
 settings_max_storage_save = "Save maximum storage records"
-settings_max_storage_invalid_warning = "Invalid max storage value"
-settings_max_storage_lt_history_warning = "Storage must be greater than or equal to display"
+settings_limit_range = "Enter a whole number from %{min} to %{max}."
 settings_autostart = "Launch at system startup"
-settings_max_history_invalid_warning = "Invalid max history value"
 settings_paste_immediately = "Paste immediately after confirm"
 settings_hover_preview = "Hover Preview"
 settings_space_preview = "Space Preview"
 settings_clear_history = "Clear History"
-settings_open_log = "Open Log Directory"
-settings_open_config = "Open Config Directory"
+settings_open_log = "Open Log Folder"
+settings_open_config = "Open Config Folder"
 
 # About
 about_title = "About"
@@ -156,6 +154,10 @@ settings_hotkey_update_failed = "Could not update the hotkey. The previous setti
 promo_name = "Ropy"
 promo_description = "Cross-platform, lightweight clipboard manager built with Rust and GPUI."
 promo_code = 'fn main() { println!("Hello, Ropy!"); }'
+promo_grid_command = "cargo run --release"
+promo_grid_preview = "Hold Space to preview.\nRelease to close."
+promo_grid_meeting = "Design review\nFriday at 10:30"
+promo_grid_tasks = "Export icons at 2×\nUpdate the README"
 
 # Startup recovery
 settings_recovery_required = "Settings could not be loaded. Saving settings and automatic history cleanup are paused; startup preferences are unchanged. Repair config.toml, then restart Ropy."

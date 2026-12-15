@@ -16,7 +16,7 @@
 <p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
-<img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-10-09/ropy-themes.png" alt="Ropy" width="80%">
+<img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-12-15/ropy-hero.png" alt="Ropy clipboard history in a light list and a dark grid" width="80%">
 </p>
 
 ## Features
@@ -74,13 +74,24 @@ See [Development](docs/development.md) for prerequisites, locked source builds, 
 
 ## Usage
 
-- Launch Ropy — it starts hidden in the system tray and begins recording clipboard history.
-- Use the global hotkey or the tray icon to open the history window.
-- Press `/` to focus search, then refine results with case-sensitive, whole-word, and type filters.
-- Use `Up`/`Down` or `J`/`K` to move through items, and `Enter` or `1`-`5` to confirm a selection.
+Ropy starts hidden in the system tray and records clipboard history. Use the global hotkey or the tray icon to open the history window.
+
+### Search and preview
+
+1. Press `/` to search. Turn on **Whole word** to match `review` in `Design review` but not in `preview`. You can also match case or filter by content type.
+2. In the search box, press `Enter` to return to the results without clearing your search. Use `Up`/`Down` or `J`/`K` to select a record.
+3. Hold `Space` to preview the selected record. Release it to close the preview.
+
+<p align="center">
+<img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-12-15/ropy-search-preview.png" alt="Search results for “review” with the full meeting agenda open beside the selected note" width="80%">
+</p>
+
+### Confirm and manage records
+
+- In the results, press `Enter` to confirm the selection or `1`–`5` to confirm a numbered record.
 - Press `Shift+Enter` to paste as plain text when a rich-text record is selected.
 - In grid mode, use `H`/`L` to move between columns.
-- Hold `Space` to preview the selected record, press `F` to favorite it, and `Delete` or `D` to remove it.
+- Press `F` to add or remove a favorite. Press `Delete` or `D` to delete the selected record.
 - Use row actions to pin records so they are excluded from storage cleanup.
 - Choose between `copy_to_clipboard` and `paste_immediately` confirm modes in Settings.
 

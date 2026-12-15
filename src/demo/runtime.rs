@@ -339,7 +339,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(), DemoError> {
     gpui_kit::Application::with_platform(Rc::new(DemoPlatform::new()))
         .with_assets(Assets)
         .run(move |cx| {
-            gpui_kit::init(cx);
+            super::init_fixture(cx);
             let opening = open(options, profile, cx);
             cx.spawn(async move |cx| {
                 if let Err(error) = opening.await {
