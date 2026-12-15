@@ -57,11 +57,18 @@ pub(super) enum DemoError {
     Repository(#[from] RepositoryError),
 }
 
+enum Mode {
+    Interactive,
+    Smoke,
+    #[cfg(feature = "driver")]
+    Paging,
+}
+
 struct Options {
     settings: Settings,
     reduce_motion: bool,
     fail_copy: bool,
-    smoke: bool,
+    mode: Mode,
 }
 
 impl Options {
@@ -95,6 +102,10 @@ impl Options {
                         _ => return Err(DemoError::Arguments),
                     }
                 }
+                #[cfg(feature = "driver")]
+                "--demo-paging" if cfg!(test) || std::env::var_os("GPUI_KIT_DRIVER").is_some() => {
+                    settings.storage.max_storage_records = 500;
+                }
                 "--reduce-motion" | "--fail-copy" | "--smoke" => {}
                 _ => return Err(DemoError::Arguments),
             }
@@ -108,8 +119,32 @@ impl Options {
             settings,
             reduce_motion: flags.contains("--reduce-motion"),
             fail_copy: flags.contains("--fail-copy"),
-            smoke: flags.contains("--smoke"),
+            mode: match (flags.contains("--smoke"), flags.contains("--demo-paging")) {
+                (false, false) => Mode::Interactive,
+                (true, false) => Mode::Smoke,
+                #[cfg(feature = "driver")]
+                (false, true) => Mode::Paging,
+                _ => return Err(DemoError::Arguments),
+            },
         })
+    }
+
+    fn profile(&self) -> Result<Profile, DemoError> {
+        let profile = Profile::create(&self.settings)?;
+        #[cfg(feature = "driver")]
+        if matches!(self.mode, Mode::Paging) {
+            // Keep the five demo records first. The older synthetic text is
+            // the displayed row number, independent of locale and temp paths.
+            for row in 6..=235 {
+                profile.repository.save_at(
+                    row.to_string(),
+                    ContentType::Text,
+                    (chrono::DateTime::UNIX_EPOCH + chrono::Duration::seconds(235 - row))
+                        .with_timezone(&Local),
+                )?;
+            }
+        }
+        Ok(profile)
     }
 }
 
@@ -219,7 +254,7 @@ fn open(options: Options, profile: Profile, cx: &mut App) -> Task<gpui_kit::Resu
         settings,
         reduce_motion,
         fail_copy,
-        smoke,
+        mode,
     } = options;
     let timeout = cx.spawn(async move |cx| {
         cx.background_executor()
@@ -262,13 +297,11 @@ fn open(options: Options, profile: Profile, cx: &mut App) -> Task<gpui_kit::Resu
     cx.spawn(async move |cx| {
         let popup = opening.await?;
         cx.update(|cx| {
-            let main = popup.handle.window_id();
-            cx.on_window_closed(move |cx, id| {
-                if id == main {
-                    cx.quit();
-                }
-            })
-            .detach();
+            match mode {
+                #[cfg(feature = "driver")]
+                Mode::Paging => gui::window::install_driver_reopen(&popup, cx),
+                Mode::Interactive | Mode::Smoke => quit_on_close(&popup, cx),
+            }
             popup.handle.update(cx, |_, window, cx| {
                 popup.board.update(cx, |board, cx| {
                     board.activated = true;
@@ -276,11 +309,26 @@ fn open(options: Options, profile: Profile, cx: &mut App) -> Task<gpui_kit::Resu
                     board.refresh_records_from_repository(cx);
                     cx.notify();
                 });
-                wait_for_render(window, popup.board.clone(), thumbnail, smoke);
+                wait_for_render(
+                    window,
+                    popup.board.clone(),
+                    thumbnail,
+                    matches!(mode, Mode::Smoke),
+                );
             })
         })?;
         Ok(popup)
     })
+}
+
+fn quit_on_close(popup: &OpenedPopup, cx: &App) {
+    let main = popup.handle.window_id();
+    cx.on_window_closed(move |cx, id| {
+        if id == main {
+            cx.quit();
+        }
+    })
+    .detach();
 }
 
 // NSApplication can terminate without returning from Application::run. Own
@@ -334,7 +382,7 @@ fn wait_for_render(window: &Window, board: Entity<RopyBoard>, thumbnail: Resourc
 
 pub(super) fn run(args: &[OsString]) -> Result<(), DemoError> {
     let options = Options::parse(args)?;
-    let profile = Profile::create(&options.settings)?;
+    let profile = options.profile()?;
     rust_i18n::set_locale(options.settings.language.code());
     gpui_kit::Application::with_platform(Rc::new(DemoPlatform::new()))
         .with_assets(Assets)

@@ -13,7 +13,6 @@ use crate::{
     gui::{
         active_window,
         board::{ActivePanel, RopyBoard, search::next_content_filter},
-        hide_window,
         panel::settings,
     },
 };
@@ -155,9 +154,7 @@ fn fallback_horizontal_grid_target_index(
 impl RopyBoard {
     fn move_grid_horizontal(&mut self, move_right: bool, cx: &mut Context<'_, Self>) {
         let count = self.filtered_record_len();
-        let layout = self
-            .grid_layout
-            .layout(&self.filtered_record_indices, &self.records);
+        let layout = self.grid_item_layout();
         let item_bounds = (layout.bounds.len() == count).then_some(layout.bounds.as_slice());
 
         let next_index = item_bounds.map_or_else(
@@ -182,6 +179,7 @@ impl RopyBoard {
             return;
         };
 
+        self.history.cancel_advance();
         self.selected_index = next_index;
         self.reveal_selected_record();
         cx.notify();
@@ -214,6 +212,7 @@ impl RopyBoard {
         cx: &mut Context<'_, Self>,
     ) {
         self.cancel_hover_preview(cx);
+        self.history.cancel_advance();
         if self.selected_index > 0 {
             self.selected_index -= 1;
             self.reveal_selected_record();
@@ -233,6 +232,8 @@ impl RopyBoard {
             self.selected_index += 1;
             self.reveal_selected_record();
             cx.notify();
+        } else if count > 0 {
+            self.advance_history(cx);
         }
     }
 
@@ -314,6 +315,11 @@ impl RopyBoard {
             return;
         }
 
+        if self.pinned && self.activated {
+            self.activate_popup(window, cx);
+            return;
+        }
+
         // A resident popup can be hidden and reopened with its dialog still alive.
         if window.has_active_dialog(cx) {
             self.activate_popup(window, cx);
@@ -341,7 +347,9 @@ impl RopyBoard {
     /// Finish activation after the caller has chosen its panel and reset policy.
     pub(crate) fn activate_popup(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.invalidate_copy_confirmation();
-        self.activated = true;
+        if !self.activated {
+            self.resume_history(cx);
+        }
         if !window.has_active_dialog(cx) {
             window.focus(&self.focus_handle, cx);
         }
@@ -424,7 +432,7 @@ impl RopyBoard {
             return;
         }
         self.clear_search(window, cx);
-        hide_window(window, cx, self.pinned);
+        self.hide_history(window, cx, self.pinned);
         if self.pinned {
             self.set_window_pinned(window, false);
             cx.notify();

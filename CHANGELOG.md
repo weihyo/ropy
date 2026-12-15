@@ -4,14 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Breaking changes
+
+- Remove the display limit. Scroll or search all saved history without changing settings. Ropy keeps your previous effective storage limit and removes `max_history_records` on the next settings save. Update scripts to use `max_storage_records` under `[storage]` with `limits_version = 2`. Older versions may raise limits below 100 to 100.
+
 ### New features
 
 - Add a debug-only `--demo` mode for trying history, settings and previews with disposable data and an in-memory clipboard. Enable the optional GPUI Kit Driver to automate this demo and `--promo-preview` over standard input.
 
 ### Improvements
 
+- Keep up to 500 history summaries in memory as you scroll. Preserve the selection during refresh and let you scroll back even if the next page fails to load. Large history cleanups now let new clipboard captures run between batches.
 - Replace line breaks with spaces when pasting into history search so adjacent words stay separate. Highlight the case-sensitive and whole-word buttons when active.
-- Keep invalid history limits in the field and show the allowed range. Press Enter to save a corrected value.
+- Keep an invalid storage limit in the field and show the allowed range. Press Enter to save a corrected value.
 - Keep keyboard focus in view when navigating scrollable panels and scale grid cards with the interface font.
 
 ### Performance improvements

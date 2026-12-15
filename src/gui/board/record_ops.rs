@@ -17,7 +17,7 @@ use crate::{
     },
     gui::{repository::GlobalRepository, settings::GlobalSettings},
     repository::{ClipboardRepository, errors::RepositoryError},
-    utils::{lock_or_recover, read_or_recover, write_or_recover},
+    utils::{lock_or_recover, read_or_recover},
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -122,20 +122,29 @@ impl HistoryRefresh {
 }
 
 impl RopyBoard {
-    pub(crate) fn sync_filtered_records(&mut self, cx: &Context<'_, Self>) {
+    pub(crate) fn sync_filtered_records(&mut self, cx: &mut Context<'_, Self>) {
         self.sync_filtered_records_internal(cx, false);
     }
 
-    pub(crate) fn sync_filtered_records_and_reveal(&mut self, cx: &Context<'_, Self>) {
+    pub(crate) fn sync_filtered_records_and_reveal(&mut self, cx: &mut Context<'_, Self>) {
         self.sync_filtered_records_internal(cx, true);
     }
 
-    fn sync_filtered_records_internal(&mut self, cx: &Context<'_, Self>, reveal_selection: bool) {
+    fn sync_filtered_records_internal(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        reveal_selection: bool,
+    ) {
+        if GlobalRepository::global(cx).get().is_some() {
+            self.change_history_query(cx);
+            return;
+        }
+        // Injected, non-repository boards already contain their complete data set.
         let query = self.search_input.read(cx).value().to_string();
-        let previous_visible_len = self.visible_list_len(self.filtered_record_indices.len());
-        let next_indices = self.get_filtered_record_indices(&query);
+        let previous_visible_len = self.visible_list_len(self.supplied_indices.len());
+        let next_indices = self.get_supplied_indices(&query);
         let plan = plan_filtered_records_sync(
-            self.filtered_record_indices.as_ref(),
+            self.supplied_indices.as_ref(),
             next_indices,
             self.selected_index,
             self.ui_state.is_deleting_record(),
@@ -145,7 +154,7 @@ impl RopyBoard {
         let scroll_position = matches!(plan.list_update, FilteredRecordsUpdate::Splice)
             .then(|| self.list_state.logical_scroll_top());
 
-        self.filtered_record_indices = Arc::new(plan.indices);
+        self.supplied_indices = Arc::new(plan.indices);
         self.selected_index = plan.selected_index;
 
         match plan.list_update {
@@ -179,22 +188,22 @@ impl RopyBoard {
         let Some(repo) = GlobalRepository::global(cx).cloned() else {
             return;
         };
+        self.history.invalidate();
         let revision = self.history_refresh.request(trim_to_limit);
         if self.is_history_mutation_running() {
             // Keep pending trims, but never apply a snapshot from before the mutation.
             return;
         }
         let history_refresh = self.history_refresh.clone();
-        let (max_history, max_storage, recovery_required) = GlobalSettings::read(cx, |settings| {
+        let (max_storage, recovery_required) = GlobalSettings::read(cx, |settings| {
             (
-                settings.storage.max_history_records,
                 settings.storage.max_storage_records,
                 settings.is_recovery_required(),
             )
         });
         let query = cx.background_spawn(async move {
             history_refresh.run(revision, |trim_to_limit| {
-                // Recovery limits are display defaults, not the user's retention policy.
+                // Recovery defaults are not the user's retention policy.
                 if !recovery_required {
                     let cleanup = if trim_to_limit {
                         repo.cleanup_old_records(max_storage)
@@ -205,60 +214,21 @@ impl RopyBoard {
                         tracing::warn!(%error, "failed to cleanup old clipboard records");
                     }
                 }
-                repo.get_display_snapshot(max_history)
             })
         });
         self.history_refresh_task = Some(cx.spawn(async move |board, cx| {
-            let Some(result) = query.await else {
+            let Some(()) = query.await else {
                 return;
             };
             let _ = board.update(cx, |board, cx| {
                 if !board.history_refresh.is_current(revision) {
                     return;
                 }
-                match result {
-                    Ok(snapshot) => {
-                        board.apply_history_snapshot(snapshot, cx);
-                        cx.notify();
-                    }
-                    Err(error) if crate::demo::active(cx) => crate::demo::fail(cx, error),
-                    Err(error) => tracing::warn!(%error, "failed to reload display snapshot"),
-                }
+                board.history_refresh_task = None;
+                board.reload_history(cx);
+                cx.notify();
             });
         }));
-    }
-
-    fn apply_history_snapshot(
-        &mut self,
-        snapshot: crate::repository::DisplaySnapshot,
-        cx: &Context<'_, Self>,
-    ) {
-        // Selection, scrolling and filters are read at completion, so interaction
-        // during I/O is not undone by the request's earlier presentation state.
-        let previous_selected_index = self.selected_index;
-        let selected_id = self.filtered_record_id_at(previous_selected_index);
-        let scroll_position = self.list_state.logical_scroll_top();
-        let (records, favorite_ids) = snapshot.into_parts();
-        *write_or_recover(&self.records) = records;
-        self.favorite_ids = Arc::new(favorite_ids);
-
-        self.sync_filtered_records(cx);
-        // A new snapshot can reuse every backing index for a different record.
-        // Resolve by domain ID, and use the old visible position only as fallback.
-        self.selected_index = selected_id
-            .and_then(|id| {
-                let records = read_or_recover(&self.records);
-                self.filtered_record_indices
-                    .iter()
-                    .position(|&index| records.get(index).is_some_and(|record| record.id == id))
-            })
-            .unwrap_or_else(|| {
-                previous_selected_index.min(self.filtered_record_len().saturating_sub(1))
-            });
-        // Record content and order may change while positional indices stay equal.
-        self.list_state
-            .reset(self.visible_list_len(self.filtered_record_len()));
-        self.list_state.scroll_to(scroll_position);
     }
 
     pub(crate) const fn is_history_mutation_running(&self) -> bool {
@@ -275,6 +245,9 @@ impl RopyBoard {
             return;
         };
         self.history_mutation = HistoryMutationState::Running;
+        self.history.invalidate();
+        self.invalidate_copy_confirmation();
+        self.dismiss_preview(cx);
         self.history_refresh.next_revision();
         self.history_refresh_task = None;
         let tracker = self.last_copy.clone();
@@ -342,10 +315,19 @@ impl RopyBoard {
 
     /// Returns true if the record is pinned or favorited (i.e. non-ordinary).
     fn is_record_special(&self, id: u64) -> bool {
-        self.favorite_ids.contains(&id)
-            || read_or_recover(&self.records)
+        if self.favorite_ids.contains(&id) {
+            return true;
+        }
+        if self.history.stored() {
+            return self
+                .history
+                .rows
                 .iter()
-                .any(|r| r.id == id && r.pinned)
+                .any(|row| row.id == id && row.pinned);
+        }
+        read_or_recover(&self.records)
+            .iter()
+            .any(|r| r.id == id && r.pinned)
     }
 
     /// Requests deletion of a record. If the record is non-ordinary (pinned or
@@ -421,7 +403,7 @@ impl RopyBoard {
         self.filter_state.search_options.whole_word.toggle();
     }
 
-    pub(super) fn get_filtered_record_indices(&self, query: &str) -> Vec<usize> {
+    pub(super) fn get_supplied_indices(&self, query: &str) -> Vec<usize> {
         let records = read_or_recover(&self.records);
         filter_and_sort_record_indices(
             &records,
@@ -434,17 +416,21 @@ impl RopyBoard {
     }
 
     pub(crate) fn filtered_record_len(&self) -> usize {
-        self.filtered_record_indices.len()
-    }
-
-    pub(crate) fn filtered_record_index_at(&self, index: usize) -> Option<usize> {
-        self.filtered_record_indices.get(index).copied()
+        if self.history.stored() {
+            self.history.rows.len()
+        } else {
+            self.supplied_indices.len()
+        }
     }
 
     pub(crate) fn filtered_record_id_at(&self, index: usize) -> Option<u64> {
-        let records = read_or_recover(&self.records);
-        let record_index = self.filtered_record_index_at(index)?;
-        records.get(record_index).map(|record| record.id)
+        if self.history.stored() {
+            return self.history.rows.get(index).map(|row| row.id);
+        }
+        let &ix = self.supplied_indices.get(index)?;
+        read_or_recover(&self.records)
+            .get(ix)
+            .map(|record| record.id)
     }
 }
 

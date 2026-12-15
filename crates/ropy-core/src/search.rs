@@ -82,8 +82,54 @@ fn file_paths_match_query(content: &str, query: &Finder<'_>, options: SearchOpti
         .any(|path| text_matches_query(path, query, options))
 }
 
-const fn is_text_like_record(content_type: &ContentType) -> bool {
-    matches!(content_type, ContentType::Text | ContentType::RichText)
+pub(crate) struct Matcher<'a> {
+    filter: ContentFilter,
+    options: SearchOptions,
+    finder: Option<Finder<'a>>,
+}
+
+impl<'a> Matcher<'a> {
+    pub(crate) fn new(query: &'a str, filter: ContentFilter, options: SearchOptions) -> Self {
+        let finder = (!query.is_empty() && filter != ContentFilter::Image).then(|| {
+            if options.case_sensitive {
+                Finder::new(query.as_bytes())
+            } else {
+                Finder::new(query.to_lowercase().as_bytes()).into_owned()
+            }
+        });
+        Self {
+            filter,
+            options,
+            finder,
+        }
+    }
+
+    pub(crate) const fn accepts(&self, tag: u8) -> bool {
+        match self.filter {
+            ContentFilter::All => self.finder.is_none() || tag != ContentType::Image.as_tag(),
+            ContentFilter::Text => {
+                tag == ContentType::Text.as_tag() || tag == ContentType::RichText.as_tag()
+            }
+            ContentFilter::Image => tag == ContentType::Image.as_tag(),
+            ContentFilter::Files => tag == ContentType::FilePath.as_tag(),
+        }
+    }
+
+    pub(crate) fn matches(&self, record: &ClipboardRecord) -> bool {
+        if !self.accepts(record.content_type.as_tag()) {
+            return false;
+        }
+        let Some(query) = &self.finder else {
+            return true;
+        };
+        match record.content_type {
+            ContentType::Text | ContentType::RichText => {
+                text_matches_query(&record.content, query, self.options)
+            }
+            ContentType::FilePath => file_paths_match_query(&record.content, query, self.options),
+            ContentType::Image => false,
+        }
+    }
 }
 
 /// Return matching source indices in input order, without sorting or mutating records.
@@ -104,46 +150,12 @@ pub fn filter_records_by_query<S: BuildHasher>(
     favorite_ids: &HashSet<u64, S>,
     favorites_only: bool,
 ) -> Vec<usize> {
-    // Image-only filtering ignores text; do not lowercase a query it never uses.
-    let normalized_query = normalized_text(
-        query,
-        options.case_sensitive || filter == ContentFilter::Image,
-    );
-    let finder = (!query.is_empty() && filter != ContentFilter::Image)
-        .then(|| Finder::new(normalized_query.as_bytes()));
+    let matcher = Matcher::new(query, filter, options);
     records
         .iter()
         .enumerate()
         .filter(|(_, record)| {
-            // Apply favorites filter (independent dimension)
-            if favorites_only && !favorite_ids.contains(&record.id) {
-                return false;
-            }
-
-            // Apply content type filter
-            let passes_type_filter = match filter {
-                ContentFilter::All => true,
-                ContentFilter::Text => is_text_like_record(&record.content_type),
-                ContentFilter::Image => record.content_type == ContentType::Image,
-                ContentFilter::Files => record.content_type == ContentType::FilePath,
-            };
-
-            if !passes_type_filter {
-                return false;
-            }
-
-            // An absent matcher means either an empty query or image-only filtering.
-            let Some(query) = &finder else {
-                return true;
-            };
-
-            match record.content_type {
-                ContentType::Text | ContentType::RichText => {
-                    text_matches_query(&record.content, query, options)
-                }
-                ContentType::FilePath => file_paths_match_query(&record.content, query, options),
-                ContentType::Image => false,
-            }
+            (!favorites_only || favorite_ids.contains(&record.id)) && matcher.matches(record)
         })
         .map(|(index, _)| index)
         .collect()

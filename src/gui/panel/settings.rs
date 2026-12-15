@@ -19,7 +19,7 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use crate::gui::{
-    board::{LimitEdit, RopyBoard, StorageLimit, filtering::ClearConfirmAction},
+    board::{LimitEdit, RopyBoard, filtering::ClearConfirmAction},
     panel::common::{panel_back_button, panel_header_with_back, tracked_panel_scroll},
     settings::GlobalSettings,
 };
@@ -135,8 +135,7 @@ pub(crate) fn render_settings_content(
     let storage_card = section_card(
         t!("settings_section_storage"),
         vec![
-            render_limit_row(board, StorageLimit::History, cx).into_any_element(),
-            render_limit_row(board, StorageLimit::Storage, cx).into_any_element(),
+            render_limit_row(board, cx).into_any_element(),
             render_clear_history_row(board, cx).into_any_element(),
         ],
         cx,
@@ -327,32 +326,16 @@ fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> imp
     )
 }
 
-fn render_limit_row(
-    board: &RopyBoard,
-    limit: StorageLimit,
-    cx: &Context<'_, RopyBoard>,
-) -> impl IntoElement {
-    let (id, save_id, label, save_label) = match limit {
-        StorageLimit::History => (
-            "max-history-input",
-            "max-history-save-button",
-            t!("settings_max_history"),
-            t!("settings_max_history_save"),
-        ),
-        StorageLimit::Storage => (
-            "max-storage-input",
-            "max-storage-save-button",
-            t!("settings_max_storage"),
-            t!("settings_max_storage_save"),
-        ),
-    };
-    let edit = limit.edit(board, cx);
+fn render_limit_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+    let label = t!("settings_max_storage");
+    let save_label = t!("settings_max_storage_save");
+    let edit = board.storage_edit(cx);
     let can_save = matches!(edit, LimitEdit::Changed(_));
     let error = match edit {
         LimitEdit::Invalid { min, max } => Some(t!("settings_limit_range", min = min, max = max)),
         LimitEdit::Unchanged | LimitEdit::Changed(_) => None,
     };
-    let save = InputGroupButton::new(save_id)
+    let save = InputGroupButton::new("max-storage-save-button")
         .icon(Icon::empty().path("icons/check.svg"))
         .accessibility_label(save_label.clone())
         .tooltip(save_label)
@@ -360,15 +343,19 @@ fn render_limit_row(
         .when(can_save, ButtonVariants::primary)
         .disabled(!can_save)
         .on_click(cx.listener(move |board, _, window, cx| {
-            board.save_storage_limit(limit, window, cx);
+            board.save_storage_limit(window, cx);
         }));
-    let input = limit.input(board);
+    let input = &board.settings_editor.settings_max_storage_input;
     let control = InputGroup::new(("limit", input.entity_id()))
         .w_32()
         .small()
         .invalid(error.is_some())
         .when_some(error.clone(), InputGroup::aria_label)
-        .input(Input::new(input).id(id).aria_label(label.clone()))
+        .input(
+            Input::new(input)
+                .id("max-storage-input")
+                .aria_label(label.clone()),
+        )
         .addon(
             InputGroupAddon::new("actions")
                 .align(InputGroupAddonAlignment::InlineEnd)
@@ -379,7 +366,16 @@ fn render_limit_row(
         .label_indent(false)
         .child(settings_row(label, control, cx))
         .when_some(error, |field, message| field.pb_2().error(message));
-    div().id(("field", input.entity_id())).child(row)
+    v_flex()
+        .id(("field", input.entity_id()))
+        .gap_1()
+        .child(row)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t!("settings_storage_help")),
+        )
 }
 
 fn render_autostart_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
@@ -585,12 +581,6 @@ pub(crate) fn reset_settings_dialog(
     board.sync_layout_select_items(window, cx);
 
     // Clear input fields
-    board
-        .settings_editor
-        .settings_max_history_input
-        .update(cx, |input, cx| {
-            input.set_value("", window, cx);
-        });
     board
         .settings_editor
         .settings_max_storage_input

@@ -205,7 +205,7 @@ fn estimated_grid_file_detail_lines(record_content: &str) -> usize {
     )
 }
 
-pub(super) fn estimated_grid_card_height(record: &ClipboardRecord) -> f32 {
+pub(in crate::gui::board) fn estimated_grid_card_height(record: &ClipboardRecord) -> f32 {
     let body_height = match record.content_type {
         ContentType::Text | ContentType::RichText => {
             if parse_clipboard_color(&record.content).is_some() {

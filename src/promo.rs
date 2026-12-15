@@ -258,7 +258,7 @@ impl Render for PromoView {
                                 }
                                 "down" => {
                                     board.selected_index = (board.selected_index + 1)
-                                        .min(board.filtered_record_indices.len().saturating_sub(1));
+                                        .min(board.filtered_record_len().saturating_sub(1));
                                 }
                                 _ => {}
                             }

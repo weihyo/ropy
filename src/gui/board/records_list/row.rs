@@ -1,4 +1,8 @@
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use gpui_kit::{
     AnyElement, App, Context, Pixels, SharedString, StyledImage,
@@ -111,7 +115,12 @@ fn render_text_record(cx: &App, record: &ClipboardRecord, compact: bool) -> AnyE
     }
 }
 
-fn render_file_record(cx: &App, record: &ClipboardRecord, compact: bool) -> AnyElement {
+fn render_file_record(
+    cx: &App,
+    record: &ClipboardRecord,
+    compact: bool,
+    count: Option<usize>,
+) -> AnyElement {
     let files = crate::repository::deserialize_file_paths(&record.content);
     if files.is_empty() {
         return div()
@@ -123,7 +132,7 @@ fn render_file_record(cx: &App, record: &ClipboardRecord, compact: bool) -> AnyE
     let title = if files.len() == 1 {
         file_display_name(&files[0])
     } else {
-        t!("record_file_count", count = files.len()).into_owned()
+        t!("record_file_count", count = count.unwrap_or(files.len())).into_owned()
     };
     let detail = if files.len() == 1 {
         files[0].clone()
@@ -207,9 +216,11 @@ struct RecordLabels {
 }
 
 pub(super) struct RecordsListState {
-    pub(super) filtered_record_indices: Arc<Vec<usize>>,
+    supplied_indices: Arc<Vec<usize>>,
+    window_start: Option<usize>,
     pub(super) records: SharedRecords,
     favorite_ids: Arc<HashSet<u64>>,
+    file_counts: Arc<HashMap<u64, usize>>,
     selected_index: usize,
     labels: RecordLabels,
     hover_preview_enabled: bool,
@@ -222,9 +233,11 @@ impl RecordsListState {
     pub(super) fn from_board(board: &RopyBoard, context: &Context<'_, RopyBoard>) -> Self {
         let overlay_visible = board.ui_state.any_overlay_visible();
         Self {
-            filtered_record_indices: board.filtered_record_indices.clone(),
+            supplied_indices: board.supplied_indices.clone(),
+            window_start: board.history.stored().then_some(board.history.cached.start),
             records: board.records.clone(),
             favorite_ids: board.favorite_ids.clone(),
+            file_counts: board.history.file_counts.clone(),
             selected_index: board.selected_index,
             labels: GlobalSettings::read(context, |settings| {
                 let locale = settings.language.code();
@@ -245,13 +258,19 @@ impl RecordsListState {
         }
     }
 
+    pub(super) fn record_index(&self, index: usize) -> Option<usize> {
+        self.window_start.map_or_else(
+            || self.supplied_indices.get(index).copied(),
+            |start| index.checked_sub(start),
+        )
+    }
+
     pub(super) fn render_list_row(&self, index: usize, cx: &App) -> AnyElement {
-        let Some(&record_index) = self.filtered_record_indices.get(index) else {
-            return div().into_any_element();
-        };
         let records = read_or_recover(&self.records);
-        let Some(record) = records.get(record_index) else {
-            return div().into_any_element();
+        let Some(record) = self.record_index(index).and_then(|ix| records.get(ix)) else {
+            // A jump outside the window must not collapse unmeasured rows or
+            // attach a stale click target while the requested IDs are loading.
+            return div().w_full().h(rems(3.5)).into_any_element();
         };
         let ctx = RenderContext {
             state: self,
@@ -323,7 +342,12 @@ fn render_record_body(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
     content = content.child(match ctx.record.content_type {
         ContentType::Text | ContentType::RichText => render_text_record(cx, ctx.record, compact),
         ContentType::Image => render_image_record(ctx.record, compact),
-        ContentType::FilePath => render_file_record(cx, ctx.record, compact),
+        ContentType::FilePath => render_file_record(
+            cx,
+            ctx.record,
+            compact,
+            ctx.state.file_counts.get(&ctx.record.id).copied(),
+        ),
     });
 
     if !compact {
@@ -489,6 +513,7 @@ fn decorate_record_card(card: gpui_kit::Div, ctx: &RenderContext<'_>, cx: &App) 
                         && !board.is_hold_preview_active()
                         && board.filtered_record_id_at(index) == Some(record_id)
                     {
+                        board.history.cancel_advance();
                         board.selected_index = index;
                         cx.notify();
                     }

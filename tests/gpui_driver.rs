@@ -37,7 +37,12 @@ fn test_driver_native_fixtures_preview_selected_record() {
         .tempdir_in(output)
         .expect("run directory")
         .keep();
-    for (name, fixture) in [("promo", Fixture::Promo), ("demo", Fixture::Demo)] {
+    for (name, fixture) in [
+        ("promo", Fixture::Promo),
+        ("demo", Fixture::Demo),
+        ("history-list", Fixture::PagingList),
+        ("history-grid", Fixture::PagingGrid),
+    ] {
         let directory = run.join(name);
         fs::create_dir(&directory).expect("fixture directory");
         let temp = tempfile::tempdir().expect("temporary readiness directory");
@@ -48,7 +53,7 @@ fn test_driver_native_fixtures_preview_selected_record() {
                     .args(["--promo-preview", "ropy-light", "en"])
                     .arg(temp.path().join("ready"));
             }
-            Fixture::Demo => {
+            Fixture::Demo | Fixture::PagingList | Fixture::PagingGrid => {
                 command.args([
                     "--demo",
                     "--theme",
@@ -56,9 +61,16 @@ fn test_driver_native_fixtures_preview_selected_record() {
                     "--locale",
                     "en",
                     "--layout",
-                    "list",
+                    if matches!(fixture, Fixture::PagingGrid) {
+                        "grid"
+                    } else {
+                        "list"
+                    },
                     "--reduce-motion",
                 ]);
+                if !matches!(fixture, Fixture::Demo) {
+                    command.arg("--demo-paging");
+                }
             }
         }
         let mut child = ChildGuard(

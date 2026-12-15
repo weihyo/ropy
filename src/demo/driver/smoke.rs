@@ -8,6 +8,8 @@ use serde_json::Value;
 pub(crate) enum Fixture {
     Promo,
     Demo,
+    PagingList,
+    PagingGrid,
 }
 
 struct Driver<F>(F);
@@ -62,6 +64,83 @@ impl<F: FnMut(&str) -> String> Driver<F> {
         reply["elements"][0].clone()
     }
 
+    fn check_paging(&mut self, mut main: u64, grid: bool, capture: bool) {
+        use ropy_core::repository::{ContentType, content_hash};
+
+        let viewport = if grid {
+            "id:records-grid-scroll"
+        } else {
+            "id:records-list"
+        };
+        let record = |row: u64| {
+            format!(
+                "id:record-{}",
+                content_hash(&row.to_string(), &ContentType::Text)
+            )
+        };
+        self.find("id:demo-ready");
+        let first = self.wait_for("find role:listitem within=demo-ready", |r| {
+            r["elements"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|e| e["selected"] == true))
+        });
+        let card = first["elements"]
+            .as_array()
+            .expect("initial rows")
+            .iter()
+            .find(|e| e["selected"] == true)
+            .expect("selection")["path"]
+            .as_array()
+            .and_then(|p| p.last())
+            .and_then(Value::as_str)
+            .expect("first id");
+        for cycle in 0..2 {
+            let view = self.find(viewport);
+            let coord = |key: &str| view["bounds"][key].as_f64().expect("viewport coordinate");
+            // The trailing gutter is one rem outside the tracked viewport.
+            let x = coord("x") + coord("width") + 8.;
+            let from = coord("y") + 24.;
+            let to = coord("y") + coord("height") - 1.;
+            self.send(&format!("scroll {viewport} 0 -48 pixel"));
+            self.send(&format!("drag {x} {from} {x} {to} steps=3"));
+            self.find(&record(100));
+            if cycle == 0 {
+                let last = record(235);
+                for _ in 0..96 {
+                    self.send(&format!("scroll {viewport} 0 -1200 pixel"));
+                    if self.send(&format!("find {last}"))["elements"][0]["visible"] == true {
+                        break;
+                    }
+                }
+                self.find(&last);
+                if capture {
+                    self.screenshot("history-tail");
+                }
+            }
+            self.send("key ropy_reopen");
+            // No target accepts frame requests between a close and the new window.
+            let old = main;
+            for _ in 0..120 {
+                let reply = self.send("windows");
+                if let Some(windows) = reply["windows"].as_array()
+                    && let [one] = windows.as_slice()
+                    && let Some(id) = one["id"].as_u64()
+                    && id != old
+                {
+                    main = id;
+                    break;
+                }
+            }
+            assert_ne!(main, old, "the popup did not reopen");
+            self.target(main);
+            self.find(viewport);
+            assert_eq!(self.find(&format!("id:{card}"))["selected"], true);
+        }
+        if capture {
+            self.screenshot("history-reopened");
+        }
+    }
+
     fn check_demo_panels(&mut self, capture: bool) {
         self.find("id:demo-ready");
         self.find("id:records-list");
@@ -94,7 +173,7 @@ impl<F: FnMut(&str) -> String> Driver<F> {
         self.send("key down enter");
         assert_ne!(self.find("id:layout-select")["value"], layout);
         self.send("scroll id:settings-content 0 -40 line");
-        self.find("id:max-history-input");
+        self.find("id:max-storage-input");
         for enabled in [false, true] {
             self.send("click id:space-preview-toggle");
             assert_eq!(self.find("id:space-preview-toggle")["checked"], enabled);
@@ -105,33 +184,19 @@ impl<F: FnMut(&str) -> String> Driver<F> {
     }
 
     fn check_storage_limits(&mut self, capture: bool) {
-        // The requested storage limit is below the saved display limit of 100.
         self.send("click id:max-storage-input");
-        self.send("type 80");
-        self.send("key enter");
-        assert_eq!(self.find("id:max-storage-input")["value"], "80");
-        assert_eq!(self.find("id:max-storage-save-button")["disabled"], true);
-
-        self.send("click id:max-history-input");
         self.send("type 999999");
         self.send("key enter");
-        let invalid = self.find("id:max-history-input");
+        let invalid = self.find("id:max-storage-input");
         assert_eq!(invalid["focused"], true);
         assert_eq!(invalid["value"], "999999");
-        assert_eq!(self.find("id:max-history-save-button")["disabled"], true);
+        assert_eq!(self.find("id:max-storage-save-button")["disabled"], true);
         if capture {
             self.screenshot("invalid-limit");
         }
         self.send("key secondary-a");
         self.send("type 80");
-        assert_eq!(self.find("id:max-storage-save-button")["disabled"], true);
-        self.send("click id:max-history-save-button");
-        assert_eq!(self.find("id:max-history-input")["value"], "");
-
-        // Only the saved display limit makes the retained edit valid.
-        assert_eq!(self.find("id:max-storage-input")["value"], "80");
         assert_ne!(self.find("id:max-storage-save-button")["disabled"], true);
-        self.send("click id:max-storage-input");
         self.send("key enter");
         assert_eq!(self.find("id:max-storage-input")["value"], "");
     }
@@ -166,6 +231,10 @@ pub(crate) fn run(fixture: Fixture, capture: bool, send: impl FnMut(&str) -> Str
     let main = driver.windows(1)[0];
     driver.target(main);
     let record = match fixture {
+        Fixture::PagingList | Fixture::PagingGrid => {
+            driver.check_paging(main, matches!(fixture, Fixture::PagingGrid), capture);
+            return;
+        }
         Fixture::Promo => {
             assert_eq!(driver.find("id:record-1")["selected"], true);
             driver.send("key down down");

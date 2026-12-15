@@ -70,6 +70,7 @@ pub fn compare_for_display(left: &ClipboardRecord, right: &ClipboardRecord) -> O
     display_priority(left)
         .cmp(&display_priority(right))
         .then_with(|| right.created_at.cmp(&left.created_at))
+        .then_with(|| right.id.cmp(&left.id))
 }
 
 const fn display_priority(record: &ClipboardRecord) -> u8 {

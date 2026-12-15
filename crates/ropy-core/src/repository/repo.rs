@@ -4,7 +4,7 @@
 use std::{
     mem::DropGuard,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, atomic::AtomicU64},
 };
 
 use chrono::{DateTime, Local};
@@ -42,7 +42,11 @@ const SCHEMA_VERSION: u64 = 3;
 #[derive(Debug)]
 pub struct ClipboardRepository<B: StorageBackend = RedbBackend> {
     // Protect complete repository read/modify/write operations, including sidecar cleanup.
-    operation_lock: Mutex<()>,
+    operation_lock: Mutex<Option<Arc<super::history::Directory>>>,
+    pub(super) history_version: AtomicU64,
+    pub(super) history_reuse_floor: AtomicU64,
+    #[cfg(any(test, feature = "test"))]
+    pub(super) history_probe: super::history::HistoryProbe,
     pub(super) backend: B,
     pub(super) records: B::Tree,
     pub(super) time_index: TimeIndex<B::Tree>,
@@ -117,8 +121,13 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         } else {
             images_dir.join("rich_text")
         };
+        let version = super::history::next_version();
         let mut repository = Self {
-            operation_lock: Mutex::new(()),
+            operation_lock: Mutex::new(None),
+            history_version: AtomicU64::new(version),
+            history_reuse_floor: AtomicU64::new(version),
+            #[cfg(any(test, feature = "test"))]
+            history_probe: super::history::HistoryProbe::default(),
             backend,
             records,
             time_index,
@@ -171,6 +180,45 @@ impl<B: StorageBackend> ClipboardRepository<B> {
     /// Returns an error if the backend cannot flush pending writes.
     pub fn flush(&self) -> Result<(), RepositoryError> {
         self.backend.flush()
+    }
+
+    /// Populate a fresh test database without a durable commit per fixture row.
+    /// The normal index repair builds both derived tables before the first query.
+    ///
+    /// # Errors
+    /// Returns an error for a populated database or a failed encode, write or repair.
+    #[cfg(feature = "test")]
+    pub fn seed_history_fixture(
+        &mut self,
+        records: impl IntoIterator<Item = ClipboardRecord>,
+    ) -> Result<(), RepositoryError> {
+        if !self.records.is_empty()? {
+            return Err(RepositoryError::Query(
+                "fixture requires an empty repository".into(),
+            ));
+        }
+        self.invalidate_history();
+        let mut records = records.into_iter();
+        loop {
+            let batch = records
+                .by_ref()
+                .take(1024)
+                .map(|record| {
+                    postcard::to_allocvec(&record)
+                        .map(|value| (record.id.to_be_bytes(), value))
+                        .map_err(|e| RepositoryError::Serialization(e.to_string()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if batch.is_empty() {
+                break;
+            }
+            let writes = batch
+                .iter()
+                .map(|(key, value)| TreeWrite::Insert(TreeKey::new(RECORDS_TREE, key), value))
+                .collect::<Vec<_>>();
+            self.backend.write_batch(&writes)?;
+        }
+        self.repair_time_index()
     }
 
     fn repair_time_index(&self) -> Result<(), RepositoryError> {
@@ -580,6 +628,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
             .copied()
             .unwrap_or(false);
 
+        self.invalidate_history();
         if removed && let Some(record) = record.as_ref() {
             self.remove_record_sidecars(record);
         }
@@ -620,6 +669,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
             TIME_INDEX_LOOKUP_TREE,
             FAVORITES_TREE,
         ])?;
+        self.invalidate_history();
         for path in images {
             remove_image_files(&path);
         }
@@ -635,7 +685,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
 }
 
 impl<B: StorageBackend> ClipboardRepository<B> {
-    pub(super) fn lock_operation(&self) -> MutexGuard<'_, ()> {
+    pub(super) fn lock_operation(&self) -> MutexGuard<'_, Option<Arc<super::history::Directory>>> {
         self.operation_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -668,7 +718,13 @@ impl<B: StorageBackend> ClipboardRepository<B> {
             TreeWrite::Insert(TreeKey::new(TIME_INDEX_TREE, &time_key), &index_value),
             TreeWrite::Insert(TreeKey::new(TIME_INDEX_LOOKUP_TREE, key), &timestamp_bytes),
         ]);
-        self.backend.write_batch(&writes)
+        self.backend.write_batch(&writes)?;
+        if old_time_key.is_none() {
+            self.history_inserted();
+        } else {
+            self.invalidate_history();
+        }
+        Ok(())
     }
 
     /// Load a record by id, skipping (with a warn log) a failed deserialization
@@ -678,13 +734,15 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         let Some(value) = self.get_raw(&id.to_be_bytes())? else {
             return Ok(None);
         };
-        match postcard::from_bytes(&value) {
-            Ok(record) => Ok(Some(record)),
-            Err(error) => {
+        Ok(Self::decode_record(id, &value))
+    }
+
+    pub(super) fn decode_record(id: u64, bytes: &[u8]) -> Option<ClipboardRecord> {
+        postcard::from_bytes(bytes)
+            .map_err(|error| {
                 tracing::warn!(%error, id, "skipping record that failed to deserialize");
-                Ok(None)
-            }
-        }
+            })
+            .ok()
     }
 
     pub(super) fn decode_u64_key(bytes: &[u8]) -> Option<u64> {

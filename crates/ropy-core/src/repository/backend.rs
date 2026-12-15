@@ -64,6 +64,24 @@ pub trait KvTree: Send + Sync {
     /// Returns an error if the backend cannot read the key.
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, RepositoryError>;
 
+    /// Visit present values in request order. The callback must not reenter storage.
+    /// Backends may share a single read transaction across the keys.
+    ///
+    /// # Errors
+    /// Returns an error if any lookup fails. Discard partial results in that case.
+    fn visit_values(
+        &self,
+        keys: &[&[u8]],
+        visit: &mut dyn FnMut(usize, &[u8]),
+    ) -> Result<(), RepositoryError> {
+        for (index, key) in keys.iter().enumerate() {
+            if let Some(value) = self.get(key)? {
+                visit(index, &value);
+            }
+        }
+        Ok(())
+    }
+
     /// Returns `true` if the key existed before removal.
     ///
     /// # Errors

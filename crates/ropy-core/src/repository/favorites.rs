@@ -45,11 +45,13 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         let key = id.to_be_bytes();
         if self.favorites.get(&key)?.is_some() {
             self.favorites.remove(&key)?;
+            self.invalidate_history();
             return Ok(false);
         }
 
         let favorited_at = Local::now().timestamp_millis().to_be_bytes();
         self.favorites.insert(&key, &favorited_at)?;
+        self.invalidate_history();
         Ok(true)
     }
 

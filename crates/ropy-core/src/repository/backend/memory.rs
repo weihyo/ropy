@@ -27,6 +27,8 @@ pub struct MemoryBackend {
     // readers cannot observe a batch between its individual tree mutations.
     transaction_lock: Arc<Mutex<()>>,
     fail_next_batch: Arc<AtomicBool>,
+    #[cfg(test)]
+    fail_removal_at: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl MemoryBackend {
@@ -34,6 +36,11 @@ impl MemoryBackend {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_removal_at(&self, batch: usize) {
+        self.fail_removal_at.store(batch, Ordering::SeqCst);
     }
 
     /// Make the next batch mutation fail before changing any entries.
@@ -70,6 +77,16 @@ impl StorageBackend for MemoryBackend {
             ));
         }
 
+        #[cfg(test)]
+        if self
+            .fail_removal_at
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            == Ok(1)
+        {
+            return Err(RepositoryError::Delete(
+                "injected batch deletion failure".into(),
+            ));
+        }
         let trees = recover_lock(self.trees.lock());
         let mut results = Vec::with_capacity(removals.len());
         for removal in removals {

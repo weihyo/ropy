@@ -6,6 +6,7 @@ mod color;
 mod delete_confirm;
 pub(super) mod filtering;
 mod header;
+mod history;
 mod hotkey_record_handler;
 mod preview_window;
 mod record_ops;
@@ -46,7 +47,7 @@ use gpui_kit::{
 pub(crate) use search::{ContentFilter, SearchOptions};
 use settings_editor::SettingsEditor;
 pub(crate) use settings_editor::theme::ThemeTarget;
-pub(crate) use settings_handler::storage::{LimitEdit, StorageLimit};
+pub(crate) use settings_handler::storage::LimitEdit;
 use updater_ui::UpdateManager;
 
 /// The native capture stream ended. Existing repository history remains usable.
@@ -56,7 +57,7 @@ impl gpui_kit::Global for CaptureUnavailable {}
 use crate::{
     clipboard::CopyTracker,
     config::{ConfirmMode, LayoutMode},
-    gui::{SharedRecords, hide_window, settings::GlobalSettings},
+    gui::{SharedRecords, settings::GlobalSettings},
     utils::read_or_recover,
 };
 
@@ -145,7 +146,8 @@ impl UiState {
 /// `RopyBoard` Main Window Component
 pub(crate) struct RopyBoard {
     pub(crate) records: SharedRecords,
-    pub(crate) filtered_record_indices: Arc<Vec<usize>>, // The final shown record indices
+    // Only supplied fixtures are filtered locally. Repository order lives in history.rows.
+    supplied_indices: Arc<Vec<usize>>,
     pub(crate) favorite_ids: Arc<HashSet<u64>>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) window_activation_subscription: Subscription,
@@ -167,7 +169,8 @@ pub(crate) struct RopyBoard {
     pub(crate) selected_index: usize,
     pub(super) copy_in_progress: bool,
     pub(super) copy_generation: u64,
-    /// Only the latest background history request may replace the snapshot.
+    history: history::History,
+    /// Coalesce retention requests independently of cancellable page reads.
     history_refresh: Arc<record_ops::HistoryRefresh>,
     /// Replacing or closing the board cancels its previous refresh task.
     history_refresh_task: Option<gpui_kit::Task<()>>,
@@ -223,9 +226,7 @@ impl RopyBoard {
         if viewport.size.width <= gpui_kit::px(0.0) || viewport.size.height <= gpui_kit::px(0.0) {
             return;
         }
-        let layout = self
-            .grid_layout
-            .layout(&self.filtered_record_indices, &self.records);
+        let layout = self.grid_item_layout();
         if let Some(bounds) = layout.bounds.get(self.selected_index)
             && let Some(offset) = grid_reveal_offset(
                 Bounds::new(
@@ -244,14 +245,22 @@ impl RopyBoard {
     /// visible. Model coordinates keep offscreen grid records reachable.
     /// An already visible selection leaves the viewport unchanged.
     pub(crate) fn reveal_selected_record(&self) {
-        if self.filtered_record_indices.is_empty() {
+        if self.filtered_record_len() == 0 {
             return;
         }
 
         match self.layout_mode {
-            LayoutMode::List => self
-                .list_state
-                .scroll_to_reveal_item(self.selected_list_index()),
+            LayoutMode::List => {
+                let ix = self.selected_list_index();
+                if self.list_state.bounds_for_item(ix).is_none() {
+                    self.list_state.scroll_to(gpui_kit::ListOffset {
+                        item_ix: ix,
+                        offset_in_item: gpui_kit::px(0.),
+                    });
+                } else {
+                    self.list_state.scroll_to_reveal_item(ix);
+                }
+            }
             LayoutMode::Grid => self.reveal_selected_grid_item(),
         }
     }
@@ -425,7 +434,7 @@ impl RopyBoard {
                 {
                     this.invalidate_copy_confirmation();
                     this.clear_search(window, cx);
-                    hide_window(window, cx, this.pinned);
+                    this.hide_history(window, cx, this.pinned);
                 }
             }
         })
@@ -497,7 +506,7 @@ impl RopyBoard {
 
         let favorite_ids = Arc::new(HashSet::new());
         let search_input = cx.new(|cx| InputState::new(window, cx));
-        let initial_filtered_record_indices = {
+        let supplied_indices = {
             let records = read_or_recover(&records);
             filter_and_sort_record_indices(
                 &records,
@@ -512,7 +521,7 @@ impl RopyBoard {
         // Render a bit beyond the viewport to reduce scroll-time pop-in while
         // keeping GPUI's lazy list measurement behavior.
         let list_state = ListState::new(
-            records_list::visible_list_len(initial_filtered_record_indices.len(), layout_mode),
+            records_list::visible_list_len(supplied_indices.len(), layout_mode),
             ListAlignment::Top,
             gpui_kit::px(160.),
         );
@@ -538,11 +547,12 @@ impl RopyBoard {
             selected_index: 0,
             last_copy,
             list_state,
-            filtered_record_indices: Arc::new(initial_filtered_record_indices),
+            supplied_indices: Arc::new(supplied_indices),
             favorite_ids,
             copy_tx,
             copy_in_progress: false,
             copy_generation: 0,
+            history: history::History::default(),
             history_refresh: Arc::default(),
             history_refresh_task: None,
             history_mutation: record_ops::HistoryMutationState::Idle,

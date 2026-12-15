@@ -8,7 +8,7 @@ use gpui_kit::{
     },
 };
 
-use super::{LimitEdit, RopyBoard, StorageLimit};
+use super::{LimitEdit, RopyBoard};
 use crate::config::LayoutMode;
 
 #[expect(clippy::redundant_pub_crate)]
@@ -48,9 +48,8 @@ pub(crate) struct SettingsEditor {
     pub(crate) pending_hotkey: String,
     pub(crate) hotkey_before_recording: String,
     pub(crate) settings_activation_key_input: Entity<InputState>,
-    pub(crate) settings_max_history_input: Entity<InputState>,
     pub(crate) settings_max_storage_input: Entity<InputState>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 5],
     pub(crate) scroll: ScrollHandle,
     pub(crate) settings_window_opacity_slider: Entity<SliderState>,
     pub(crate) panel_state: SettingsPanelState,
@@ -198,38 +197,28 @@ impl SettingsEditor {
                 }
             },
         );
-        let settings_max_history_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(settings.storage.max_history_records.to_string())
-        });
         let settings_max_storage_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(settings.storage.max_storage_records.to_string())
         });
-        let [history_subscription, storage_subscription] = [
-            (&settings_max_history_input, StorageLimit::History),
-            (&settings_max_storage_input, StorageLimit::Storage),
-        ]
-        .map(|(input, limit)| {
-            cx.subscribe_in(
-                input,
-                window,
-                move |board, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change | InputEvent::Focus => {
-                        // Tab reveals the input, but not the error below it.
-                        if matches!(limit.edit(board, cx), LimitEdit::Invalid { .. }) {
-                            board
-                                .settings_editor
-                                .scroll
-                                .scroll_to_item(crate::gui::panel::settings::STORAGE_SECTION);
-                        }
-                        cx.notify();
+        let storage_subscription = cx.subscribe_in(
+            &settings_max_storage_input,
+            window,
+            |board, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change | InputEvent::Focus => {
+                    // Tab reveals the input, but not the error below it.
+                    if matches!(board.storage_edit(cx), LimitEdit::Invalid { .. }) {
+                        board
+                            .settings_editor
+                            .scroll
+                            .scroll_to_item(crate::gui::panel::settings::STORAGE_SECTION);
                     }
-                    InputEvent::PressEnter { .. } => board.save_storage_limit(limit, window, cx),
-                    InputEvent::Blur => {}
-                },
-            )
-        });
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => board.save_storage_limit(window, cx),
+                InputEvent::Blur => {}
+            },
+        );
         let (settings_window_opacity_slider, opacity_subscription) =
             build_window_opacity_slider(settings.window.opacity_percent, window, cx);
 
@@ -253,11 +242,9 @@ impl SettingsEditor {
             pending_hotkey: activation_key.clone(),
             hotkey_before_recording: activation_key.clone(),
             settings_activation_key_input,
-            settings_max_history_input,
             settings_max_storage_input,
             _subscriptions: [
                 hotkey_subscription,
-                history_subscription,
                 storage_subscription,
                 opacity_subscription,
                 layout_subscription,

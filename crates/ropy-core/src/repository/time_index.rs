@@ -18,7 +18,10 @@ use super::{
     models::{ClipboardRecord, ContentType},
 };
 /// Metadata extracted from a single time index entry.
+#[derive(Debug, Clone, Copy)]
 pub(super) struct IndexEntry {
+    pub timestamp: [u8; 8],
+    pub tag: Option<u8>,
     pub id: u64,
     pub is_pinned: bool,
 }
@@ -225,6 +228,24 @@ impl<T: KvTree> TimeIndex<T> {
         Ok(pinned)
     }
 
+    /// Group pins first, preserving descending millisecond order in each group.
+    pub(super) fn history_entries(&self) -> Result<Vec<IndexEntry>, RepositoryError> {
+        let mut pinned = Vec::new();
+        let mut others = Vec::new();
+        self.entries.scan_descending(&mut |key, value| {
+            if let Some(entry) = Self::decode_entry(key, value) {
+                if entry.is_pinned {
+                    pinned.push(entry);
+                } else {
+                    others.push(entry);
+                }
+            }
+            true
+        })?;
+        pinned.append(&mut others);
+        Ok(pinned)
+    }
+
     /// Collect all pinned record IDs in newest-first order.
     pub(super) fn pinned_ids(&self) -> Result<Vec<u64>, RepositoryError> {
         let mut pinned = Vec::new();
@@ -301,7 +322,12 @@ impl<T: KvTree> TimeIndex<T> {
         }
         let id = u64::from_be_bytes(key[8..].try_into().ok()?);
         let is_pinned = value[0] != 0;
-        Some(IndexEntry { id, is_pinned })
+        Some(IndexEntry {
+            id,
+            is_pinned,
+            timestamp: key[..8].try_into().ok()?,
+            tag: value.get(1).copied(),
+        })
     }
 
     /// Delete a raw encoded key from the underlying tree.

@@ -25,7 +25,7 @@
 - Cross-platform support for Windows, macOS, and Linux (X11 and native [Wayland](docs/wayland.md)), with compositor-dependent clipboard and shortcut capabilities.
 - Tracks text, rich text (HTML/RTF), image, and file path clipboard history with content-based deduplication.
 - Switchable list and grid layout modes for browsing history.
-- Search the loaded history with case-sensitive and whole-word options.
+- Search all saved records with case-sensitive and whole-word options, even before you scroll to them.
 - Favorite and pin records; automatic cleanup preserves pinned and favorited items.
 - Preview text and images via configurable hover delay or by holding `Space`.
 - Configurable global hotkey, theme, language, autostart, and confirm mode.
@@ -77,6 +77,8 @@ See [Development](docs/development.md) for prerequisites, locked source builds, 
 Ropy starts hidden in the system tray and records clipboard history. Use the global hotkey or the tray icon to open the history window.
 
 ### Search and preview
+
+Scroll down in the list or grid to load older records automatically. By default, Ropy keeps 200 ordinary records. Pinned records and favorites don’t count toward the [storage limit](docs/configuration.md#history-retention).
 
 1. Press `/` to search. Turn on **Whole word** to match `review` in `Design review` but not in `preview`. You can also match case or filter by content type.
 2. In the search box, press `Enter` to return to the results without clearing your search. Use `Up`/`Down` or `J`/`K` to select a record.

@@ -17,13 +17,29 @@ Before editing the file outside the app, quit Ropy and keep a backup. Restart af
 - [History shortcuts](keybindings.md) explains action IDs, replacement versus disabled bindings, scope and conflict recovery. The global activation shortcut is separate.
 - [Custom themes](themes.md) explains personal theme files, appearance slots and reload/fallback behavior.
 - Set confirmation mode in Settings. `copy_to_clipboard` writes the chosen record for manual paste; `paste_immediately` waits for clipboard-write completion, dismisses the popup and sends a paste to the previous application. A failed or timed-out write keeps the popup open with an error.
-- Search covers the loaded history, not the whole database. Set the display and storage limits separately. Press Enter or click the checkmark to save each value. The storage limit must be at least the display limit. To raise both past the current storage limit, save the storage limit first. To lower both below the current display limit, save the display limit first. Lowering the storage limit can delete older records. Automatic cleanup preserves pinned and favorited records.
+- Set the [history retention limit](#history-retention) to control how many ordinary records Ropy keeps. Search and filters cover all saved records, including those you haven’t scrolled to yet.
 - Update preferences control automatic checks and prerelease selection. Package-manager installations can check releases but do not self-replace; see [update behavior and recovery](releasing.md#update-behavior-and-recovery).
 - On Wayland, activation, clipboard capture and immediate paste have independent protocol requirements. Changing settings cannot add missing compositor support; see [capability limits](wayland.md#capabilities-and-limits).
 
+## History retention
+
+Lowering the storage limit deletes the oldest ordinary records above the new limit. Pinned records and favorites are exempt. In Settings, enter a number from 1 to 100,000 (default 200) and press Enter or click the checkmark. A successful change requests immediate cleanup in the background. If saving fails, the old limit stays active and the edit does not trigger cleanup. During normal capture Ropy batches deletions, so the count may temporarily exceed the limit.
+
+To keep 80 ordinary records in a hand-edited file, use:
+
+```toml
+[storage]
+limits_version = 2
+max_storage_records = 80
+```
+
+Keep the format marker when editing the file. Without it, Ropy preserves the old effective limit: the larger of the old display limit (`max_history_records`, default 100, range 1–10,000) and storage limit (default 200, range 1–100,000), after clamping each to its range. For example, display 500 and storage 100 retain 500. Storage 80 alone retains 100 in an unversioned file, but 80 with the marker above.
+
+Startup does not rewrite the file. The next successful settings save writes the effective storage limit and the marker atomically and drops `max_history_records`. Update scripts that use the old field. Downgrading can raise a limit below 100 to 100. An unknown format version or a field of the wrong type triggers recovery.
+
 ## Recovery after a load error
 
-If the configuration cannot be read or parsed, Ropy uses protected recovery defaults and shows a persistent alert. Saving, configurable history shortcuts and automatic history cleanup are paused. Recovery display limits do not replace the unreadable retention policy, and the app does not overwrite the broken file with defaults.
+If the configuration cannot be read or parsed, Ropy uses protected recovery defaults and shows a persistent alert. Saving, configurable history shortcuts and automatic history cleanup are paused. You can still browse and search every readable record. Ropy does not overwrite the broken file with defaults.
 
 1. Keep a copy of the original file and note the reported error. Quit Ropy before repairs.
 2. Repair the TOML, value types or file permissions at the path above. For shortcut-specific errors, follow [Configuration errors](keybindings.md#configuration-errors); a valid TOML file with an invalid shortcut catalog has a separate recovery path.

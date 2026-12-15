@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use super::{language_id::Language, theme_id::ThemeId};
 
-const DEFAULT_MAX_HISTORY_RECORDS: usize = 100;
+const LIMITS_VERSION: u8 = 2;
 const DEFAULT_MAX_STORAGE_RECORDS: usize = 200;
 /// 40% is the lowest opacity that still keeps text legible during testing;
 /// going lower made the UI effectively unusable.
@@ -53,7 +53,7 @@ pub struct Settings {
     pub hotkey: HotkeySettings,
     /// Application shortcut overrides; key syntax and action names are validated by the GUI.
     pub keybindings: KeybindingSettings,
-    /// History visibility and retention limits.
+    /// Ordinary history retention.
     pub storage: StorageSettings,
     /// Bundled theme used when system appearance following is disabled.
     pub theme: ThemeId,
@@ -210,17 +210,10 @@ impl Settings {
     }
 
     fn validate_storage(&mut self) {
-        self.storage.max_history_records = self.storage.max_history_records.clamp(
-            *StorageSettings::HISTORY_RANGE.start(),
-            *StorageSettings::HISTORY_RANGE.end(),
-        );
         self.storage.max_storage_records = self.storage.max_storage_records.clamp(
             *StorageSettings::STORAGE_RANGE.start(),
             *StorageSettings::STORAGE_RANGE.end(),
         );
-        if self.storage.max_storage_records < self.storage.max_history_records {
-            self.storage.max_storage_records = self.storage.max_history_records;
-        }
     }
 }
 
@@ -349,24 +342,54 @@ impl Default for HotkeySettings {
     }
 }
 
-/// Limits for visible history and retained storage.
+/// Retention policy for ordinary (neither pinned nor favorite) records.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(try_from = "StoredLimits", into = "StoredLimits")]
 #[non_exhaustive]
 pub struct StorageSettings {
-    /// Soft cap on records visible in the board (1 – 10,000). Records past
-    /// this point are kept on disk but hidden until older entries are
-    /// pinned / cleared.
-    pub max_history_records: usize,
-    /// Hard cap before cleanup deletes records (1 – 100,000). Validation
-    /// ensures `max_storage_records >= max_history_records` so the
-    /// visible window can always be filled.
+    /// Number of ordinary records to keep after cleanup.
     pub max_storage_records: usize,
 }
 
+// Only the persistence boundary knows about the former display limit. Without
+// a version, a missing display field still meant a minimum retention of 100.
+#[derive(Serialize, Deserialize)]
+struct StoredLimits {
+    limits_version: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_history_records: Option<usize>,
+    max_storage_records: Option<usize>,
+}
+
+impl TryFrom<StoredLimits> for StorageSettings {
+    type Error = &'static str;
+
+    fn try_from(stored: StoredLimits) -> Result<Self, Self::Error> {
+        let storage = stored
+            .max_storage_records
+            .unwrap_or(DEFAULT_MAX_STORAGE_RECORDS);
+        let max_storage_records = match stored.limits_version {
+            None => storage.max(stored.max_history_records.unwrap_or(100).clamp(1, 10_000)),
+            Some(LIMITS_VERSION) => storage,
+            Some(_) => return Err("unsupported storage.limits_version"),
+        };
+        Ok(Self {
+            max_storage_records,
+        })
+    }
+}
+
+impl From<StorageSettings> for StoredLimits {
+    fn from(settings: StorageSettings) -> Self {
+        Self {
+            limits_version: Some(LIMITS_VERSION),
+            max_history_records: None,
+            max_storage_records: Some(settings.max_storage_records),
+        }
+    }
+}
+
 impl StorageSettings {
-    /// Supported visible-history limits.
-    pub const HISTORY_RANGE: std::ops::RangeInclusive<usize> = 1..=10_000;
     /// Supported retained-storage limits.
     pub const STORAGE_RANGE: std::ops::RangeInclusive<usize> = 1..=100_000;
 }
@@ -374,7 +397,6 @@ impl StorageSettings {
 impl Default for StorageSettings {
     fn default() -> Self {
         Self {
-            max_history_records: DEFAULT_MAX_HISTORY_RECORDS,
             max_storage_records: DEFAULT_MAX_STORAGE_RECORDS,
         }
     }
@@ -453,11 +475,11 @@ mod tests {
             Vec::<String>::new()
         );
         assert!(!settings.keybindings.history.contains_key("select_next"));
-        settings.storage.max_history_records = 75;
+        settings.storage.max_storage_records = 75;
         settings.save_to_file(&path).unwrap();
         let loaded = Settings::load_from_dir(directory.path()).unwrap();
         assert_eq!(loaded.keybindings, settings.keybindings);
-        assert_eq!(loaded.storage.max_history_records, 75);
+        assert_eq!(loaded.storage.max_storage_records, 75);
 
         std::fs::write(&path, "[keybindings.history]\n").unwrap();
         assert_eq!(
@@ -532,7 +554,7 @@ mod tests {
         std::fs::write(&path, original).expect("write config");
         assert!(Settings::load_from_dir(directory.path()).is_err());
         let mut settings = Settings::recovery_defaults();
-        settings.storage.max_history_records = 50;
+        settings.storage.max_storage_records = 50;
 
         assert!(settings.save_to_file(&path).is_err());
         assert_eq!(
@@ -541,10 +563,10 @@ mod tests {
         );
         assert!(settings.is_recovery_required());
 
-        std::fs::write(&path, "[storage]\nmax_history_records = 75").expect("repair config");
+        std::fs::write(&path, "[storage]\nmax_storage_records = 175").expect("repair config");
         let loaded = Settings::load_from_dir(directory.path()).expect("reload config");
         assert!(!loaded.is_recovery_required());
-        assert_eq!(loaded.storage.max_history_records, 75);
+        assert_eq!(loaded.storage.max_storage_records, 175);
         loaded.save_to_file(&path).expect("save after recovery");
     }
 
@@ -559,10 +581,6 @@ mod tests {
     #[test]
     fn test_default_settings() {
         let settings = Settings::default();
-        assert_eq!(
-            settings.storage.max_history_records,
-            DEFAULT_MAX_HISTORY_RECORDS
-        );
         assert_eq!(
             settings.storage.max_storage_records,
             DEFAULT_MAX_STORAGE_RECORDS
@@ -590,8 +608,8 @@ mod tests {
         let settings = Settings::load_from_dir(temp_dir.path()).expect("Failed to load settings");
 
         assert_eq!(
-            settings.storage.max_history_records,
-            DEFAULT_MAX_HISTORY_RECORDS
+            settings.storage.max_storage_records,
+            DEFAULT_MAX_STORAGE_RECORDS
         );
         assert!(!temp_dir.path().join("config.toml").exists());
     }
@@ -662,7 +680,6 @@ mod tests {
 
         // Create settings with non-default values
         let mut settings = Settings::default();
-        settings.storage.max_history_records = 50;
         settings.storage.max_storage_records = 500;
         settings.theme = ThemeId::new("ropy-dark");
         settings.autostart.enabled = true;
@@ -681,7 +698,6 @@ mod tests {
         let loaded = Settings::load_from_dir(temp_dir.path()).expect("Failed to load settings");
 
         // Verify all fields match
-        assert_eq!(loaded.storage.max_history_records, 50);
         assert_eq!(loaded.storage.max_storage_records, 500);
         assert_eq!(loaded.theme.code(), "ropy-dark");
         assert!(loaded.autostart.enabled);
@@ -727,7 +743,6 @@ opacity_percent = 72
         )
         .expect("Failed to load partial config");
 
-        assert_eq!(settings.storage.max_history_records, 50);
         assert_eq!(
             settings.storage.max_storage_records,
             DEFAULT_MAX_STORAGE_RECORDS
@@ -757,7 +772,6 @@ activation_key = "ctrl+shift+v"
         )
         .expect("Failed to load config with extra fields");
 
-        assert_eq!(settings.storage.max_history_records, 100);
         assert_eq!(settings.storage.max_storage_records, 1000);
         assert_eq!(settings.hotkey.activation_key, "ctrl+shift+v");
     }
@@ -799,10 +813,6 @@ max_history_records = 100
     fn test_load_empty_config() {
         let settings = Settings::from_config_content("").expect("Failed to load empty config");
 
-        assert_eq!(
-            settings.storage.max_history_records,
-            DEFAULT_MAX_HISTORY_RECORDS
-        );
         assert_eq!(
             settings.storage.max_storage_records,
             DEFAULT_MAX_STORAGE_RECORDS
@@ -849,26 +859,65 @@ max_history_records = 100
     #[test]
     fn test_storage_settings_default() {
         let storage = StorageSettings::default();
-        assert_eq!(storage.max_history_records, DEFAULT_MAX_HISTORY_RECORDS);
         assert_eq!(storage.max_storage_records, DEFAULT_MAX_STORAGE_RECORDS);
     }
 
-    #[test]
-    fn test_validate_storage_clamps_history_to_supported_range() {
-        let mut settings = Settings::default();
-        settings.storage.max_history_records = 0;
-        settings.validate_storage();
-        assert_eq!(settings.storage.max_history_records, 1);
-
-        settings.storage.max_history_records = 99_999;
-        settings.validate_storage();
-        assert_eq!(settings.storage.max_history_records, 10_000);
+    #[rstest]
+    #[case("max_history_records=100\nmax_storage_records=200", 200)]
+    #[case("max_history_records=50\nmax_storage_records=80", 80)]
+    #[case("max_history_records=500\nmax_storage_records=100", 500)]
+    #[case("max_storage_records=80", 100)]
+    #[case("max_history_records=500", 500)]
+    #[case("max_history_records=99999", 10000)]
+    #[case("max_history_records=0\nmax_storage_records=0", 1)]
+    #[case(
+        "limits_version=2\nmax_storage_records=80\nmax_history_records=500",
+        80
+    )]
+    fn test_storage_upgrade_preserves_effective_limit_until_normal_save(
+        #[case] fields: &str,
+        #[case] expected: usize,
+    ) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = format!("[storage]\n{fields}");
+        std::fs::write(&path, &original).unwrap();
+        let mut settings = Settings::load_from_dir(dir.path()).unwrap();
+        assert_eq!(settings.storage.max_storage_records, expected);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        settings.save_to_file(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("max_history_records"));
+        assert!(saved.contains("limits_version = 2"));
+        assert_eq!(
+            Settings::load_from_dir(dir.path())
+                .unwrap()
+                .storage
+                .max_storage_records,
+            expected
+        );
+        settings.storage.max_storage_records = 80;
+        settings.save_to_file(&path).unwrap();
+        assert_eq!(
+            Settings::load_from_dir(dir.path())
+                .unwrap()
+                .storage
+                .max_storage_records,
+            80
+        );
     }
 
+    #[rstest]
+    #[case("limits_version=3")]
+    #[case("limits_version='2'")]
+    #[case("max_history_records=false")]
+    #[case("max_storage_records='80'")]
+    fn test_storage_unknown_version_or_invalid_field_fails_load(#[case] fields: &str) {
+        assert!(Settings::from_config_content(&format!("[storage]\n{fields}")).is_err());
+    }
     #[test]
     fn test_validate_storage_clamps_storage_to_supported_range() {
         let mut settings = Settings::default();
-        settings.storage.max_history_records = 1;
         settings.storage.max_storage_records = 0;
         settings.validate_storage();
         assert_eq!(settings.storage.max_storage_records, 1);
@@ -876,25 +925,6 @@ max_history_records = 100
         settings.storage.max_storage_records = 999_999;
         settings.validate_storage();
         assert_eq!(settings.storage.max_storage_records, 100_000);
-    }
-
-    #[test]
-    fn test_validate_storage_enforces_storage_gte_history() {
-        let mut settings = Settings::default();
-        settings.storage.max_history_records = 500;
-        settings.storage.max_storage_records = 100;
-        settings.validate_storage();
-        assert_eq!(settings.storage.max_storage_records, 500);
-    }
-
-    #[test]
-    fn test_validate_storage_preserves_valid_values() {
-        let mut settings = Settings::default();
-        settings.storage.max_history_records = 50;
-        settings.storage.max_storage_records = 1_000;
-        settings.validate_storage();
-        assert_eq!(settings.storage.max_history_records, 50);
-        assert_eq!(settings.storage.max_storage_records, 1_000);
     }
 
     // ── UpdateSettings Tests ──────────────────────────────────────

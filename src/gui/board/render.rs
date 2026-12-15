@@ -1,7 +1,9 @@
 use gpui_kit::{
     AnyElement, Context, Render, Window,
     base::TestSupportExt,
-    component::{ActiveTheme, alert::Alert, v_flex},
+    component::{
+        ActiveTheme, Sizable, alert::Alert, button::Button, h_flex, spinner::Spinner, v_flex,
+    },
     prelude::{InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled},
 };
 use rust_i18n::t;
@@ -135,9 +137,81 @@ impl RopyBoard {
                 .on_action(cx.listener(Self::on_confirm_record))
                 .child(render_header(self, cx))
                 .child(render_search_input(self, window, cx))
-                .child(self.render_records_list(window, cx))
+                .child(self.render_history_content(window, cx))
                 .into_any_element(),
         }
+    }
+
+    fn render_history_content(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        let empty = self.filtered_record_len() == 0;
+        let loading = self.history.show_loading(empty);
+        let mut body = v_flex().relative().flex_1().min_h_0().w_full();
+        if empty {
+            body = body.justify_center();
+        } else {
+            body = body.child(self.render_records_list(window, cx));
+            let board = cx.weak_entity();
+            body = body.child(
+                gpui_kit::canvas(
+                    move |_, _, cx| {
+                        cx.defer(move |cx| {
+                            let _ = board.update(cx, Self::check_history_viewport);
+                        });
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute(),
+            );
+        }
+        let status = h_flex()
+            .justify_center()
+            .gap_2()
+            .py_1()
+            .w_full()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground);
+        if self.history.failed() {
+            let message = gpui_kit::SharedString::from(t!("history_read_failed"));
+            body = body.child(
+                status
+                    .key_context("RopyCommand")
+                    .id("history-page-error")
+                    .test_support()
+                    .aria_label(message.clone())
+                    .child(message)
+                    .child(
+                        Button::new("history-retry")
+                            .small()
+                            .label(t!("history_retry"))
+                            .accessibility_label(t!("history_retry"))
+                            .on_click(cx.listener(|board, _, window, cx| {
+                                window.focus(&board.focus_handle, cx);
+                                board.retry_history(cx);
+                            })),
+                    ),
+            );
+        } else if loading {
+            let message = gpui_kit::SharedString::from(t!("history_loading"));
+            // Keep the viewport stable while waiting at the tail.
+            let status = if empty {
+                status
+            } else {
+                status
+                    .absolute()
+                    .bottom_0()
+                    .bg(cx.theme().tokens.background)
+            };
+            body = body.child(
+                status
+                    .id("history-loading")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(message.clone())
+                    .child(Spinner::new().small())
+                    .child(message),
+            );
+        }
+        body.into_any_element()
     }
 
     fn render_history_feedback(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
@@ -145,7 +219,7 @@ impl RopyBoard {
             super::record_ops::HistoryMutationState::Running => {
                 let message = gpui_kit::SharedString::from(t!("history_operation_pending"));
                 Some(
-                    gpui_kit::component::h_flex()
+                    h_flex()
                         .id("history-operation-pending")
                         .test_support()
                         .role(gpui_kit::Role::Status)
@@ -154,7 +228,7 @@ impl RopyBoard {
                         .py_2()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(gpui_kit::component::spinner::Spinner::new())
+                        .child(Spinner::new())
                         .child(message)
                         .into_any_element(),
                 )

@@ -78,6 +78,54 @@ impl Popup {
     }
 }
 
+/// Exercise the transient popup lifetime with a disposable Driver profile.
+/// No global hotkey, tray, platform clipboard or resident-app hide is involved.
+#[cfg(all(feature = "driver", debug_assertions))]
+pub(crate) fn install_driver_reopen(popup: &OpenedPopup, cx: &mut App) {
+    use std::{cell::Cell, rc::Rc};
+
+    Popup::install(
+        OpenedPopup {
+            handle: popup.handle,
+            board: popup.board.clone(),
+        },
+        PopupLifetime::Transient,
+        true,
+        cx,
+    );
+    let reopening = Rc::new(Cell::new(None));
+    let requested = reopening.clone();
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if event.keystroke.key != "ropy_reopen"
+            || !crate::demo::active(cx)
+            || cx
+                .global::<Popup>()
+                .handle
+                .is_none_or(|handle| handle.window_id() != window.window_handle().window_id())
+        {
+            return;
+        }
+        cx.stop_propagation();
+        requested.set(Some(window.window_handle().window_id()));
+        window.defer(cx, |window, cx| {
+            if let Some(board) = board(cx) {
+                board.update(cx, |b, _| b.suspend_history());
+                window.remove_window();
+            }
+        });
+    })
+    .detach();
+    cx.on_window_closed(move |cx, id| {
+        if reopening.get() == Some(id) {
+            reopening.set(None);
+            cx.defer(|cx| show_with_token(None, cx));
+        } else if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+}
+
 /// Retain the board independently of a native window. GPUI's Wayland backend
 /// does not hide/remap a surface, so dismissal closes that window instead.
 pub(crate) fn install(
@@ -598,7 +646,7 @@ mod tests {
             cx.run_until_parked();
             cx.update_window(handle.into(), |_, window, cx| {
                 assert_eq!(retained.read(cx).last_search_query, query);
-                assert_eq!(retained.read(cx).filtered_record_indices.len(), 1);
+                assert_eq!(retained.read(cx).filtered_record_len(), 1);
                 // First Escape returns from search to the list, second dismisses.
                 window.press("escape", cx);
                 window.press("escape", cx);

@@ -481,13 +481,7 @@ impl RopyBoard {
                     {
                         return;
                     }
-                    let record = read_or_recover(&board.records)
-                        .iter()
-                        .find(|r| r.id == record_id)
-                        .cloned();
-                    if let Some(record) = record {
-                        board.open_preview_for_record(record, PreviewMode::Hover, window, cx);
-                    }
+                    board.open_preview_for_record(record_id, PreviewMode::Hover, window, cx);
                 });
             }));
         } else if self.hover_preview.hovered_record_id == Some(record_id) {
@@ -532,9 +526,12 @@ impl RopyBoard {
         }));
     }
 
-    fn filtered_index_for_record_id(&self, record_id: u64) -> Option<usize> {
+    pub(super) fn filtered_index_for_record_id(&self, record_id: u64) -> Option<usize> {
+        if self.history.stored() {
+            return self.history.rows.iter().position(|row| row.id == record_id);
+        }
         let records = read_or_recover(&self.records);
-        self.filtered_record_indices
+        self.supplied_indices
             .iter()
             .position(|&ix| records.get(ix).is_some_and(|r| r.id == record_id))
     }
@@ -556,9 +553,7 @@ impl RopyBoard {
                 let Some(ix) = record_index else {
                     return (fallback_y, SidePreference::Right);
                 };
-                let layout = self
-                    .grid_layout
-                    .layout(&self.filtered_record_indices, &self.records);
+                let layout = self.grid_item_layout();
                 let Some(card) = layout.bounds.get(ix) else {
                     return (fallback_y, SidePreference::Right);
                 };
@@ -596,13 +591,7 @@ impl RopyBoard {
         if session.mode != PreviewMode::Hover || session.displayed_record_id == record_id {
             return;
         }
-        let record = read_or_recover(&self.records)
-            .iter()
-            .find(|r| r.id == record_id)
-            .cloned();
-        if let Some(record) = record {
-            self.open_preview_for_record(record, PreviewMode::Hover, window, cx);
-        }
+        self.open_preview_for_record(record_id, PreviewMode::Hover, window, cx);
     }
 
     pub(super) fn open_preview(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -616,40 +605,58 @@ impl RopyBoard {
         {
             return;
         }
-        let record = {
-            let records = read_or_recover(&self.records);
-            self.filtered_record_indices
-                .get(self.selected_index)
-                .and_then(|ix| records.get(*ix))
-                .cloned()
-        };
-        let Some(record) = record else {
-            return;
-        };
-        self.open_preview_for_record(record, PreviewMode::Hold, window, cx);
+        if let Some(id) = self.filtered_record_id_at(self.selected_index) {
+            self.open_preview_for_record(id, PreviewMode::Hold, window, cx);
+        }
     }
 
     fn open_preview_for_record(
         &mut self,
-        record: ClipboardRecord,
+        id: u64,
         mode: PreviewMode,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if record.content_type != ContentType::Image {
-            self.show_prepared_preview(record, mode, None, window, cx);
+        let Some(source) = self.record_source(id, cx) else {
+            return;
+        };
+        if let super::history::RecordSource::Supplied(record) = &source
+            && record.content_type != ContentType::Image
+        {
+            self.show_prepared_preview(record.clone(), mode, None, window, cx);
             return;
         }
         let load = cx.background_spawn(async move {
-            let dimensions = image::image_dimensions(&record.content).ok();
-            (record, dimensions)
+            source.load().map(|record| {
+                record.map(|record| {
+                    let dimensions = if record.content_type == ContentType::Image {
+                        image::image_dimensions(&record.content).ok()
+                    } else {
+                        None
+                    };
+                    (record, dimensions)
+                })
+            })
         });
         let task = cx.spawn_in(window, async move |board, cx| {
-            let (record, dimensions) = load.await;
+            let loaded = load.await;
             let _ = board.update_in(cx, |board, window, cx| {
                 let current = match mode {
-                    PreviewMode::Hold => board.preview_key == PreviewKeyState::Held,
-                    PreviewMode::Hover => board.hover_preview.hovered_record_id == Some(record.id),
+                    PreviewMode::Hold => {
+                        board.preview_key == PreviewKeyState::Held
+                            && board.filtered_record_id_at(board.selected_index) == Some(id)
+                    }
+                    PreviewMode::Hover => {
+                        board.hover_preview.hovered_record_id == Some(id)
+                            && board.filtered_index_for_record_id(id).is_some()
+                    }
+                };
+                let Ok(Some((record, dimensions))) = loaded else {
+                    if current {
+                        board.reload_history(cx);
+                        cx.notify();
+                    }
+                    return;
                 };
                 if current
                     && board.active_panel == ActivePanel::ClipboardList
@@ -872,7 +879,7 @@ impl RopyBoard {
                 {
                     board.invalidate_copy_confirmation();
                     board.clear_search(window, cx);
-                    crate::gui::hide_window(window, cx, board.pinned);
+                    board.hide_history(window, cx, board.pinned);
                 }
             });
         }));

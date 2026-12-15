@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 use super::{
+    super::history::HistoryRow,
     metrics::{GRID_COLUMN_COUNT, GRID_COLUMN_COUNT_F32, estimated_grid_card_height},
     render_records_scrollbar,
     row::RecordsListState,
@@ -31,10 +32,11 @@ struct MasonryPlacement {
     height: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(in crate::gui::board) struct MasonryLayout {
+    column_heights: Vec<f32>,
     placements: Vec<MasonryPlacement>,
-    total_height: f32,
+    pub(in crate::gui::board) total_height: f32,
     max_height: f32,
     pub(in crate::gui::board) bounds: Vec<Bounds<Pixels>>,
 }
@@ -46,57 +48,44 @@ fn build_masonry_layout(
     column_gap: f32,
     row_gap: f32,
 ) -> MasonryLayout {
-    let mut column_heights = vec![0.0; column_count];
-    let mut placements = Vec::with_capacity(item_heights.len());
-
-    for (index, height) in item_heights.iter().copied().enumerate() {
-        let column = column_heights
-            .iter()
-            .enumerate()
-            .min_by(|(_, left_height), (_, right_height)| {
-                left_height
-                    .partial_cmp(right_height)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map_or_default(|(column, _)| column);
-
-        let top = column_heights[column];
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "column index is bounded by column_count (typically 2-4)"
-        )]
-        let left = column as f32 * (column_width + column_gap);
-        column_heights[column] += height + row_gap;
-
-        placements.push(MasonryPlacement {
-            index,
-            column,
-            left,
-            top,
-            height,
-        });
-    }
-
-    let total_height = if placements.is_empty() {
-        0.0
-    } else {
-        (column_heights.into_iter().fold(0.0, f32::max) - row_gap).max(0.0)
+    let mut layout = MasonryLayout {
+        column_heights: vec![0.0; column_count],
+        ..MasonryLayout::default()
     };
+    layout.extend(item_heights, column_width, column_gap, row_gap);
+    layout
+}
 
-    let bounds = placements
-        .iter()
-        .map(|placement| {
-            Bounds::new(
-                point(px(placement.left), px(placement.top)),
-                size(px(column_width), px(placement.height)),
-            )
-        })
-        .collect();
-    MasonryLayout {
-        placements,
-        total_height,
-        max_height: item_heights.iter().copied().fold(0.0, f32::max),
-        bounds,
+impl MasonryLayout {
+    fn extend(&mut self, heights: &[f32], width: f32, column_gap: f32, row_gap: f32) {
+        for &height in heights {
+            let column = self
+                .column_heights
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| a.total_cmp(b))
+                .map_or_default(|(column, _)| column);
+            let top = self.column_heights[column];
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "column is bounded by the grid column count"
+            )]
+            let left = column as f32 * (width + column_gap);
+            self.column_heights[column] += height + row_gap;
+            self.max_height = self.max_height.max(height);
+            self.total_height = self.total_height.max(top + height);
+            self.placements.push(MasonryPlacement {
+                index: self.placements.len(),
+                column,
+                left,
+                top,
+                height,
+            });
+            self.bounds.push(Bounds::new(
+                point(px(left), px(top)),
+                size(px(width), px(height)),
+            ));
+        }
     }
 }
 
@@ -107,8 +96,8 @@ struct CachedLayout {
     layout: Arc<MasonryLayout>,
 }
 
-/// The board replaces its filtered-index Arc whenever records or filters change.
-/// That identity, width and rem size own layout invalidation; scrolling does not.
+/// A new repository snapshot clears this cache; supplied boards replace
+/// their index Arc. Appends and summary evictions retain the layout prefix.
 #[derive(Default)]
 pub(in crate::gui::board) struct MasonryState {
     geometry: Cell<(Pixels, Pixels)>,
@@ -116,6 +105,10 @@ pub(in crate::gui::board) struct MasonryState {
 }
 
 impl MasonryState {
+    pub(in crate::gui::board) fn clear(&self) {
+        self.cached.borrow_mut().take();
+    }
+
     pub(in crate::gui::board) fn set_geometry(&self, width: Pixels, rem_size: Pixels) {
         self.geometry.set((width, rem_size));
     }
@@ -124,30 +117,56 @@ impl MasonryState {
         &self,
         indices: &Arc<Vec<usize>>,
         records: &SharedRecords,
+        rows: &[HistoryRow],
     ) -> Arc<MasonryLayout> {
         let (width, rem_size) = self.geometry.get();
         // Keyboard navigation may ask for geometry before the first frame.
         let rem_size = if rem_size > px(0.) { rem_size } else { px(16.) };
         let mut cached = self.cached.borrow_mut();
-        if let Some(cached) = cached.as_ref()
-            && Arc::ptr_eq(&cached.indices, indices)
-            && cached.width == width
-            && cached.rem_size == rem_size
+        let existing = cached.as_mut().filter(|cache| {
+            Arc::ptr_eq(&cache.indices, indices)
+                && cache.width == width
+                && cache.rem_size == rem_size
+        });
+        let start = existing
+            .as_ref()
+            .map_or(0, |cache| cache.layout.bounds.len());
+        let count = if rows.is_empty() {
+            indices.len()
+        } else {
+            rows.len()
+        };
+        if let Some(cache) = &existing
+            && start == count
         {
-            return cached.layout.clone();
+            return cache.layout.clone();
         }
-        let heights = {
+        let heights = if rows.is_empty() {
             let records = read_or_recover(records);
-            indices
+            indices[start..]
                 .iter()
                 .filter_map(|ix| records.get(*ix))
                 .map(|record| {
                     f32::from(rems(estimated_grid_card_height(record)).to_pixels(rem_size))
                 })
                 .collect::<Vec<_>>()
+        } else {
+            rows[start..]
+                .iter()
+                .map(|row| f32::from(rems(row.grid_height).to_pixels(rem_size)))
+                .collect()
         };
         let gap = GRID_GAP.to_pixels(rem_size);
         let card_width = ((width - gap) / GRID_COLUMN_COUNT_F32).max(px(1.));
+        if let Some(cache) = existing {
+            Arc::make_mut(&mut cache.layout).extend(
+                &heights,
+                card_width.into(),
+                gap.into(),
+                gap.into(),
+            );
+            return cache.layout.clone();
+        }
         let layout = Arc::new(build_masonry_layout(
             &heights,
             GRID_COLUMN_COUNT,
@@ -166,6 +185,20 @@ impl MasonryState {
 }
 
 impl MasonryLayout {
+    pub(in crate::gui::board) fn first_visible(&self, y: Pixels) -> usize {
+        let y = f32::from(y);
+        self.visible_placements(y, y)
+            .find(|p| p.top + p.height > y)
+            .map_or_else(
+                || {
+                    self.placements
+                        .partition_point(|p| p.top <= y)
+                        .min(self.placements.len().saturating_sub(1))
+                },
+                |p| p.index,
+            )
+    }
+
     fn visible_placements(&self, top: f32, bottom: f32) -> impl Iterator<Item = &MasonryPlacement> {
         // Shortest-column placement produces monotonically increasing tops.
         let start = self
@@ -259,11 +292,7 @@ impl RenderOnce for GridMasonry {
                 .w(bounds.size.width)
                 .min_w_0();
 
-            if let Some(record_index) = self
-                .state
-                .filtered_record_indices
-                .get(placement.index)
-                .copied()
+            if let Some(record_index) = self.state.record_index(placement.index)
                 && let Some(record) = records.get(record_index)
             {
                 child = child.child(self.state.render_grid_card(
@@ -352,29 +381,29 @@ mod tests {
         )]));
         let indices = Arc::new(vec![0]);
         state.set_geometry(px(400.), px(16.));
-        let first = state.layout(&indices, &records);
+        let first = state.layout(&indices, &records, &[]);
         assert!(
-            Arc::ptr_eq(&first, &state.layout(&indices, &records)),
+            Arc::ptr_eq(&first, &state.layout(&indices, &records, &[])),
             "scrolling should reuse measured geometry"
         );
         crate::utils::write_or_recover(&records)[0].content_type = ContentType::Image;
         let indices = Arc::new(vec![0]);
-        let updated = state.layout(&indices, &records);
+        let updated = state.layout(&indices, &records, &[]);
         assert!(
             updated.bounds[0].size.height > first.bounds[0].size.height,
             "same-length snapshots must invalidate old record heights"
         );
         state.set_geometry(px(600.), px(16.));
-        let resized = state.layout(&indices, &records);
+        let resized = state.layout(&indices, &records, &[]);
         assert!(resized.bounds[0].size.width > updated.bounds[0].size.width);
         state.set_geometry(px(600.), px(20.));
-        let zoomed = state.layout(&indices, &records);
+        let zoomed = state.layout(&indices, &records, &[]);
         assert_eq!(
             zoomed.bounds[0].size.height,
             resized.bounds[0].size.height * 1.25
         );
         assert!(zoomed.bounds[0].size.width < resized.bounds[0].size.width);
-        assert_eq!(state.layout(&Arc::new(vec![]), &records).bounds, []);
+        assert_eq!(state.layout(&Arc::new(vec![]), &records, &[]).bounds, []);
     }
 
     #[test]

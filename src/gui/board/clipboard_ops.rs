@@ -10,13 +10,12 @@ use super::RopyBoard;
 use crate::{
     clipboard::{ClipboardWriteResult, CopyRequest},
     config::ConfirmMode,
-    gui::{hide_window, paste},
+    gui::paste,
     repository::{
         ClipboardRecord, ContentType,
         assets::{load_rich_text_html, load_rich_text_rtf},
         deserialize_file_paths,
     },
-    utils::read_or_recover,
 };
 
 const CLIPBOARD_WRITE_COMPLETION_TIMEOUT_MS: u64 = 500;
@@ -142,6 +141,26 @@ impl RopyBoard {
         self.confirm_record_with_format(window, cx, index, ConfirmFormat::PlainText);
     }
 
+    fn finish_copy(&mut self, mode: ConfirmMode, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.dismiss_preview(cx);
+        // A simulated acknowledgement must never trigger a native paste.
+        if crate::demo::active(cx) {
+            return;
+        }
+        match mode {
+            ConfirmMode::CopyToClipboard => self.hide_history(window, cx, self.pinned),
+            ConfirmMode::PasteImmediately => {
+                self.hide_history(window, cx, false);
+                cx.background_spawn(async {
+                    if let Err(error) = paste::trigger_paste() {
+                        tracing::warn!(error = %error, "failed to trigger immediate paste");
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
     fn confirm_record_with_format(
         &mut self,
         window: &Window,
@@ -149,24 +168,12 @@ impl RopyBoard {
         index: usize,
         confirm_format: ConfirmFormat,
     ) {
-        let record = {
-            let Some(record_index) = self.filtered_record_index_at(index) else {
-                return;
-            };
-            let record = {
-                let records = read_or_recover(&self.records);
-                records.get(record_index).cloned()
-            };
-            let Some(record) = record else {
-                tracing::warn!(
-                    index = record_index,
-                    "failed to resolve filtered record from cache"
-                );
-                return;
-            };
-            record
+        let Some(id) = self.filtered_record_id_at(index) else {
+            return;
         };
-
+        let Some(source) = self.record_source(id, cx) else {
+            return;
+        };
         if self.copy_in_progress {
             return;
         }
@@ -178,19 +185,42 @@ impl RopyBoard {
         // Rich-text sidecars are read off the UI thread.
         let request = cx.background_spawn(async move {
             let (completion_tx, completion_rx) = async_channel::bounded(1);
-            let request = build_copy_request_for_record(&record, confirm_format, completion_tx);
-            (request, completion_rx)
+            let record = source.load()?;
+            let request = record.map(|record| {
+                build_copy_request_for_record(&record, confirm_format, completion_tx)
+            });
+            Ok::<_, crate::repository::errors::RepositoryError>((request, completion_rx))
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (request, completion) = request.await;
-            // Preparing a rich-text request may outlive this popup activation.
-            // Do not let that old payload overwrite a newer clipboard request.
-            if !this
-                .read_with(cx, |this, _| this.copy_generation == generation)
-                .unwrap_or(false)
-            {
+            let prepared = request.await;
+            let Ok(true) = this.update_in(cx, |board, window, cx| {
+                if board.copy_generation != generation {
+                    return false;
+                }
+                if board.active_panel != super::ActivePanel::ClipboardList
+                    || board.ui_state.any_overlay_visible()
+                    || board.filtered_index_for_record_id(id).is_none()
+                {
+                    board.invalidate_copy_confirmation();
+                    return false;
+                }
+                if !matches!(prepared, Ok((Some(_), _))) {
+                    board.invalidate_copy_confirmation();
+                    board.reload_history(cx);
+                    window.push_notification(
+                        Notification::error(t!("clipboard_write_unconfirmed")),
+                        cx,
+                    );
+                    cx.notify();
+                    return false;
+                }
+                true
+            }) else {
                 return;
-            }
+            };
+            let Ok((Some(request), completion)) = prepared else {
+                return;
+            };
             let success = if let Some(request) = request {
                 if copy_tx.send(request).await.is_err() {
                     tracing::warn!("failed to send clipboard write request");
@@ -221,27 +251,7 @@ impl RopyBoard {
                     );
                     return;
                 }
-                this.dismiss_preview(cx);
-                // A simulated acknowledgement must never trigger a native paste.
-                if crate::demo::active(cx) {
-                    return;
-                }
-                match mode {
-                    ConfirmMode::CopyToClipboard => {
-                        if !this.pinned {
-                            hide_window(window, cx, this.pinned);
-                        }
-                    }
-                    ConfirmMode::PasteImmediately => {
-                        hide_window(window, cx, false);
-                        cx.background_spawn(async {
-                            if let Err(error) = paste::trigger_paste() {
-                                tracing::warn!(error = %error, "failed to trigger immediate paste");
-                            }
-                        })
-                        .detach();
-                    }
-                }
+                this.finish_copy(mode, window, cx);
             });
         })
         .detach();

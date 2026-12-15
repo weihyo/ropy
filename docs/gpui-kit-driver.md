@@ -89,14 +89,15 @@ On a dedicated test desktop, set `ROPY_DRIVER_OUTPUT` to a directory for evidenc
 ROPY_DRIVER_OUTPUT=target/driver cargo test --locked -p ropy --features driver --test gpui_driver -- --ignored
 ```
 
-The test runs the binary built by Cargo twice:
+The test runs the binary built by Cargo four times:
 
 - `--promo-preview`: select the code sample through the promotional input shield.
-- `--demo`: open Help, the shortcut editor, About and Settings. Apply Ropy Dark, switch from list to grid, turn Space preview off and back on, and correct the history limits. Verify that a pending storage limit of 80 becomes valid only after saving a display limit of 80. Check that enabling case-sensitive search removes the match for `PRINTLN` and that `println` selects exactly one card.
+- `--demo`: open Help, the shortcut editor, About and Settings. Apply Ropy Dark, switch from list to grid, turn Space preview off and back on, and enter `999999` as the storage limit. Verify that the invalid value stays focused with Save disabled. Replace it with `80` and press Enter to save it directly. Check that enabling case-sensitive search removes the match for `PRINTLN` and that `println` selects exactly one card.
+- `--demo --demo-paging` with `--layout list` and `--layout grid`: start with 235 records and a storage limit of 500. Drag the scrollbar to row 100, scroll to row 235 and reopen the popup. Repeat the drag and reopen. Each time, require a new window ID and the original first selection.
 
-Both runs verify the preview text in a second window, release Space and check that the original window and selection remain.
+The first two runs verify preview text in a second window, release Space and check that the original window and selection remain. The paging fixtures use the Driver-only `key ropy_reopen` command to close and recreate a transient window over the retained board. They do not test hiding a resident window or activating it through a system hotkey.
 
-Each run creates a fresh `driver-*` directory with `promo/session.jsonl` and `demo/session.jsonl`. On macOS both directories also contain `main.png` and `preview.png`, and `demo/` contains `invalid-limit.png`. If the test fails, check stderr and the last command and reply. The runner limits each child to 30 seconds and stops only that child. Do not retry against a normal profile.
+Each test creates a fresh `driver-*` directory with a `session.jsonl` transcript under each of `promo/`, `demo/`, `history-list/` and `history-grid/`. On macOS the first two directories also contain `main.png` and `preview.png`, and `demo/` contains `invalid-limit.png`. Both history directories include `history-tail.png` and `history-reopened.png`. If the test fails, check stderr and the last command and reply. The runner limits each child to 30 seconds and stops only that child. Do not retry against a normal profile.
 
 ### Native support and verification
 
@@ -110,7 +111,7 @@ The table describes backend capabilities, not release acceptance results.
 
 The upstream guide lists WGPU capture on Linux, but the locked [X11](https://docs.rs/crate/gpui_platform_linux/0.3.0/source/src/linux/x11/window.rs) and [Wayland](https://docs.rs/crate/gpui_platform_linux/0.3.0/source/src/linux/wayland/window.rs) windows inherit the [unsupported `render_to_image` default](https://docs.rs/crate/gpui/0.3.0/source/src/platform.rs). Use the isolated desktop's capture tools for Linux screenshots. A failed Driver command also makes the child exit with a failure status.
 
-The 1.0.0 integration check on 2026-12-14 passed both fixtures on Ubuntu 26.04.1 ARM64 with software rendering, once under Xvfb and Openbox 3.6.1 and once under Sway 1.11 with XWayland disabled. Screenshots came from the isolated desktops, not Driver. The check used a development build and did not cover native macOS or Windows.
+The 1.0.0 integration check on 2026-12-14 passed the original promo and demo fixtures on Ubuntu 26.04.1 ARM64 with software rendering, once under Xvfb and Openbox 3.6.1 and once under Sway 1.11 with XWayland disabled. Screenshots came from the isolated desktops, not Driver. The check used a development build and did not cover native macOS or Windows.
 
 Record the build, OS, architecture and display backend with each result. These checks do not replace [native acceptance](release-acceptance.md) for real clipboard, paste, global shortcuts, tray or compositor behavior.
 
@@ -125,7 +126,7 @@ GPUI_KIT_DRIVER=stdin cargo run --locked -p ropy --bin ropy --features driver --
 Use the [locked protocol](https://github.com/longbridge/gpui-kit/blob/v1.0.0/website/docs/driver.md). Send one line at a time and require a JSON reply with `ok: true` before sending the next command. Check `count`, `visible` and the resulting state, not just the input acknowledgement. Bound all waits.
 
 - Use `windows` and `target <id>` rather than window titles. For the demo, wait for `find id:demo-ready` before clicking controls.
-- Use `find id:theme-select` and `find id:layout-select` to check the current choices. Scroll `id:settings-content` to reach `max-history-input` and `max-storage-input`. Check `disabled` on the save button. After a successful save, the edit buffer is empty and the saved value becomes the placeholder. Driver 1.0.0 does not return placeholders. Verify the saved setting in the [headless fixture](../src/demo/runtime/tests.rs).
+- Use `find id:theme-select` and `find id:layout-select` to check the current choices. Scroll `id:settings-content` to reach `max-storage-input`. Check `disabled` on `max-storage-save-button`. After a successful save, the edit buffer is empty and the saved value becomes the placeholder. Driver 1.0.0 does not return placeholders. Verify the saved setting in the [headless fixture](../src/demo/runtime/tests.rs).
 - After filtering, use `find role:listitem within=demo-ready`. Read the selected element's last path component, `record-<id>`, and verify `find id:preview-record-<id>` in the preview.
 - Kit's `key space` sends a complete press. The [isolated Driver session](../src/demo/driver.rs) also accepts `key ropy_space_down` and `key ropy_space_up` to hold Space across commands. Target the main popup again before release. These keys are not registered during manual use.
 - Close stdin and require a successful child exit. Keep any capture paths inside the disposable session.

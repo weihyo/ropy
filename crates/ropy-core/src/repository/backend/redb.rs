@@ -142,17 +142,18 @@ impl StorageBackend for RedbBackend {
             .begin_write()
             .map_err(|error| RepositoryError::Delete(error.to_string()))?;
         let mut results = Vec::with_capacity(removals.len());
-        for removal in removals {
-            let removed = {
-                let mut table = write_txn
-                    .open_table(RedbTree::table_definition(removal.tree))
-                    .map_err(|error| RepositoryError::Delete(error.to_string()))?;
-                table
-                    .remove(removal.key)
-                    .map_err(|error| RepositoryError::Delete(error.to_string()))?
-                    .is_some()
-            };
-            results.push(removed);
+        for group in removals.chunk_by(|a, b| a.tree == b.tree) {
+            let mut table = write_txn
+                .open_table(RedbTree::table_definition(group[0].tree))
+                .map_err(|error| RepositoryError::Delete(error.to_string()))?;
+            for removal in group {
+                results.push(
+                    table
+                        .remove(removal.key)
+                        .map_err(|error| RepositoryError::Delete(error.to_string()))?
+                        .is_some(),
+                );
+            }
         }
         write_txn
             .commit()
@@ -299,6 +300,24 @@ impl KvTree for RedbTree {
                 .get(key)
                 .map_err(|error| RepositoryError::Query(error.to_string()))?;
             Ok(value.map(|guard| guard.value().to_vec()))
+        })
+    }
+
+    fn visit_values(
+        &self,
+        keys: &[&[u8]],
+        visit: &mut dyn FnMut(usize, &[u8]),
+    ) -> Result<(), RepositoryError> {
+        self.with_read_table(|table| {
+            for (index, key) in keys.iter().enumerate() {
+                if let Some(value) = table
+                    .get(*key)
+                    .map_err(|error| RepositoryError::Query(error.to_string()))?
+                {
+                    visit(index, value.value());
+                }
+            }
+            Ok(())
         })
     }
 

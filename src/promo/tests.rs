@@ -192,10 +192,7 @@ fn test_preview_probe_allows_inspection_but_shields_main_controls(cx: &mut TestA
             view.read(cx).board.read(cx).active_panel,
             ActivePanel::ClipboardList
         );
-        assert_eq!(
-            view.read(cx).board.read(cx).filtered_record_indices.len(),
-            4
-        );
+        assert_eq!(view.read(cx).board.read(cx).filtered_record_len(), 4);
         assert!(view.read(cx).board.read(cx).copy_tx.is_closed());
     })
     .unwrap();

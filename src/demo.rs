@@ -21,6 +21,7 @@ struct Session {
     ready: bool,
     #[cfg(all(feature = "demo", debug_assertions))]
     timeout: Option<gpui_kit::Task<()>>,
+    #[cfg(all(feature = "demo", debug_assertions))]
     failure: Option<String>,
 }
 
@@ -34,7 +35,8 @@ pub(crate) fn ready(cx: &App) -> bool {
     active(cx) && cx.global::<Session>().ready
 }
 
-pub(crate) fn fail(cx: &mut App, error: impl std::fmt::Display) {
+#[cfg(all(feature = "demo", debug_assertions))]
+fn fail(cx: &mut App, error: impl std::fmt::Display) {
     let session = cx.global_mut::<Session>();
     if session.failure.is_none() {
         session.failure = Some(error.to_string());

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use super::{
     backend::{RECORDS_TREE, StorageBackend, TIME_INDEX_LOOKUP_TREE, TIME_INDEX_TREE, TreeKey},
     errors::RepositoryError,
-    models::ClipboardRecord,
+    models::{ClipboardRecord, ContentType},
     repo::ClipboardRepository,
 };
 
@@ -14,6 +14,15 @@ use super::{
 /// batch deletions instead of scanning on every successful save.
 const CLEANUP_BUFFER_DIVISOR: usize = 10;
 const MIN_CLEANUP_BUFFER_RECORDS: usize = 1;
+// Bound transaction size without a durable commit for every discarded item.
+const TRIM_BATCH: usize = 256;
+
+#[derive(Default)]
+struct Trim {
+    version: Option<u64>,
+    remaining: usize,
+    candidates: std::vec::IntoIter<([u8; 16], u64)>,
+}
 
 /// Extra ordinary records a buffered cleanup tolerates before it scans.
 pub(super) fn cleanup_buffer_record_count(keep_count: usize) -> usize {
@@ -33,12 +42,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
     /// # Errors
     /// Returns an error if selecting or deleting ordinary records fails.
     pub fn clear_ordinary_records(&self) -> Result<usize, RepositoryError> {
-        let _operation = self.lock_operation();
-        let total = self.count()?;
-        let favorite_ids = self.favorite_id_set()?;
-        let ordinary_total = self.ordinary_record_count(total, &favorite_ids)?;
-
-        self.cleanup_old_records_with_ordinary_total(0, ordinary_total, total, &favorite_ids)
+        self.cleanup_old_records(0)
     }
 
     /// Trim ordinary records down to the most recent `keep_count`. Pinned
@@ -47,16 +51,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
     /// # Errors
     /// Returns an error if querying retention exemptions or deleting old records fails.
     pub fn cleanup_old_records(&self, keep_count: usize) -> Result<usize, RepositoryError> {
-        let _operation = self.lock_operation();
-        let total = self.count()?;
-        let favorite_ids = self.favorite_id_set()?;
-        let ordinary_total = self.ordinary_record_count(total, &favorite_ids)?;
-        self.cleanup_old_records_with_ordinary_total(
-            keep_count,
-            ordinary_total,
-            total,
-            &favorite_ids,
-        )
+        self.trim(keep_count, keep_count)
     }
 
     /// Hot-path variant of [`Self::cleanup_old_records`]: skip the scan
@@ -70,43 +65,85 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         &self,
         keep_count: usize,
     ) -> Result<usize, RepositoryError> {
-        let _operation = self.lock_operation();
-        let total = self.count()?;
-        let trigger = cleanup_trigger_record_count(keep_count);
-        // Ordinary records cannot outnumber all records. Avoid reading retention
-        // exemptions until even the total exceeds the buffered limit.
-        if total <= trigger {
-            return Ok(0);
-        }
-        let favorite_ids = self.favorite_id_set()?;
-        let ordinary_total = self.ordinary_record_count(total, &favorite_ids)?;
-        if ordinary_total <= trigger {
-            return Ok(0);
-        }
-
-        self.cleanup_old_records_with_ordinary_total(
-            keep_count,
-            ordinary_total,
-            total,
-            &favorite_ids,
-        )
+        self.trim(keep_count, cleanup_trigger_record_count(keep_count))
     }
 
-    fn cleanup_old_records_with_ordinary_total(
-        &self,
-        keep_count: usize,
-        ordinary_total: usize,
-        total: usize,
-        favorite_ids: &HashSet<u64>,
-    ) -> Result<usize, RepositoryError> {
-        if ordinary_total <= keep_count {
-            return Ok(0);
+    fn trim(&self, keep: usize, trigger: usize) -> Result<usize, RepositoryError> {
+        let mut trim = Trim::default();
+        let mut removed = 0;
+        while let Some(count) = self.trim_batch(keep, trigger, &mut trim)? {
+            removed += count;
+            if trim.remaining != 0 {
+                // An immediate relock can repeatedly beat a waiting capture
+                // thread on platforms with unfair mutexes.
+                std::thread::yield_now();
+            }
         }
+        Ok(removed)
+    }
 
-        let mut candidates = self.time_index.oldest_unpinned(total)?;
+    /// Release the operation lock between commits. A capture, pin, favorite or
+    /// competing trim invalidates both the ordering and the retention count.
+    fn trim_batch(
+        &self,
+        keep: usize,
+        trigger: usize,
+        trim: &mut Trim,
+    ) -> Result<Option<usize>, RepositoryError> {
+        if trim.version.is_some() && trim.remaining == 0 {
+            return Ok(None);
+        }
+        let _operation = self.lock_operation();
+        if trim.version != Some(self.history_version()) {
+            let total = self.count()?;
+            let threshold = if trim.version.is_some() {
+                keep
+            } else {
+                trigger
+            };
+            if total <= threshold {
+                return Ok(None);
+            }
+            let favorites = self.favorite_id_set()?;
+            let ordinary = self.ordinary_record_count(total, &favorites)?;
+            if ordinary <= threshold {
+                return Ok(None);
+            }
+            // Never chase new arrivals indefinitely or use an old deletion
+            // budget when other operations have already removed records.
+            let excess = ordinary - keep;
+            trim.remaining = if trim.version.is_some() {
+                trim.remaining.min(excess)
+            } else {
+                excess
+            };
+            let mut candidates = self.time_index.oldest_unpinned(total)?;
+            candidates.retain(|(_, id)| !favorites.contains(id));
+            self.order_trim_candidates(&mut candidates, trim.remaining)?;
+            trim.candidates = candidates.into_iter();
+            trim.version = Some(self.history_version());
+        }
+        if trim.candidates.len() == 0 {
+            return Ok(None);
+        }
+        let removed = self.remove_ordinary_batch(trim)?;
+        trim.remaining -= removed;
+        trim.version = Some(self.history_version());
+        Ok(Some(removed))
+    }
+
+    fn order_trim_candidates(
+        &self,
+        candidates: &mut [([u8; 16], u64)],
+        mut remaining: usize,
+    ) -> Result<(), RepositoryError> {
         // Index keys have millisecond precision. Resolve ties before deciding
         // which ordinary records to delete, without changing the stored format.
         for bucket in candidates.chunk_by_mut(|(left, _), (right, _)| left[..8] == right[..8]) {
+            if remaining == 0 {
+                break;
+            }
+            remaining = remaining.saturating_sub(bucket.len());
             if bucket.len() < 2 {
                 continue;
             }
@@ -123,35 +160,56 @@ impl<B: StorageBackend> ClipboardRepository<B> {
                 *entry = ordered;
             }
         }
-        let mut removed = 0;
+        Ok(())
+    }
 
-        for (ti_key, id) in candidates {
-            if ordinary_total.saturating_sub(removed) <= keep_count {
-                break;
+    fn remove_ordinary_batch(&self, trim: &mut Trim) -> Result<usize, RepositoryError> {
+        let mut keys = Vec::with_capacity(trim.remaining.min(TRIM_BATCH));
+        let mut images = Vec::new();
+        let mut rich_text = Vec::new();
+        for (time_key, id) in trim
+            .candidates
+            .by_ref()
+            .take(trim.remaining.min(TRIM_BATCH))
+        {
+            // Check the record against the index. Keep only the paths needed
+            // after commit, not a whole transaction's worth of text bodies.
+            if let Some(record) = self.load_record(id)? {
+                if record.pinned {
+                    continue;
+                }
+                if record.content_type == ContentType::Image {
+                    images.push(record.content);
+                }
+                if let Some(meta) = record.rich_text_meta {
+                    rich_text.push(meta);
+                }
             }
-            if favorite_ids.contains(&id) {
-                continue;
-            }
-
-            let rec_key = id.to_be_bytes();
-            let record = self
-                .get_raw(&rec_key)?
-                .and_then(|value| postcard::from_bytes::<ClipboardRecord>(&value).ok());
-            // Check the current record as well as the index before deleting.
-            if record.as_ref().is_some_and(|record| record.pinned) {
-                continue;
-            }
-            self.backend.remove_batch(&[
-                TreeKey::new(RECORDS_TREE, &rec_key),
-                TreeKey::new(TIME_INDEX_TREE, &ti_key),
-                TreeKey::new(TIME_INDEX_LOOKUP_TREE, &rec_key),
-            ])?;
-            if let Some(record) = record.as_ref() {
-                self.remove_record_sidecars(record);
-            }
-            removed += 1;
+            keys.push((time_key, id.to_be_bytes()));
         }
-        Ok(removed)
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        let mut removals = Vec::with_capacity(keys.len() * 3);
+        removals.extend(keys.iter().map(|(_, key)| TreeKey::new(RECORDS_TREE, key)));
+        removals.extend(
+            keys.iter()
+                .map(|(key, _)| TreeKey::new(TIME_INDEX_TREE, key)),
+        );
+        removals.extend(
+            keys.iter()
+                .map(|(_, key)| TreeKey::new(TIME_INDEX_LOOKUP_TREE, key)),
+        );
+        self.backend.remove_batch(&removals)?;
+        // A later batch can still fail. Reconcile only committed removals.
+        self.invalidate_history();
+        for path in images {
+            self.remove_owned_image(&path);
+        }
+        for meta in rich_text {
+            self.remove_owned_rich_text(&meta, None);
+        }
+        Ok(keys.len())
     }
 
     fn ordinary_record_count(
@@ -238,6 +296,57 @@ mod tests {
         #[case] expected: usize,
     ) {
         assert_eq!(cleanup_trigger_record_count(keep_count), expected);
+    }
+
+    #[test]
+    fn test_trim_failure_invalidates_only_committed_batches_and_preserves_uncommitted_assets() {
+        let (_dir, repo) = create_test_repo();
+        let protected = save_text_at(&repo, "protected", -1);
+        repo.toggle_favorite(protected.id).unwrap();
+        save_numbered_records(&repo, TRIM_BATCH + 1);
+        let rich = repo
+            .save_rich_text("last".into(), Some("<b>last</b>"), None)
+            .unwrap();
+        let meta = rich.rich_text_meta.as_ref().unwrap();
+        let query = super::super::HistoryQuery::default();
+        let first = repo.history_page(&query, None, || false).unwrap().unwrap();
+        let version = first.version;
+        repo.backend.fail_removal_at(2);
+        assert!(repo.clear_ordinary_records().is_err());
+        assert_ne!(repo.history_version(), version);
+        assert!(
+            repo.history_page(&query, first.next.as_ref(), || false)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(repo.count().unwrap(), 3);
+        assert_eq!(
+            crate::repository::assets::load_rich_text_html(meta).as_deref(),
+            Some("<b>last</b>")
+        );
+        assert_eq!(repo.clear_ordinary_records().unwrap(), 2);
+        assert!(crate::repository::assets::load_rich_text_html(meta).is_none());
+        assert_eq!(repo.get_display_records(10).unwrap(), [protected]);
+    }
+
+    #[test]
+    fn test_trim_between_commits_rechecks_favorites_recaptures_and_retention_count() {
+        let (_dir, repo) = create_test_repo();
+        save_numbered_records(&repo, TRIM_BATCH);
+        let protected = save_text_at(&repo, "keep", 300);
+        let moved = save_text_at(&repo, "again", 301);
+        let gone = save_text_at(&repo, "gone", 302);
+        let oldest = save_text_at(&repo, "ordinary", 303);
+        let mut trim = Trim::default();
+        assert_eq!(repo.trim_batch(1, 1, &mut trim).unwrap(), Some(TRIM_BATCH));
+        repo.toggle_favorite(protected.id).unwrap();
+        assert_eq!(save_text_at(&repo, "again", 304).id, moved.id);
+        repo.delete(gone.id).unwrap();
+        assert_eq!(repo.trim_batch(1, 1, &mut trim).unwrap(), Some(1));
+        assert_eq!(repo.trim_batch(1, 1, &mut trim).unwrap(), None);
+        assert!(repo.get_by_id(protected.id).unwrap().is_some());
+        assert!(repo.get_by_id(moved.id).unwrap().is_some());
+        assert!(repo.get_by_id(oldest.id).unwrap().is_none());
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub mod errors;
 mod favorites;
 /// Stable content identity.
 mod hash;
+mod history;
 /// Persisted clipboard record models.
 mod models;
 /// Repository entry points and persistence APIs.
@@ -27,5 +28,6 @@ pub use clipboard_files::{
 };
 pub use display::{DisplaySnapshot, compare_for_display, sort_for_display};
 pub use hash::content_hash;
+pub use history::{HISTORY_PAGE_SIZE, HistoryCursor, HistoryPage, HistoryQuery};
 pub use models::{ClipboardRecord, ContentType, RichTextMeta};
 pub use repo::ClipboardRepository;

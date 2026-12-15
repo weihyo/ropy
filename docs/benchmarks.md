@@ -4,7 +4,7 @@ Use this guide to collect and compare local performance evidence from the reposi
 
 The v1 suite is informational: it records size, three core storage operations, and isolated hidden-desktop RSS. It does not block PRs or releases.
 
-For production history filtering, use `make bench-search`. The independent [search benchmark and implementation](search-performance.md) defines its fixtures, correctness contracts, measurement boundaries and before/after procedure; it does not change the storage/RSS v1 suite.
+For in-memory matching, use `make bench-search`. For paged reads and refreshes, run the [headless history workload](search-performance.md#分页工作负载). The independent [search benchmark and implementation](search-performance.md) defines its fixtures, correctness contracts, measurement boundaries and before/after procedure; it does not change the storage/RSS v1 suite.
 
 ## Run on the reference Mac
 
@@ -40,7 +40,7 @@ The shared fixture is `scripts/bench/fixture.rs`: 200 unique ASCII strings, exac
 
 - **insert:** add a new 1 KiB text record to a real redb database containing 200 records.
 - **dedup:** save an existing 1 KiB text record again, including timestamp/index updates.
-- **read_100:** read the latest 100 display records from the 200-record database.
+- **read_100:** read the latest 100 display records from the 200-record database. This fixed snapshot size is not a user setting or a measurement of cursor pagination.
 
 Each write iteration copies a closed seeded database, opens it, and prepares the input outside the timer; teardown is also outside the timer. This preserves the starting record count and avoids measuring growing databases. Writes use production durability. The returned record is dropped inside the timed write. Reads reuse an open, warmed repository and include result allocation/drop. Neither benchmark is a cold filesystem test. Criterion collects 10 statistical samples after a 1-second warmup with a 2-second measurement target; fixture preparation means actual elapsed time can be longer. Reports use its median estimate and 95% confidence interval, not request P95.
 

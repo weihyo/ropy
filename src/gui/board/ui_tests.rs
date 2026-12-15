@@ -21,6 +21,7 @@ use crate::{
     repository::{ClipboardRecord, ClipboardRepository},
 };
 
+mod history;
 mod preview;
 mod shortcut_editor;
 mod user_themes;
@@ -766,9 +767,7 @@ fn test_board_masonry_horizontal_navigation_stays_at_edges(cx: &mut TestAppConte
         });
         window.render_frame(cx);
         let view = board.read(cx);
-        let layout = view
-            .grid_layout
-            .layout(&view.filtered_record_indices, &view.records);
+        let layout = view.grid_item_layout();
         assert!(layout.bounds[2].left() > layout.bounds[3].left());
         window.press("right", cx);
         assert_eq!(board.read(cx).selected_index, 2);
@@ -1098,10 +1097,8 @@ fn test_board_search_input_ime_composition_commit_cancel_and_unmark(cx: &mut Tes
 
     let filtered_ids = |cx: &mut TestAppContext| {
         board.read_with(cx, |b, _| {
-            let records = b.records.read().unwrap();
-            b.filtered_record_indices
-                .iter()
-                .map(|&idx| records[idx].id)
+            (0..b.filtered_record_len())
+                .map(|ix| b.filtered_record_id_at(ix).unwrap())
                 .collect::<Vec<_>>()
         })
     };
@@ -1388,7 +1385,7 @@ fn test_board_controls_expose_localized_accessible_names(cx: &mut TestAppContext
             ("space-preview-toggle", t!("settings_space_preview")),
             ("auto-check-toggle", t!("update_auto_check")),
             ("include-prerelease-toggle", t!("update_include_prerelease")),
-            ("max-history-save-button", t!("settings_max_history_save")),
+            ("max-storage-input", t!("settings_max_storage")),
             ("max-storage-save-button", t!("settings_max_storage_save")),
         ] {
             assert_eq!(window.find(id).label(), Some(label.as_ref()), "{id}");
@@ -1399,12 +1396,6 @@ fn test_board_controls_expose_localized_accessible_names(cx: &mut TestAppContext
                 .role(),
             Some(gpui_kit::Role::Slider)
         );
-        for (id, label) in [
-            ("max-history-input", t!("settings_max_history")),
-            ("max-storage-input", t!("settings_max_storage")),
-        ] {
-            assert_eq!(window.find(id).label(), Some(label.as_ref()));
-        }
     })
     .unwrap();
 }
@@ -1619,8 +1610,8 @@ fn test_settings_keyboard_reveals_limit_and_preserves_invalid_edit(cx: &mut Test
             "{body:?} outside {:?}",
             window.viewport_size()
         );
-        assert!(window.find("max-history-input").bounds().top() > body.bottom());
-        focus_control(window, cx, "max-history-input");
+        assert!(window.find("max-storage-input").bounds().top() > body.bottom());
+        focus_control(window, cx, "max-storage-input");
     })
     .unwrap();
     // Kit defers focus reveal until the navigation keystroke has finished dispatching.
@@ -1628,24 +1619,24 @@ fn test_settings_keyboard_reveals_limit_and_preserves_invalid_edit(cx: &mut Test
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let body = window.find("settings-content").bounds();
-        let input = window.find("max-history-input").bounds();
+        let input = window.find("max-storage-input").bounds();
         assert!(
             body.top() <= input.top() && input.bottom() <= body.bottom(),
             "{input:?} in {body:?}"
         );
-        window.input("201", cx);
+        window.input("800000", cx);
         window.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("max-history-input").value(), Some("201"));
+        assert_eq!(window.find("max-storage-input").value(), Some("800000"));
         assert_eq!(
-            window.find("max-history-save-button").disabled(),
+            window.find("max-storage-save-button").disabled(),
             Some(true)
         );
-        let message = t!("settings_limit_range", min = 1, max = 200);
+        let message = t!("settings_limit_range", min = 1, max = 100_000);
         assert_eq!(
             window.find_by_label(&message).role(),
             Some(gpui_kit::Role::Group)
@@ -1661,9 +1652,10 @@ fn test_settings_keyboard_reveals_limit_and_preserves_invalid_edit(cx: &mut Test
             error.bounds()
         );
         assert!(!file.exists());
-        window.press("backspace", cx);
+        window.press("secondary-a", cx);
+        window.input("80", cx);
         assert_ne!(
-            window.find("max-history-save-button").disabled(),
+            window.find("max-storage-save-button").disabled(),
             Some(true)
         );
         assert!(
@@ -1679,8 +1671,8 @@ fn test_settings_keyboard_reveals_limit_and_preserves_invalid_edit(cx: &mut Test
         Settings::load_from_dir(directory.path())
             .unwrap()
             .storage
-            .max_history_records,
-        20
+            .max_storage_records,
+        80
     );
 }
 
@@ -1689,8 +1681,19 @@ fn test_settings_storage_save_failure_keeps_edit_for_retry(cx: &mut TestAppConte
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("config.toml");
     std::fs::create_dir(&file).unwrap();
+    let repo = Arc::new(
+        ClipboardRepository::open(
+            &directory.path().join("db.redb"),
+            directory.path().join("images"),
+        )
+        .unwrap(),
+    );
+    for i in 0..3 {
+        repo.save_text(i.to_string()).unwrap();
+    }
     let (handle, _, _) = open_board(cx, vec![]);
     cx.update(|cx| {
+        cx.set_global(GlobalRepository::new(Some(repo.clone())));
         cx.set_global(GlobalSettings::at_path(
             Settings::default(),
             Some(file.clone()),
@@ -1700,7 +1703,7 @@ fn test_settings_storage_save_failure_keeps_edit_for_retry(cx: &mut TestAppConte
         window.render_frame(cx);
         window.click("settings-button", cx);
         focus_control(window, cx, "max-storage-input");
-        window.input("150", cx);
+        window.input("1", cx);
         window.press("enter", cx);
     })
     .unwrap();
@@ -1711,7 +1714,12 @@ fn test_settings_storage_save_failure_keeps_edit_for_retry(cx: &mut TestAppConte
             GlobalSettings::read(cx, |s| s.storage.max_storage_records),
             200
         );
-        assert_eq!(window.find("max-storage-input").value(), Some("150"));
+        assert_eq!(window.find("max-storage-input").value(), Some("1"));
+        assert_eq!(
+            repo.count().unwrap(),
+            3,
+            "failed edit must not trim history"
+        );
         assert_eq!(window.notifications(cx).len(), 1);
         std::fs::remove_dir(&file).unwrap();
         window.click("max-storage-save-button", cx);
@@ -1723,8 +1731,9 @@ fn test_settings_storage_save_failure_keeps_edit_for_retry(cx: &mut TestAppConte
             .unwrap()
             .storage
             .max_storage_records,
-        150
+        1
     );
+    assert_eq!(repo.count().unwrap(), 1);
 }
 
 #[gpui_kit::test]
@@ -1969,7 +1978,6 @@ fn test_refresh_notification_preserves_pending_storage_limit_trim(cx: &TestAppCo
     cx.update(|cx| {
         cx.set_global(GlobalRepository::new(Some(repo.clone())));
         GlobalSettings::update(cx, |settings| {
-            settings.storage.max_history_records = 10;
             settings.storage.max_storage_records = 10;
         });
         board.update(cx, |board, cx| {
@@ -2100,7 +2108,7 @@ fn test_refresh_clear_while_pending_does_not_restore_deleted_history(cx: &TestAp
 }
 
 #[gpui_kit::test]
-fn test_refresh_newer_history_limit_replaces_older_request(cx: &TestAppContext) {
+fn test_refresh_newer_storage_limit_replaces_older_request(cx: &TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let repo = Arc::new(
         ClipboardRepository::open(&dir.path().join("db.redb"), dir.path().join("images")).unwrap(),
@@ -2113,8 +2121,8 @@ fn test_refresh_newer_history_limit_replaces_older_request(cx: &TestAppContext) 
         cx.set_global(GlobalRepository::new(Some(repo.clone())));
         board.update(cx, |board, cx| {
             board.refresh_records_from_repository(cx);
-            GlobalSettings::update(cx, |settings| settings.storage.max_history_records = 1);
-            board.refresh_records_from_repository(cx);
+            GlobalSettings::update(cx, |settings| settings.storage.max_storage_records = 1);
+            board.refresh_history(cx, true);
         });
     });
     cx.run_until_parked();
@@ -2139,7 +2147,7 @@ fn test_refresh_runs_in_background_and_uses_current_filter(cx: &TestAppContext) 
         board.update(cx, |board, cx| {
             board.refresh_records_from_repository(cx);
             assert!(
-                board.filtered_record_indices.is_empty(),
+                board.filtered_record_len() == 0,
                 "refresh must return before database I/O"
             );
             board.toggle_content_filter(super::ContentFilter::Image);
@@ -2149,9 +2157,9 @@ fn test_refresh_runs_in_background_and_uses_current_filter(cx: &TestAppContext) 
     cx.run_until_parked();
     cx.update(|cx| {
         let board = board.read(cx);
-        assert_eq!(crate::utils::read_or_recover(&board.records).len(), 1);
+        assert!(crate::utils::read_or_recover(&board.records).is_empty());
         assert!(
-            board.filtered_record_indices.is_empty(),
+            board.filtered_record_len() == 0,
             "completion must preserve the current filter"
         );
     });

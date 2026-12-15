@@ -64,7 +64,6 @@ pub(crate) fn run(ready: PathBuf) -> Result<(), BenchmarkError> {
         let mut settings = Settings::default();
         settings.autostart.enabled = false;
         settings.update.auto_check = false;
-        settings.storage.max_history_records = 100;
         settings.storage.max_storage_records = 200;
         rust_i18n::set_locale(settings.language.code());
         cx.set_global(GlobalSettings::new(settings));

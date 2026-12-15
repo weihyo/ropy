@@ -26,7 +26,7 @@ fn options(flags: &[&str]) -> Options {
 
 fn launch(cx: &mut TestAppContext, flags: &[&str]) -> (OpenedPopup, PathBuf) {
     let options = options(flags);
-    let profile = Profile::create(&options.settings).unwrap();
+    let profile = options.profile().unwrap();
     let directory = profile.directory.path().to_path_buf();
     let popup = gui::app::wait_for_test_window(cx, |cx| {
         gpui_kit::init(cx);
@@ -132,10 +132,38 @@ fn test_driver_demo_opens_settings_and_previews_search_result(cx: &mut TestAppCo
     let saved = Settings::load_from_dir(&directory).unwrap();
     assert_eq!(saved.theme.code(), "ropy-dark");
     assert_eq!(saved.layout.mode, LayoutMode::Grid);
-    assert_eq!(saved.storage.max_history_records, 80);
     assert_eq!(saved.storage.max_storage_records, 80);
     cx.quit();
     assert!(!directory.exists());
+}
+
+#[cfg(feature = "driver")]
+fn check_driver_paging(
+    cx: &mut TestAppContext,
+    layout: &str,
+    fixture: crate::demo::driver::smoke::Fixture,
+) {
+    let (popup, directory) = launch(cx, &["--demo-paging", "--layout", layout]);
+    crate::demo::driver::verify(cx, fixture);
+    cx.read(|cx| {
+        let board = popup.board.read(cx);
+        assert_eq!(board.filtered_record_len(), 100);
+        assert_eq!(board.selected_index, 0);
+    });
+    cx.quit();
+    assert!(!directory.exists());
+}
+
+#[cfg(feature = "driver")]
+#[gpui_kit::test]
+fn test_driver_history_scroll_drag_and_reopen_list(cx: &mut TestAppContext) {
+    check_driver_paging(cx, "list", crate::demo::driver::smoke::Fixture::PagingList);
+}
+
+#[cfg(feature = "driver")]
+#[gpui_kit::test]
+fn test_driver_history_scroll_drag_and_reopen_grid(cx: &mut TestAppContext) {
+    check_driver_paging(cx, "grid", crate::demo::driver::smoke::Fixture::PagingGrid);
 }
 
 #[gpui_kit::test]
@@ -196,9 +224,11 @@ fn test_demo_search_and_preview_keep_main_window_until_dismissal(cx: &mut TestAp
 async fn test_demo_image_preview_exposes_loaded_record(cx: &mut TestAppContext) {
     let (OpenedPopup { handle, board }, _) = launch(cx, &["--layout", "grid"]);
     let main = handle.into();
+    cx.update_window(main, |_, window, cx| window.click("filter-image-btn", cx))
+        .unwrap();
+    cx.run_until_parked();
     let image_id = cx
         .update_window(main, |_, window, cx| {
-            window.click("filter-image-btn", cx);
             assert_eq!(board.read(cx).filtered_record_len(), 1);
             let focus = board.read(cx).focus_handle.clone();
             window.focus(&focus, cx);

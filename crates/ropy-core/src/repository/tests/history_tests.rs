@@ -1,0 +1,330 @@
+use crate::{
+    repository::{
+        ClipboardRepository, ContentType, HISTORY_PAGE_SIZE, HistoryQuery,
+        backend::{KvTree, StorageBackend, redb::redb_backend_factory},
+        test_helpers::{
+            capture_time, create_test_repo, create_test_repo_with, save_numbered_records,
+            save_text_at,
+        },
+    },
+    search::{ContentFilter, SearchOptions},
+};
+
+fn pages(repo: &ClipboardRepository<impl StorageBackend>, query: &HistoryQuery) -> Vec<u64> {
+    let mut ids = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = repo
+            .history_page(query, cursor.as_ref(), || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.version, repo.history_version());
+        assert!(page.records.len() <= HISTORY_PAGE_SIZE);
+        ids.extend(page.records.iter().map(|r| r.id));
+        if page.next.is_none() {
+            return ids;
+        }
+        assert_ne!(page.records, []);
+        cursor = page.next;
+    }
+}
+
+fn verify_pages(repo: &ClipboardRepository<impl StorageBackend>) {
+    let mut expected = Vec::new();
+    for size in [0, 1, 99, 100, 101, 200, 235] {
+        for i in expected.len()..size {
+            let time =
+                capture_time(1) + chrono::Duration::nanoseconds(i64::try_from(i / 2).unwrap());
+            let record = repo
+                .save_at(format!("item {i:03}"), ContentType::Text, time)
+                .unwrap();
+            expected.push(record);
+        }
+        expected.sort_by_key(|r| std::cmp::Reverse((r.created_at, r.id)));
+        assert_eq!(
+            pages(repo, &HistoryQuery::default()),
+            expected.iter().map(|r| r.id).collect::<Vec<_>>()
+        );
+    }
+    let oldest = expected.last().unwrap().id;
+    repo.toggle_favorite(oldest).unwrap();
+    for record in &mut expected[111..221] {
+        repo.toggle_pin(record.id).unwrap();
+        record.pinned = true;
+    }
+    expected.sort_by_key(|r| std::cmp::Reverse((r.pinned, r.created_at, r.id)));
+    assert_eq!(
+        pages(repo, &HistoryQuery::default()),
+        expected.iter().map(|r| r.id).collect::<Vec<_>>()
+    );
+    let query = |text: &str, favorites| {
+        HistoryQuery::new(
+            text.into(),
+            ContentFilter::Text,
+            SearchOptions::default(),
+            favorites,
+        )
+    };
+    assert_eq!(
+        pages(repo, &query("1", false)),
+        expected
+            .iter()
+            .filter(|record| record.content.contains('1'))
+            .map(|record| record.id)
+            .collect::<Vec<_>>(),
+        "a filtered page boundary can fall inside a same-millisecond bucket"
+    );
+    let (_, before_favorites) = repo.history_read_counts();
+    assert_eq!(pages(repo, &query("ItEm", true)), [oldest]);
+    assert!(
+        repo.history_read_counts().1 - before_favorites <= 2,
+        "only the favorite and its possible tie-break read are needed"
+    );
+    assert_eq!(
+        pages(repo, &query(&expected.last().unwrap().content, false)),
+        [oldest]
+    );
+    assert_eq!(pages(repo, &query("absent", false)), Vec::<u64>::new());
+    let paths = repo
+        .save_files(&[r"C:\a\b".into(), "/second".into()])
+        .unwrap();
+    let image = repo.save("photo".into(), ContentType::Image).unwrap();
+    assert_eq!(
+        pages(
+            repo,
+            &HistoryQuery::new(
+                r"\a\".into(),
+                ContentFilter::Files,
+                SearchOptions::default(),
+                false
+            )
+        ),
+        [paths.id]
+    );
+    assert_eq!(
+        pages(
+            repo,
+            &HistoryQuery::new(
+                "ignored".into(),
+                ContentFilter::Image,
+                SearchOptions::default(),
+                false
+            )
+        ),
+        [image.id]
+    );
+}
+
+#[test]
+fn test_history_pages_match_full_order_and_filters_on_both_backends() {
+    let (_dir, repo) = create_test_repo();
+    verify_pages(&repo);
+    let (_dir, repo) = create_test_repo_with(redb_backend_factory);
+    verify_pages(&repo);
+}
+
+#[test]
+fn test_history_paging_counts_matches_and_does_not_rescan_skipped_candidates() {
+    let (_dir, repo) = create_test_repo();
+    let expected = (0..235)
+        .rev()
+        .filter_map(|i| {
+            let matches = i % 2 == 0;
+            let prefix = if matches { "match" } else { "skip" };
+            let record = save_text_at(&repo, format!("{prefix} {i}"), i);
+            matches.then_some(record.id)
+        })
+        .collect::<Vec<_>>();
+    let query = HistoryQuery::new(
+        "match".into(),
+        ContentFilter::All,
+        SearchOptions::default(),
+        false,
+    );
+    assert_eq!(pages(&repo, &query), expected);
+    assert_eq!(repo.history_read_counts(), (1, 235));
+
+    let images = HistoryQuery::new(
+        String::new(),
+        ContentFilter::Image,
+        SearchOptions::default(),
+        false,
+    );
+    assert_eq!(pages(&repo, &images), Vec::<u64>::new());
+    assert_eq!(repo.history_read_counts(), (1, 235));
+}
+
+#[test]
+fn test_history_page_skips_unreadable_and_retries_at_same_cursor() {
+    let (_dir, repo) = create_test_repo();
+    save_numbered_records(&repo, 101);
+    let bad = save_text_at(&repo, "bad", 103);
+    let gone = save_text_at(&repo, "missing", 102);
+    repo.records.insert(&bad.id.to_be_bytes(), &[0xff]).unwrap();
+    repo.records.remove(&gone.id.to_be_bytes()).unwrap();
+    let query = HistoryQuery::default();
+    let first = repo.history_page(&query, None, || false).unwrap().unwrap();
+    assert_eq!(first.records.len(), 100);
+    let cursor = first.next.as_ref().unwrap();
+    repo.records.fail_next_get();
+    assert!(repo.history_page(&query, Some(cursor), || false).is_err());
+    let last = repo
+        .history_page(&query, Some(cursor), || false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.records[0].content, "Record 1");
+    assert!(last.next.is_none());
+    let other = HistoryQuery::new(
+        "new".into(),
+        ContentFilter::All,
+        SearchOptions::default(),
+        false,
+    );
+    assert!(
+        repo.history_page(&other, Some(cursor), || false)
+            .unwrap()
+            .is_none()
+    );
+    repo.toggle_favorite(first.records[0].id).unwrap();
+    assert!(
+        repo.history_page(&query, Some(cursor), || false)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn test_sparse_search_publishes_early_and_continues_without_gaps_or_rescans() {
+    let (_dir, repo) = create_test_repo();
+    let tail = save_text_at(&repo, "marker last", -1);
+    save_numbered_records(&repo, 1_000);
+    let head = save_text_at(&repo, "marker first", 1_001);
+    let query = HistoryQuery::new(
+        "marker".into(),
+        ContentFilter::All,
+        SearchOptions::default(),
+        false,
+    );
+    let first = repo
+        .history_page_with(&query, None, || false, |row| row.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.records, [head.id]);
+    assert!(repo.history_read_counts().1 < 1_000);
+    let cursor = first.next.unwrap();
+    let last = repo
+        .history_page_with(&query, Some(&cursor), || false, |row| row.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.records, [tail.id]);
+    assert!(last.next.is_none());
+    assert_eq!(repo.history_read_counts(), (1, 1_002));
+}
+
+#[test]
+fn test_history_refill_returns_only_complete_ordered_windows_of_the_requested_version() {
+    let (_dir, repo) = create_test_repo();
+    let ids: Vec<_> = (0..70)
+        .map(|i| save_text_at(&repo, format!("id {i}"), i).id)
+        .collect();
+    let version = repo.history_version();
+    let read = || {
+        repo.history_rows_by_id(version, &ids, || false, |row| row.id)
+            .unwrap()
+    };
+    assert_eq!(read().unwrap(), ids);
+    assert_eq!(repo.history_read_counts(), (0, 70));
+    assert!(
+        repo.history_rows_by_id(version, &[ids[0], 0], || false, |row| row.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.history_rows_by_id(version, &ids, || true, |row| row.id)
+            .unwrap()
+            .is_none()
+    );
+    let mixed = repo
+        .history_rows_by_id(
+            version,
+            &ids,
+            || false,
+            |row| {
+                if row.id == ids[1] {
+                    repo.toggle_pin(ids[0]).unwrap();
+                }
+                row.id
+            },
+        )
+        .unwrap();
+    assert!(mixed.is_none());
+    assert!(read().is_none());
+}
+
+#[test]
+fn test_cached_history_page_uses_new_order_only_when_all_matches_are_still_known() {
+    let (_dir, repo) = create_test_repo();
+    save_numbered_records(&repo, 210);
+    let query = HistoryQuery::default();
+    let original = pages(&repo, &query);
+    let version = repo.history_version();
+    let cursor = || {
+        repo.history_page(&query, None, || false)
+            .unwrap()
+            .unwrap()
+            .next
+            .unwrap()
+    };
+    let stale = cursor();
+    save_text_at(&repo, "newest", 220);
+    let read = |cursor: &_| {
+        repo.history_cached_page(version, cursor, |id| original.contains(&id).then_some(id))
+            .unwrap()
+    };
+    assert!(read(&stale).is_none());
+    let current = cursor();
+    let counts = repo.history_read_counts();
+    let page = read(&current).unwrap();
+    assert_eq!(page.records, original[99..199]);
+    assert_eq!(repo.history_read_counts(), counts);
+    let tail = repo
+        .history_page(&query, page.next.as_ref(), || false)
+        .unwrap()
+        .unwrap();
+    assert!(
+        tail.records
+            .iter()
+            .map(|r| r.id)
+            .eq(original[199..].iter().copied())
+    );
+    // Even an insertion prevents skipping a page that contains an unresolved tie.
+    let tie = save_text_at(&repo, "tie", 55);
+    assert!(read(&cursor()).is_none());
+    repo.delete(tie.id).unwrap();
+    // Removing the tie restores the old sequence, but not the old version.
+    assert!(read(&cursor()).is_none());
+}
+
+#[test]
+fn test_history_search_allows_writes_between_batches_and_discards_mixed_version() {
+    let (_dir, repo) = create_test_repo();
+    save_numbered_records(&repo, 235);
+    let calls = std::cell::Cell::new(0);
+    let query = HistoryQuery::new(
+        "absent".into(),
+        ContentFilter::All,
+        SearchOptions::default(),
+        false,
+    );
+    let result = repo
+        .history_page(&query, None, || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 3 {
+                save_text_at(&repo, "absent", 0);
+            }
+            false
+        })
+        .unwrap();
+    assert!(result.is_none());
+    assert_eq!(pages(&repo, &query).len(), 1);
+}

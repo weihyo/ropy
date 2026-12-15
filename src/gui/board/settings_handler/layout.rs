@@ -33,7 +33,8 @@ impl RopyBoard {
 
         self.layout_mode = next_layout;
         self.list_state
-            .reset(self.visible_list_len(self.filtered_record_indices.len()));
+            .reset(self.visible_list_len(self.filtered_record_len()));
+        self.history.reveal_after_layout = next_layout == LayoutMode::Grid;
         self.reveal_selected_record();
         Self::notify_settings_success(window, cx, t!("settings_save_success"));
         cx.notify();
