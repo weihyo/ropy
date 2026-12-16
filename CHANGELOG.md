@@ -21,7 +21,14 @@ All notable changes to this project will be documented in this file.
 
 ### Performance improvements
 
+- Copy saved images without recompressing the PNG. Decode new screenshots in the background and reuse the X11 clipboard connection for repeated copies.
 - Load history thumbnails without checking the file system during each redraw. Show the original image if the thumbnail is missing or damaged.
+
+### Bug fixes
+
+- Native Wayland capture now detects consecutive image-only copies even when their clipboard formats match.
+- Clipboard history no longer combines text with markup from a newer copy when a change is detected during capture.
+- Skip queued copies after the popup closes or confirmation times out. A partial or unconfirmed clipboard write no longer triggers a fallback that can overwrite a newer copy or paste incomplete content.
 
 ## [0.7.5] - 2026-12-12
 

@@ -13,7 +13,7 @@ use std::{
 use gpui_kit::{App, AppContext, ReadGlobal};
 
 use crate::{
-    clipboard::{ClipboardCapture, CopyTracker},
+    clipboard::{ClipboardBackend, ClipboardCapture, CopyTracker},
     config::{AutoStartManager, Settings},
     constants::APP_NAME,
     gui::{
@@ -142,19 +142,22 @@ fn sync_autostart_on_launch(autostart_enabled: bool) {
 fn start_clipboard_monitor(
     cx: &App,
     images_dir: PathBuf,
+    backend: ClipboardBackend,
     last_copy: Arc<Mutex<CopyTracker>>,
 ) -> async_channel::Receiver<ClipboardCapture> {
     let (clipboard_tx, clipboard_rx) =
         async_channel::bounded::<ClipboardCapture>(CLIPBOARD_EVENT_CHANNEL_CAPACITY);
-    if let Some((encode, watch)) =
-        crate::clipboard::listener::prepare_clipboard_monitor(images_dir, clipboard_tx, last_copy)
-    {
-        cx.background_spawn(encode).detach();
-        cx.background_spawn(async move {
-            watch();
-        })
-        .detach();
-    }
+    let (encode, watch) = crate::clipboard::listener::prepare_clipboard_monitor(
+        images_dir,
+        clipboard_tx,
+        last_copy,
+        backend,
+    );
+    cx.background_spawn(encode).detach();
+    cx.background_spawn(async move {
+        watch();
+    })
+    .detach();
     clipboard_rx
 }
 
@@ -234,14 +237,17 @@ pub(crate) fn launch(#[cfg(target_os = "linux")] instance: crate::linux::Instanc
         }
 
         let repository = initialize_repository();
-        let repository_ready = repository.is_some();
         cx.set_global(GlobalRepository::new(repository));
 
         let shared_records = Arc::new(std::sync::RwLock::new(Vec::new()));
         let last_copy = Arc::new(Mutex::new(CopyTracker::default()));
-        let (copy_tx, copy_rx) = async_channel::unbounded();
-        cx.background_spawn(crate::clipboard::writer::write_clipboard(copy_rx))
-            .detach();
+        let (copy_tx, copy_rx) = async_channel::bounded(1);
+        let backend = ClipboardBackend::default();
+        cx.background_spawn(crate::clipboard::writer::write_clipboard(
+            copy_rx,
+            backend.clone(),
+        ))
+        .detach();
 
         let opening = crate::gui::create_window(cx, shared_records, last_copy.clone(), copy_tx);
         cx.spawn(async move |cx| {
@@ -256,7 +262,7 @@ pub(crate) fn launch(#[cfg(target_os = "linux")] instance: crate::linux::Instanc
                     last_copy,
                     settings.hotkey.activation_key,
                     &platform,
-                    repository_ready,
+                    backend,
                     #[cfg(target_os = "linux")]
                     instance,
                 );
@@ -272,11 +278,14 @@ fn finish_startup(
     last_copy: Arc<Mutex<CopyTracker>>,
     activation_key: String,
     platform: &std::rc::Rc<dyn gpui_kit::Platform>,
-    repository_ready: bool,
+    backend: ClipboardBackend,
     #[cfg(target_os = "linux")] instance: crate::linux::Instance,
 ) {
-    if let Some(repo) = GlobalRepository::global(cx).cloned() {
-        let clipboard_rx = start_clipboard_monitor(cx, repo.images_dir().to_path_buf(), last_copy);
+    let repository = GlobalRepository::global(cx).cloned();
+    let repository_ready = repository.is_some();
+    if let Some(repo) = repository {
+        let clipboard_rx =
+            start_clipboard_monitor(cx, repo.images_dir().to_path_buf(), backend, last_copy);
         start_clipboard_event_handler(repo, clipboard_rx, cx);
     }
     let hotkey_tx = setup_hotkey_listener(activation_key, cx);

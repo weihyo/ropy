@@ -4,19 +4,20 @@ This reference explains the current source's package boundaries, data ownership 
 
 Ropy is a two-package Cargo workspace:
 
-- The root `ropy` package owns the desktop executable, GPUI, native clipboard integration, resources, updater and packaging.
+- The root `ropy` package owns the desktop executable, GPUI, capture and paste policy, resources, updater and packaging.
 - `crates/ropy-core` owns history persistence, literal search and portable configuration. It has no GPUI, native clipboard, hotkey, tray or GTK dependency.
 
 The root package is the default member, so existing `cargo run`, bundle paths and application version metadata still refer to the desktop application. Use `--workspace` for checks of both packages, or `-p ropy-core` for core-only work.
 
 ## Dependency direction
 
-Core modules below live under `crates/ropy-core/src`; desktop modules live under `src`. Dependency arrows crossing the package boundary always point toward core.
+Core modules below live under `crates/ropy-core/src`; desktop modules live under `src`. The desktop depends on `ropy-core` and the [clipkit crate](https://crates.io/crates/clipkit). The two libraries do not depend on each other. `clipkit` handles native clipboard access, format conversion and change notifications. Ropy enables `image` on every platform and `wayland` only on Linux.
 
 ```mermaid
 flowchart TD
     App[app: startup and task scheduling] --> GUI[gui: views and GPUI adapters]
-    App --> Clipboard[clipboard: native I/O and capture acknowledgement]
+    App --> Clipboard[clipboard: format preference and capture acknowledgement]
+    Clipboard --> Clipkit[clipkit: native clipboard I/O]
     App --> Repository[repository: history and payload persistence]
     App --> Config[config/settings and identifiers]
     GUI --> Repository
@@ -34,7 +35,7 @@ The diagram shows application dependencies, not every third-party dependency. In
 | `repository` | Records, ordering, favorites, indexes, hashes, file-list encoding, payload files and cleanup | No dependency on GPUI, clipboard I/O, configuration, or application utilities |
 | `search` | Literal text matching, word boundaries and content/favorite filtering | Reads immutable records and returns source indices; no GUI state, database I/O or retained index |
 | `config/settings.rs`, `config/*_id.rs` | TOML format, defaults, validation, recovery protection, theme and locale identifiers | No GUI context, bundled resource discovery, or translated labels |
-| `clipboard` | OS clipboard reads/writes, format preference, capture deduplication and persistence acknowledgement | No GPUI context or executor; application schedules its work |
+| `clipboard` | Format preference, safe write fallback, capture deduplication and persistence acknowledgement | No GPUI context or executor; application schedules its work |
 | `gui/repository.rs` | Optional shared repository exposed as a GPUI global | Wraps `Arc<ClipboardRepository>`; storage initialization failure remains representable |
 | `gui/settings.rs` | GPUI global for live settings, localized labels and bundled language discovery | `GlobalSettings` wraps the serializable `Settings` value |
 | `gui/theme.rs` | Discover bundled resources and resolve display names | Consume core identifiers through free functions |
@@ -73,16 +74,20 @@ Keep the single-path file-list decoder until every supported database has migrat
 
 ## Capture and task lifecycle
 
-`prepare_clipboard_monitor` prepares two work units: an image-encoding future and a blocking native watcher closure. `app.rs` schedules them with the existing GPUI background executor. `write_clipboard` consumes the application's request channel and owns its long-lived native clipboard context. Clipboard modules do not choose an executor or receive an `App`.
+`prepare_clipboard_monitor` prepares two work units: an image-processing future and a blocking native watcher closure. `app.rs` schedules them with the existing GPUI background executor. `write_clipboard` consumes the application's request channel and owns its long-lived native clipboard context. Clipboard modules do not choose an executor or receive an `App`.
 
-This preserves the existing pipeline and channel policies:
+The workers share the first successful backend choice, not native handles. A failed probe does not prevent a later attempt. The writer opens its backend on demand. The writer does not depend on the repository or watcher starting. The watcher reads a single change in a short closure. Only a successful outer read can enter the pipeline. If an image offers multiple encodings, copy the alternatives from that same selection within the aggregate read budget. File lists already contain local paths; do not decode percent escapes again.
 
-1. Native capture selects a payload and starts a tracked copy attempt.
-2. The image queue keeps the newest pending image; ordinary captures use the bounded persistence channel.
+The pipeline and channel policies are:
+
+1. Prefer a nonempty local file list, then plain text with HTML or RTF, then an image, then plain text. A failed read discards that change, not the event stream. Start a tracked copy attempt only for usable data.
+2. Record the capture time and generation before queuing an encoded image. Keep only the newest waiting image. A single worker decodes, hashes the color type and pixels, and stages the PNG and thumbnail. A clear invalidates pending generations. For a pending image without a hash, remember concurrent record deletions until the worker can compare IDs. Late image decoding must not replace a newer text or file identity. Ordinary captures use the bounded persistence channel.
 3. A capture is acknowledged only after repository persistence succeeds.
 4. Dropping or evicting an unacknowledged attempt permits retry. Its generation prevents an older failure from clearing a newer attempt.
-5. Successful persistence sends a coalescible UI refresh notification. If the native capture stream closes, the board shows a persistent warning without disabling reads from history.
-6. Clipboard write completion is reported through the existing completion channel before either confirmation mode hides the popup or synthesizes paste. Failure, disconnection or timeout keeps the popup open and shows a localized notification; stale completions cannot affect a dismissed or reopened board.
+5. Successful persistence sends a coalescible UI refresh notification. On a connection failure, reconnect after 250, 500 and 1,000 ms, resetting the retry count after receiving an event. Each connection skips its initial selection. If recovery fails, the capture channel drains and the board shows a persistent warning without disabling reads from history.
+6. Serialize writes with at most one waiting request. Validate the stored PNG and use its original bytes rather than re-encoding it. Retry once only for a format combination rejected before any native write: use plain text for rich text, or the native file list without path text. Never retry partial or unknown results. Report the final result once through the completion channel before either confirmation mode hides the popup or synthesizes paste. Failure, disconnection or timeout keeps the popup open and shows a localized notification. Dismissal or the 500 ms timeout closes the reply channel. The writer skips abandoned requests and checks the channel again just before native submission. It cannot roll back an already submitted write. A stale reply cannot hide a reopened board or trigger automatic paste.
+
+The 64 MiB clipboard read budget applies to the incoming selection, not to the PNG stored on disk. Converting a JPEG to PNG can expand it beyond that budget. The writer limits the local file to 528 MiB to accommodate up to 256 MiB of pixels, a filter byte per scanline and framing. PNG validation still enforces the 256 MiB pixel limit. A successful write of more than 64 MiB does not imply that the watcher will recapture it.
 
 Native watcher and clipboard writer tasks retain their application-lifetime ownership and executor placement. Background history work does not introduce a new shutdown protocol. A shutdown redesign must account for the blocking native watcher and in-flight writes separately.
 
@@ -126,13 +131,13 @@ The existing generic storage seam is public because capture tests use its fault-
 
 ## Verification
 
-The maintained precheck formats, lints, tests and documents the entire workspace, and it validates resource contracts, Markdown links and the vendored skill snapshots. `scripts/check/check_core_dependencies.py` checks normal, build and dev dependency edges across all features and target platforms, rejecting desktop dependencies. CI also runs `cargo test --locked -p ropy-core --all-features` in a separate Linux job without installing desktop system libraries. The aggregate CI gate requires that job as well as the desktop checks.
+The maintained precheck formats, lints, tests and documents the entire workspace, and it validates resource contracts, Markdown links and the vendored skill snapshots. `scripts/check/check_core_dependencies.py` checks all target platforms with all workspace features and the `clipkit` features selected by Ropy. It rejects desktop dependencies in core, application and storage dependencies in `clipkit`, and the benchmark alternatives `arboard` and `clipboard-rs` anywhere in Ropy's dependency graph. CI also runs `cargo test --locked -p ropy-core --all-features` in a separate Linux job without installing desktop system libraries. The aggregate CI gate requires that job as well as the desktop checks.
 
 `scripts/tests/test_architecture.py` retains a source-level check for module layering and clipboard scheduling, while the separate Cargo package prevents core from importing desktop application modules. Public API integration tests exercise real database reopen, rich-text persistence and settings recovery as an external consumer. Behavior tests live next to their owners. See [Testing](testing.md) for commands and test design.
 
 ## Build and release ownership
 
-Both members inherit the same workspace lint policy and shared dependency versions. The private core library has its own internal version and disables cargo-release and cargo-dist participation. The version script explicitly selects `ropy`, as does macOS bundling. Root metadata, `build.rs`, assets and updater `CARGO_PKG_VERSION` therefore keep their application meaning.
+Both members inherit the workspace lint policy. The private `ropy-core` library has its own version and disables cargo-release and cargo-dist participation. [clipkit](https://github.com/weihyo/clipkit) is released separately. The version script explicitly selects `ropy`, as does macOS bundling. Root metadata, `build.rs`, assets and updater `CARGO_PKG_VERSION` therefore keep their application meaning.
 
 `cargo test -p ropy-core` builds only core and its test dependency graph. Full workspace tests still build GPUI. Independent compilation is verified, but no end-to-end build-time or runtime performance improvement is claimed without a controlled before/after measurement.
 

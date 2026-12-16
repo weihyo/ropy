@@ -68,7 +68,7 @@ scoop install ropy
 ### Linux（X11 与 Wayland）
 
 - **Arch Linux（x86_64）**：从 AUR 安装 [`ropy-bin`](https://aur.archlinux.org/packages/ropy-bin)。具体命令见 [Arch 安装说明](packaging/aur/README.md#install-from-aur)。
-- **Wayland**：当前源码支持原生 Wayland 窗口，无需 XWayland 或 `DISPLAY`（预编译包以对应发布说明为准），运行 `ropy --show` 可打开历史窗口。剪贴板监听需要 `data-control` 协议，自动粘贴需要 `virtual-keyboard` 协议；已完成原生 Sway 实测，GNOME、KDE 和 Niri 尚未逐一验证。唤起方式、浮动窗口规则和能力限制见 [Wayland 指南](docs/wayland.md)。
+- **Wayland**：当前源码支持原生 Wayland 窗口，无需 XWayland 或 `DISPLAY`（预编译包以对应发布说明为准），运行 `ropy --show` 可打开历史窗口。原生剪贴板监听使用 `data-control` 事件，连续复制两张格式相同的图片也能分别捕获。缺少该协议时，Ropy 在启动时尝试使用可用的 X11 显示服务。自动粘贴需要 `virtual-keyboard` 协议；已完成原生 Sway 实测，GNOME、KDE 和 Niri 尚未逐一验证。唤起方式、浮动窗口规则和能力限制见 [Wayland 指南](docs/wayland.md)。
 
 ### 从源码构建
 
@@ -117,7 +117,7 @@ Ropy 启动后隐藏在系统托盘中，开始记录剪贴板历史。使用全
 ## 致谢
 
 - 灵感来自其他剪贴板管理器，如 Ditto、Maccy 和 CopyQ。
-- 感谢 Rust 社区以及 Ropy 使用的所有上游项目：[GPUI Kit](https://github.com/longbridge/gpui-kit)、[clipboard-rs](https://github.com/ChurchTao/clipboard-rs)、[redb](https://github.com/cberner/redb) 以及其他依赖项目。
+- 感谢 Rust 社区以及 Ropy 使用的所有上游项目：[GPUI Kit](https://github.com/longbridge/gpui-kit)、[clipkit](https://github.com/weihyo/clipkit)、[redb](https://github.com/cberner/redb) 以及其他依赖项目。
 
 ## Star 历史
 

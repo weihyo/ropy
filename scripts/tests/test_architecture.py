@@ -29,7 +29,7 @@ class ArchitectureTests(unittest.TestCase):
     def test_repository_dependencies_exclude_desktop_and_clipboard(self):
         paths = [ROOT / "crates/ropy-core/src/repository.rs", *sorted((ROOT / "crates/ropy-core/src/repository").rglob("*.rs"))]
         self.assert_dependencies_exclude(
-            paths, ("gpui_kit", "clipboard_rs", "gui", "clipboard", "app", "i18n", "config", "utils")
+            paths, ("gpui_kit", "clipkit", "clipboard_rs", "gui", "clipboard", "app", "i18n", "config", "utils")
         )
 
     def test_settings_dependencies_exclude_presentation(self):
@@ -41,10 +41,23 @@ class ArchitectureTests(unittest.TestCase):
         paths = [ROOT / "src/clipboard.rs", *sorted((ROOT / "src/clipboard").rglob("*.rs"))]
         self.assert_dependencies_exclude(paths, ("gpui_kit", "gui", "app"))
 
-    def test_core_is_a_workspace_member_with_shared_lints(self):
+    def test_core_inherits_workspace_lints_but_not_the_app_release(self):
         manifest = tomllib.loads((ROOT / "Cargo.toml").read_text())
+        self.assertEqual(manifest["workspace"]["default-members"], ["."])
         self.assertIn("crates/ropy-core", manifest["workspace"]["members"])
         core = tomllib.loads((ROOT / "crates/ropy-core/Cargo.toml").read_text())
         self.assertTrue(core["lints"]["workspace"])
         self.assertFalse(core["package"]["publish"])
         self.assertFalse(core["package"]["metadata"]["release"]["release"])
+        self.assertFalse(core["package"]["metadata"]["dist"]["dist"])
+
+    def test_clipboard_benchmark_uses_the_same_published_clipkit_as_ropy(self):
+        versions = set()
+        for path in (ROOT / "Cargo.lock", ROOT / "scripts/bench/clipboard/Cargo.lock"):
+            with self.subTest(lockfile=path):
+                packages = tomllib.loads(path.read_text())["package"]
+                releases = [p for p in packages if p["name"] == "clipkit"]
+                self.assertEqual(len(releases), 1)
+                self.assertEqual(releases[0].get("source"), "registry+https://github.com/rust-lang/crates.io-index")
+                versions.add(releases[0]["version"])
+        self.assertEqual(len(versions), 1)

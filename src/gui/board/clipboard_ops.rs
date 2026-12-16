@@ -105,6 +105,7 @@ pub(in crate::gui::board) async fn wait_for_clipboard_write(
             });
         }
         if timeout.as_mut().poll(cx).is_ready() {
+            rx.close();
             tracing::warn!("timed out waiting for clipboard write completion");
             return Poll::Ready(false);
         }
@@ -115,7 +116,10 @@ pub(in crate::gui::board) async fn wait_for_clipboard_write(
 
 impl RopyBoard {
     /// Release this popup's confirmation state without accepting its old result.
-    pub(super) const fn invalidate_copy_confirmation(&mut self) {
+    pub(super) fn invalidate_copy_confirmation(&mut self) {
+        if let Some(reply) = self.pending_write.take().and_then(|weak| weak.upgrade()) {
+            reply.close();
+        }
         self.copy_generation = self.copy_generation.wrapping_add(1);
         self.copy_in_progress = false;
     }
@@ -204,7 +208,7 @@ impl RopyBoard {
                     board.invalidate_copy_confirmation();
                     return false;
                 }
-                if !matches!(prepared, Ok((Some(_), _))) {
+                let Ok((Some(_), completion)) = &prepared else {
                     board.invalidate_copy_confirmation();
                     board.reload_history(cx);
                     window.push_notification(
@@ -213,7 +217,8 @@ impl RopyBoard {
                     );
                     cx.notify();
                     return false;
-                }
+                };
+                board.pending_write = Some(completion.downgrade());
                 true
             }) else {
                 return;
@@ -222,7 +227,7 @@ impl RopyBoard {
                 return;
             };
             let success = if let Some(request) = request {
-                if copy_tx.send(request).await.is_err() {
+                if copy_tx.try_send(request).is_err() {
                     tracing::warn!("failed to send clipboard write request");
                     false
                 } else {
@@ -237,6 +242,7 @@ impl RopyBoard {
                     return;
                 }
                 this.copy_in_progress = false;
+                this.pending_write = None;
                 cx.notify();
                 // A dismissed/reopened board must not hide or paste on a stale completion.
                 if this.active_panel != super::ActivePanel::ClipboardList

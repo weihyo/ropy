@@ -16,8 +16,16 @@ use crate::{
 #[derive(Debug, Default)]
 pub(crate) struct CopyTracker {
     last: Option<TrackedCopy>,
-    pending: Vec<(u64, Arc<()>)>,
+    pending: Vec<(PendingIdentity, Arc<()>)>,
     operation: Arc<Mutex<()>>,
+}
+
+#[derive(Debug)]
+enum PendingIdentity {
+    Record(u64),
+    // Until the worker computes the pixel hash, remember only deletions
+    // concurrent with this image, not the entire deletion history.
+    Image { deleted: Vec<u64>, superseded: bool },
 }
 
 #[derive(Debug)]
@@ -48,14 +56,36 @@ impl CopyTracker {
                 record_id,
                 generation: generation.clone(),
             });
-            tracker.pending.push((record_id, generation.clone()));
+            for (identity, _) in &mut tracker.pending {
+                if let PendingIdentity::Image { superseded, .. } = identity {
+                    *superseded = true;
+                }
+            }
+            tracker
+                .pending
+                .push((PendingIdentity::Record(record_id), generation.clone()));
         }
-        Some(CopyAttempt {
-            tracker: shared.clone(),
-            generation,
-            committed: false,
-            captured_at: chrono::Local::now(),
-        })
+        Some(CopyAttempt::new(shared, generation))
+    }
+
+    pub(super) fn queue_image(shared: &Arc<Mutex<Self>>) -> CopyAttempt {
+        let generation = Arc::new(());
+        let mut tracker = lock_or_recover(shared);
+        if !matches!(
+            tracker.last.as_ref().map(|copy| &copy.content),
+            Some(LastCopyState::Image(_))
+        ) {
+            tracker.last = None;
+        }
+        tracker.pending.push((
+            PendingIdentity::Image {
+                deleted: Vec::new(),
+                superseded: false,
+            },
+            generation.clone(),
+        ));
+        drop(tracker);
+        CopyAttempt::new(shared, generation)
     }
 
     fn clear(&mut self) {
@@ -67,7 +97,13 @@ impl CopyTracker {
         if self.last.as_ref().is_some_and(|last| last.record_id == id) {
             self.last = None;
         }
-        self.pending.retain(|(record_id, _)| *record_id != id);
+        self.pending.retain_mut(|(identity, _)| match identity {
+            PendingIdentity::Record(record_id) => *record_id != id,
+            PendingIdentity::Image { deleted, .. } => {
+                deleted.push(id);
+                true
+            }
+        });
     }
 }
 
@@ -77,6 +113,58 @@ pub(super) struct CopyAttempt {
     generation: Arc<()>,
     committed: bool,
     captured_at: chrono::DateTime<chrono::Local>,
+}
+
+impl CopyAttempt {
+    fn new(tracker: &Arc<Mutex<CopyTracker>>, generation: Arc<()>) -> Self {
+        Self {
+            tracker: tracker.clone(),
+            generation,
+            committed: false,
+            captured_at: chrono::Local::now(),
+        }
+    }
+
+    /// The single image worker resolves in queue order. A later non-image
+    /// capture must keep its identity even if this image finishes afterwards.
+    pub(super) fn identify_image(&self, hash: u64) -> bool {
+        let mut tracker = lock_or_recover(&self.tracker);
+        let Some((identity, _)) = tracker
+            .pending
+            .iter_mut()
+            .find(|(_, generation)| Arc::ptr_eq(generation, &self.generation))
+        else {
+            return false;
+        };
+        let PendingIdentity::Image {
+            deleted,
+            superseded,
+        } = identity
+        else {
+            return false;
+        };
+        if deleted.contains(&hash) {
+            return false;
+        }
+        let superseded = *superseded;
+        *identity = PendingIdentity::Record(hash);
+        if !superseded {
+            let content = LastCopyState::Image(hash);
+            if tracker
+                .last
+                .as_ref()
+                .is_some_and(|last| last.content == content)
+            {
+                return false;
+            }
+            tracker.last = Some(TrackedCopy {
+                content,
+                record_id: hash,
+                generation: self.generation.clone(),
+            });
+        }
+        true
+    }
 }
 
 impl Drop for CopyAttempt {

@@ -66,7 +66,7 @@ scoop install ropy
 ### Linux (X11 and Wayland)
 
 - **Arch Linux (x86_64)**: Install [`ropy-bin` from AUR](https://aur.archlinux.org/packages/ropy-bin). See the [Arch installation guide](packaging/aur/README.md#install-from-aur) for commands.
-- **Wayland**: Current source supports native Wayland without XWayland or `DISPLAY` (check release notes for pre-built binaries) and opens the window via `ropy --show`. Clipboard capture requires `data-control` and auto-paste requires `virtual-keyboard`; native Sway is tested, while GNOME, KDE, and Niri are unvalidated. See the [Wayland guide](docs/wayland.md) for activation, floating rules, and capability limits.
+- **Wayland**: Current source supports native Wayland without XWayland or `DISPLAY` (check release notes for pre-built binaries) and opens the window via `ropy --show`. Native clipboard capture uses `data-control` events, so two image-only copies can be recorded even when they offer identical formats. Without data-control, Ropy tries an available X11 display at startup. Auto-paste requires `virtual-keyboard`; native Sway is tested, while GNOME, KDE, and Niri are unvalidated. See the [Wayland guide](docs/wayland.md) for activation, floating rules, and capability limits.
 
 ### Build from source
 
@@ -113,7 +113,7 @@ Use the [documentation index](docs/README.md) to find user guides, development a
 ## Acknowledgements
 
 - Inspired by clipboard managers such as Ditto, Maccy and CopyQ.
-- Thanks to the Rust community and all upstream projects used by Ropy: [GPUI Kit](https://github.com/longbridge/gpui-kit), [clipboard-rs](https://github.com/ChurchTao/clipboard-rs), [redb](https://github.com/cberner/redb) and others.
+- Thanks to the Rust community and all upstream projects used by Ropy: [GPUI Kit](https://github.com/longbridge/gpui-kit), [clipkit](https://github.com/weihyo/clipkit), [redb](https://github.com/cberner/redb) and others.
 
 ## Star History
 

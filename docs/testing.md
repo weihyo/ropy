@@ -60,13 +60,24 @@ Image capture tests exercise abandoned staging, failed database commits, partial
 On a [disposable desktop](release-acceptance.md), run the [native Driver fixtures](gpui-kit-driver.md#run-the-driver-checks) for list and grid scrolling, dragging and transient window recreation. To check resident popup behavior and OS integration separately, set the limit to 1,200, capture 1,000 distinct records and scroll or drag across records 100 and 200 in both layouts. Reach the last record, then return to the first page. Verify that both layouts show the correct records and that preview and copy return the original content. Hide and reopen the popup after a new capture. Verify that the newest record appears and a search can reach the oldest record without scrolling.
 
 - `cargo test --locked -p ropy-core`: run core unit tests, public API integration tests and doctests without compiling GPUI or native clipboard integration.
-- `cargo test --locked --workspace --all-features`: run both packages, including the desktop tests that use the core `test` feature for fault injection. The default target selection covers unit, integration and doc tests without executing the Criterion benchmark binaries.
-- `python3 scripts/check/check_core_dependencies.py`: verify the full core dependency graph, including platform-specific and test dependencies.
+- `cargo test --locked -p ropy clipboard::`: test Ropy's capture and write policies without changing the system clipboard.
+- `cargo test --locked --workspace --all-features`: run all packages, including the desktop tests that use the core `test` feature for fault injection. The default target selection covers unit, integration and doc tests without executing the Criterion benchmark binaries.
+- `python3 scripts/check/check_core_dependencies.py`: check both library boundaries and the desktop graph, including platform-specific and test dependencies.
 - `python3 scripts/check/check_markdown.py`: verify relative links and heading anchors in repository Markdown, skipping the vendored GPUI Kit snapshots.
 - `python3 scripts/check/check_agent_skills.py`: verify both vendored snapshot digests against `.agents/official-snapshots.json`, and that the adapter records the manifest commit, the declared `gpui-kit` version and the locked `gpui` version.
-- `make fmt-check`: check formatting in both packages.
+- `make fmt-check`: check formatting across the workspace.
 
 The precheck uses explicit `--workspace` selection because the default member is still the root desktop application. Core CI deliberately installs no GTK/X11 system libraries; its result participates in the required aggregate check.
+
+## Native clipboard tests
+
+Linux CI runs `cargo test --locked -p ropy --all-features test_write_image_submits_valid_cached_png_larger_than_read_budget -- --ignored` separately because the fixture exceeds 64 MiB. The test verifies that a valid cached PNG reaches the writer without touching the system clipboard.
+
+Linux CI runs `bash scripts/bench/clipboard/run.sh clipkit` to verify cross-process text and PNG transfers on isolated X11 displays. It checks the payloads, not performance thresholds. The [architecture checks](../scripts/tests/test_architecture.py) require the benchmark and the application to resolve the same crates.io release.
+
+For backend tests, check out the [clipkit repository](https://github.com/weihyo/clipkit) at the version in [Cargo.lock](../Cargo.lock) and follow its [native test instructions](https://github.com/weihyo/clipkit#native-tests). Use private pasteboards on macOS. The Windows and Linux tests **replace the clipboard** and require an isolated desktop without clipboard synchronization. To test Ropy's capture, focus and paste behavior, use [release acceptance](release-acceptance.md) or a [private Wayland session](wayland-vm.md).
+
+To compare native X11 transfers, run `bash scripts/bench/clipboard/run.sh` on Linux with `xvfb-run`, `xauth` and GNU `timeout`. The [benchmark](../scripts/bench/clipboard/src/main.rs) has its own Cargo workspace and lockfile. It unsets inherited displays and starts a private X server for each case. See [workloads and measurement limits](../scripts/bench/clipboard/README.md) before comparing results.
 
 ## Release benchmarks
 

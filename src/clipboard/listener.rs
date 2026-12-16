@@ -4,12 +4,13 @@ use std::{
     hash::Hasher,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
-use async_channel::{Receiver, Sender};
-use clipboard_rs::{
-    Clipboard, ClipboardContext, ClipboardHandler, ClipboardWatcher, ClipboardWatcherContext,
-    ContentFormat, common::RustImage,
+use async_channel::Sender;
+use clipkit::{
+    ClipboardAccess, ClipboardError, ClipboardImage, ClipboardWatcher, StandardFormat, WatchEvent,
+    WatchOptions,
 };
 use image::DynamicImage;
 
@@ -17,77 +18,12 @@ use super::{ClipboardCapture, ClipboardEvent, CopyTracker, LastCopyState, captur
 use crate::repository::{
     ContentType,
     assets::{ImageSaveError, PendingImage},
-    content_hash, normalize_file_paths,
+    content_hash,
 };
 
-/// Capacity for the image processing channel between the OS clipboard
-/// callback and the image-encoding background task. Images are large
-/// (`DynamicImage`), so the channel uses a single-slot, newest-wins overwrite
-/// policy: when full, the producer drops the oldest queued image and inserts
-/// the new one. This keeps memory bounded under bursty image copies while
-/// preserving the most recent (and only meaningful) payload.
+// The worker decodes one image at a time. Keep only the latest waiting
+// encoded selection; force_send drops the evicted attempt without blocking.
 const IMAGE_PROCESSING_CHANNEL_CAPACITY: usize = 1;
-
-/// Try to enqueue an image payload with newest-wins overwrite semantics for
-/// the single-slot image processing channel.
-///
-/// On a full channel, the oldest queued image is drained via `image_drain` and
-/// the new payload is then enqueued. Returns `Ok(())` if the new payload is
-/// eventually enqueued, `Err(_)` only if the channel is closed.
-fn try_send_image_overwrite<T>(
-    image_tx: &Sender<T>,
-    image_drain: &Receiver<T>,
-    payload: T,
-) -> Result<(), async_channel::TrySendError<T>> {
-    match image_tx.try_send(payload) {
-        Ok(()) => Ok(()),
-        Err(async_channel::TrySendError::Full(payload)) => {
-            // Discard the oldest queued image; a concurrent consumer may have
-            // just drained it, in which case the slot is already free.
-            let _ = image_drain.try_recv();
-            image_tx.try_send(payload)
-        }
-        Err(closed) => Err(closed),
-    }
-}
-
-/// Clipboard monitor that sends clipboard text changes through a channel.
-struct ClipboardMonitor {
-    tx: Sender<ClipboardCapture>,
-    image_tx: Sender<ImageCapture>,
-    /// Producer-side handle on the image channel used solely to drop the
-    /// oldest queued image when the single-slot channel is full
-    /// (newest-wins overwrite policy). Cloned from the same channel as
-    /// `image_tx`, so this neither prevents the consumer task from receiving
-    /// nor counts as an additional consumer of meaningful events.
-    image_drain: Receiver<ImageCapture>,
-    ctx: ClipboardContext,
-    last_copy: Arc<Mutex<CopyTracker>>,
-}
-
-impl ClipboardMonitor {
-    fn new(
-        tx: Sender<ClipboardCapture>,
-        image_tx: Sender<ImageCapture>,
-        image_drain: Receiver<ImageCapture>,
-        last_copy: Arc<Mutex<CopyTracker>>,
-    ) -> Option<Self> {
-        let ctx = match ClipboardContext::new() {
-            Ok(ctx) => ctx,
-            Err(e) => {
-                tracing::error!(error = %e, "failed to initialize clipboard context");
-                return None;
-            }
-        };
-        Some(Self {
-            tx,
-            image_tx,
-            image_drain,
-            ctx,
-            last_copy,
-        })
-    }
-}
 
 fn write_optional_content(hasher: &mut seahash::SeaHasher, content: Option<&str>) {
     match content {
@@ -129,69 +65,79 @@ enum ClipboardPayload {
         html: Option<String>,
         rtf: Option<String>,
     },
-    Image(DynamicImage),
+    Image(ClipboardImage),
     Text(String),
 }
 
-fn detect_clipboard_payload(ctx: &ClipboardContext) -> Option<ClipboardPayload> {
-    let files = ctx
-        .get_files()
-        .map_or_else(|_| Vec::new(), |paths| normalize_file_paths(&paths));
-    select_clipboard_payload(
-        files,
-        || ctx.get_text().ok(),
-        || {
-            let html = ctx
-                .has(ContentFormat::Html)
-                .then(|| ctx.get_html().ok())
-                .flatten();
-            let rtf = ctx
-                .has(ContentFormat::Rtf)
-                .then(|| ctx.get_rich_text().ok())
-                .flatten();
-            (html, rtf)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardPayloadKind {
+    Files,
+    RichText,
+    Image,
+    Text,
+}
+
+fn preferred_format(
+    has_files: bool,
+    has: impl Fn(StandardFormat) -> bool,
+) -> Option<ClipboardPayloadKind> {
+    if has_files {
+        return Some(ClipboardPayloadKind::Files);
+    }
+    let text = has(StandardFormat::Text);
+    if text && (has(StandardFormat::Html) || has(StandardFormat::Rtf)) {
+        Some(ClipboardPayloadKind::RichText)
+    } else if has(StandardFormat::Image) {
+        Some(ClipboardPayloadKind::Image)
+    } else {
+        text.then_some(ClipboardPayloadKind::Text)
+    }
+}
+
+fn detect_clipboard_payload(
+    access: &mut ClipboardAccess<'_>,
+) -> Result<Option<ClipboardPayload>, ClipboardError> {
+    // Native paths have already crossed the URI boundary. Preserve literal
+    // percent escapes and skip paths the history format cannot represent.
+    let files: Vec<_> = access
+        .read_files()?
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|path| path.into_os_string().into_string().ok())
+        .filter(|path| !path.trim().is_empty())
+        .collect();
+    Ok(
+        match preferred_format(!files.is_empty(), |format| access.has(format)) {
+            Some(ClipboardPayloadKind::Files) => Some(ClipboardPayload::Files(files)),
+            Some(ClipboardPayloadKind::RichText) => Some(ClipboardPayload::RichText {
+                plain_text: access.read_text()?.ok_or(ClipboardError::InvalidData)?,
+                html: access.read_html()?,
+                rtf: access.read_rtf()?,
+            }),
+            Some(ClipboardPayloadKind::Image) => access
+                .read_image_with_fallback()?
+                .map(ClipboardPayload::Image),
+            Some(ClipboardPayloadKind::Text) => access.read_text()?.map(ClipboardPayload::Text),
+            None => None,
         },
-        || ctx.get_image().ok()?.get_dynamic_image().ok(),
     )
 }
 
-fn select_clipboard_payload(
-    files: Vec<String>,
-    read_text: impl FnOnce() -> Option<String>,
-    read_rich_text: impl FnOnce() -> (Option<String>, Option<String>),
-    read_image: impl FnOnce() -> Option<DynamicImage>,
-) -> Option<ClipboardPayload> {
-    if !files.is_empty() {
-        return Some(ClipboardPayload::Files(files));
-    }
-    let text = read_text();
-    if let Some(plain_text) = text {
-        let (html, rtf) = read_rich_text();
-        if html.is_some() || rtf.is_some() {
-            return Some(ClipboardPayload::RichText {
-                plain_text,
-                html,
-                rtf,
-            });
-        }
-        return Some(
-            read_image().map_or(ClipboardPayload::Text(plain_text), ClipboardPayload::Image),
-        );
-    }
-    read_image().map(ClipboardPayload::Image)
+#[derive(Debug)]
+struct QueuedImage {
+    image: ClipboardImage,
+    attempt: CopyAttempt,
 }
 
-impl ClipboardHandler for ClipboardMonitor {
-    fn on_clipboard_change(&mut self) {
-        if let Some(payload) = detect_clipboard_payload(&self.ctx) {
-            dispatch_payload(
-                payload,
-                &self.tx,
-                &self.image_tx,
-                &self.image_drain,
-                &self.last_copy,
-            );
-        }
+impl QueuedImage {
+    fn decode(self) -> Result<Option<ImageCapture>, ClipboardError> {
+        let image = self.image.decode()?;
+        let hash = image_content_hash(&image);
+        Ok(self.attempt.identify_image(hash).then_some(ImageCapture {
+            image,
+            hash,
+            attempt: self.attempt,
+        }))
     }
 }
 
@@ -218,24 +164,16 @@ impl ImageCapture {
 fn dispatch_payload(
     payload: ClipboardPayload,
     tx: &Sender<ClipboardCapture>,
-    image_tx: &Sender<ImageCapture>,
-    image_drain: &Receiver<ImageCapture>,
+    image_tx: &Sender<QueuedImage>,
     last_copy: &Arc<Mutex<CopyTracker>>,
 ) {
     let (event, identity, record_id) = match payload {
         ClipboardPayload::Image(image) => {
-            let hash = image_content_hash(&image);
-            if let Some(attempt) = CopyTracker::begin(last_copy, LastCopyState::Image(hash), hash)
-                && let Err(error) = try_send_image_overwrite(
-                    image_tx,
-                    image_drain,
-                    ImageCapture {
-                        image,
-                        hash,
-                        attempt,
-                    },
-                )
-            {
+            let queued = QueuedImage {
+                image,
+                attempt: CopyTracker::queue_image(last_copy),
+            };
+            if let Err(error) = image_tx.force_send(queued) {
                 tracing::warn!(%error, "dropping image capture (processing channel unavailable)");
             }
             return;
@@ -290,18 +228,22 @@ pub(crate) fn prepare_clipboard_monitor(
     images_dir: PathBuf,
     tx: Sender<ClipboardCapture>,
     last_copy: Arc<Mutex<CopyTracker>>,
-) -> Option<(impl Future<Output = ()>, impl FnOnce())> {
+    backend: super::ClipboardBackend,
+) -> (impl Future<Output = ()>, impl FnOnce()) {
     let (image_tx, image_rx) =
-        async_channel::bounded::<ImageCapture>(IMAGE_PROCESSING_CHANNEL_CAPACITY);
-    // Producer keeps a clone of the receiver as a drain handle so the OS
-    // callback thread can evict the oldest queued image when the single-slot
-    // channel is full. The encoder task also holds `image_rx` and is the
-    // primary consumer of meaningful events.
-    let image_drain = image_rx.clone();
-    let monitor = ClipboardMonitor::new(tx.clone(), image_tx, image_drain, last_copy)?;
+        async_channel::bounded::<QueuedImage>(IMAGE_PROCESSING_CHANNEL_CAPACITY);
+    let capture_tx = tx.clone();
 
     let encode = async move {
-        while let Ok(image) = image_rx.recv().await {
+        while let Ok(queued) = image_rx.recv().await {
+            let image = match queued.decode() {
+                Ok(Some(image)) => image,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, "failed to decode clipboard image");
+                    continue;
+                }
+            };
             match image.encode(|image, hash| PendingImage::encode(image, hash, &images_dir)) {
                 Ok(capture) => {
                     if let Err(error) = tx.send(capture).await {
@@ -314,17 +256,63 @@ pub(crate) fn prepare_clipboard_monitor(
     };
 
     let watch = move || {
-        let mut watcher = match ClipboardWatcherContext::new() {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::error!(error = %e, "failed to create clipboard watcher");
-                return;
-            }
-        };
-        watcher.add_handler(monitor);
-        watcher.start_watch();
+        let result = watch_with_recovery(
+            |received| {
+                let selected = backend.get()?;
+                let options = WatchOptions::default()
+                    .polling(Duration::from_millis(100), Duration::from_millis(250));
+                let watcher = ClipboardWatcher::new_with_backend(selected, options);
+                watcher.run(|event| {
+                    *received = true;
+                    let WatchEvent::Changed(change) = event else {
+                        return;
+                    };
+                    match change.read(detect_clipboard_payload) {
+                        Ok(Some(payload)) => {
+                            dispatch_payload(payload, &capture_tx, &image_tx, &last_copy);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, "discarding unreadable clipboard change");
+                        }
+                    }
+                })
+            },
+            std::thread::sleep,
+        );
+        if let Err(error) = result {
+            tracing::error!(%error, "clipboard monitoring stopped");
+        }
     };
-    Some((encode, watch))
+    (encode, watch)
+}
+
+// Reopen the same backend, never replay the current clipboard as a fresh
+// event. Exhausted reconnects still close the capture channel for the UI.
+fn watch_with_recovery(
+    mut run: impl FnMut(&mut bool) -> Result<(), ClipboardError>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<(), ClipboardError> {
+    let mut retries = 0;
+    loop {
+        let mut received = false;
+        let result = run(&mut received);
+        if received {
+            retries = 0;
+        }
+        match result {
+            Err(
+                error @ (ClipboardError::Unavailable
+                | ClipboardError::Transfer
+                | ClipboardError::Busy),
+            ) if retries < 3 => {
+                tracing::warn!(%error, "reconnecting clipboard monitor");
+                sleep(Duration::from_millis(250 << retries));
+                retries += 1;
+            }
+            other => return other,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -333,42 +321,30 @@ pub(crate) fn prepare_clipboard_monitor(
     reason = "Capture tests require a writable fixture and delivery of the queued capture"
 )]
 mod tests {
-    use std::assert_matches;
+    use async_channel::Receiver;
 
     use rstest::rstest;
 
     use super::*;
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum ClipboardPayloadKind {
-        Files,
-        RichText,
-        Image,
-        Text,
+    fn encoded_image(seed: u8) -> ClipboardPayload {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        make_test_image(seed)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("fixture PNG");
+        ClipboardPayload::Image(ClipboardImage::from_bytes(
+            clipkit::ImageEncoding::Png,
+            bytes.into_inner(),
+        ))
     }
 
     #[test]
     fn test_dispatch_payload_failed_capture_allows_identical_retry() {
-        let (tx, rx) = async_channel::bounded(1);
-        let (image_tx, image_rx) = async_channel::bounded(1);
-        let last_copy = Arc::new(Mutex::new(CopyTracker::default()));
-        dispatch_payload(
-            ClipboardPayload::Text("retry".into()),
-            &tx,
-            &image_tx,
-            &image_rx,
-            &last_copy,
-        );
-        // The persistence consumer failed and discarded this event.
-        drop(rx.try_recv().expect("first capture"));
-        dispatch_payload(
-            ClipboardPayload::Text("retry".into()),
-            &tx,
-            &image_tx,
-            &image_rx,
-            &last_copy,
-        );
-        assert!(rx.try_recv().is_ok());
+        let fixture = CaptureFixture::new();
+        fixture.text("retry");
+        drop(fixture.rx.try_recv().expect("first capture"));
+        fixture.text("retry");
+        assert!(fixture.rx.try_recv().is_ok());
     }
 
     struct CaptureFixture {
@@ -380,8 +356,8 @@ mod tests {
         tracker: Arc<Mutex<CopyTracker>>,
         tx: Sender<ClipboardCapture>,
         rx: Receiver<ClipboardCapture>,
-        image_tx: Sender<ImageCapture>,
-        image_rx: Receiver<ImageCapture>,
+        image_tx: Sender<QueuedImage>,
+        image_rx: Receiver<QueuedImage>,
     }
 
     impl CaptureFixture {
@@ -408,13 +384,15 @@ mod tests {
         }
 
         fn dispatch(&self, payload: ClipboardPayload) {
-            dispatch_payload(
-                payload,
-                &self.tx,
-                &self.image_tx,
-                &self.image_rx,
-                &self.tracker,
-            );
+            dispatch_payload(payload, &self.tx, &self.image_tx, &self.tracker);
+        }
+
+        fn decode(&self) -> Option<ImageCapture> {
+            self.image_rx
+                .try_recv()
+                .expect("queued image")
+                .decode()
+                .expect("valid image")
         }
 
         fn text(&self, text: &str) {
@@ -431,16 +409,16 @@ mod tests {
                 html: Some("<b>retry</b>".into()),
                 rtf: None,
             },
-            ClipboardPayloadKind::Image => ClipboardPayload::Image(make_test_image(1)),
+            ClipboardPayloadKind::Image => encoded_image(1),
         }
     }
 
     #[test]
     fn test_delayed_image_persistence_preserves_capture_order() {
         let fixture = CaptureFixture::new();
-        fixture.dispatch(ClipboardPayload::Image(make_test_image(1)));
+        fixture.dispatch(encoded_image(1));
         let pending = fixture.image_rx.try_recv().expect("image capture");
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(2));
         fixture.text("copied after image");
         let text = fixture
             .rx
@@ -449,8 +427,11 @@ mod tests {
             .persist(&fixture.repo)
             .expect("persist text")
             .expect("text");
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(2));
         let image = pending
+            .decode()
+            .expect("decode")
+            .expect("still current")
             .encode(|image, hash| PendingImage::encode(image, hash, fixture.repo.images_dir()))
             .expect("encode")
             .persist(&fixture.repo)
@@ -468,8 +449,8 @@ mod tests {
     #[case(true)]
     fn test_dispatch_clear_cancels_queued_text_and_delayed_image(#[case] ordinary_only: bool) {
         let fixture = CaptureFixture::new();
-        fixture.dispatch(ClipboardPayload::Image(make_test_image(1)));
-        let image = fixture.image_rx.try_recv().expect("pending image");
+        fixture.dispatch(encoded_image(1));
+        let image = fixture.decode().expect("pending image");
         fixture.text("before clear");
         let text = fixture.rx.try_recv().expect("pending text");
 
@@ -710,8 +691,7 @@ mod tests {
         let fixture = CaptureFixture::new();
         fixture.dispatch(fixture_payload(ClipboardPayloadKind::Image));
         let capture = fixture
-            .image_rx
-            .try_recv()
+            .decode()
             .expect("image capture")
             .encode(|image, hash| PendingImage::encode(image, hash, fixture.repo.images_dir()))
             .expect("encode image");
@@ -737,8 +717,7 @@ mod tests {
         let fixture = CaptureFixture::new();
         fixture.dispatch(fixture_payload(ClipboardPayloadKind::Image));
         let capture = fixture
-            .image_rx
-            .try_recv()
+            .decode()
             .expect("image capture")
             .encode(|image, hash| PendingImage::encode(image, hash, fixture.repo.images_dir()))
             .expect("encode image");
@@ -762,14 +741,14 @@ mod tests {
     fn test_dispatch_image_encoding_failure_then_delete_allows_retry() {
         let fixture = CaptureFixture::new();
         fixture.dispatch(fixture_payload(ClipboardPayloadKind::Image));
-        let capture = fixture.image_rx.try_recv().expect("image capture");
+        let capture = fixture.decode().expect("image capture");
         assert!(
             capture
                 .encode(|_, _| Err(std::io::Error::other("injected encoder failure").into()))
                 .is_err()
         );
         fixture.dispatch(fixture_payload(ClipboardPayloadKind::Image));
-        let capture = fixture.image_rx.try_recv().expect("image retry");
+        let capture = fixture.decode().expect("image retry");
         let record = capture
             .encode(|image, hash| PendingImage::encode(image, hash, fixture.repo.images_dir()))
             .expect("encode")
@@ -792,25 +771,71 @@ mod tests {
     #[test]
     fn test_dispatch_image_overwrite_and_late_failure_preserves_newest_attempt() {
         let fixture = CaptureFixture::new();
-        fixture.dispatch(ClipboardPayload::Image(make_test_image(1)));
-        let encoding = fixture.image_rx.try_recv().expect("encoding image");
-        fixture.dispatch(ClipboardPayload::Image(make_test_image(2)));
-        fixture.dispatch(ClipboardPayload::Image(make_test_image(3)));
+        fixture.dispatch(encoded_image(1));
+        let encoding = fixture.decode().expect("encoding image");
+        fixture.dispatch(encoded_image(2));
+        fixture.dispatch(encoded_image(3));
         assert!(
             encoding
                 .encode(|_, _| Err(std::io::Error::other("late failure").into()))
                 .is_err()
         );
-        let newest = fixture.image_rx.try_recv().expect("newest image");
+        let newest = fixture.decode().expect("newest image");
         assert_eq!(newest.hash, image_content_hash(&make_test_image(3)));
-        fixture.dispatch(ClipboardPayload::Image(make_test_image(3)));
+        fixture.dispatch(encoded_image(3));
         assert!(
-            fixture.image_rx.is_empty(),
+            fixture.decode().is_none(),
             "pending identical copy is suppressed"
         );
         drop(newest);
-        fixture.dispatch(ClipboardPayload::Image(make_test_image(3)));
+        fixture.dispatch(encoded_image(3));
         assert!(fixture.image_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn test_clear_and_delete_while_image_id_is_unknown_do_not_restore_history() {
+        let fixture = CaptureFixture::new();
+        fixture.dispatch(encoded_image(1));
+        super::super::clear_tracked_history(&fixture.repo, &fixture.tracker).expect("clear");
+        assert!(fixture.decode().is_none());
+        fixture.dispatch(encoded_image(1));
+        let id = image_content_hash(&make_test_image(1));
+        super::super::delete_tracked_record(&fixture.repo, id, &fixture.tracker).expect("delete");
+        assert!(fixture.decode().is_none());
+        fixture.dispatch(encoded_image(1));
+        super::super::delete_tracked_record(&fixture.repo, id.wrapping_add(1), &fixture.tracker)
+            .expect("delete unrelated");
+        assert!(fixture.decode().is_some());
+    }
+
+    #[test]
+    fn test_late_decoding_does_not_replace_newer_text_identity() {
+        let fixture = CaptureFixture::new();
+        fixture.dispatch(encoded_image(1));
+        fixture.text("later");
+        let image = fixture.decode().expect("older image");
+        fixture.text("later");
+        assert_eq!(fixture.rx.len(), 1);
+        let text = fixture.rx.try_recv().expect("pending text");
+        fixture.text("later");
+        assert!(fixture.rx.is_empty());
+        drop((text, image));
+    }
+
+    #[test]
+    fn test_reconnect_is_bounded_and_resets_after_delivery() {
+        let mut calls = 0;
+        let mut delays = Vec::new();
+        let result = watch_with_recovery(
+            |received| {
+                calls += 1;
+                *received = calls == 3;
+                Err(ClipboardError::Unavailable)
+            },
+            |delay| delays.push(delay.as_millis()),
+        );
+        assert_eq!(result, Err(ClipboardError::Unavailable));
+        assert_eq!(delays, [250, 500, 250, 500, 1000]);
     }
 
     #[test]
@@ -833,27 +858,29 @@ mod tests {
 
     #[test]
     fn test_capture_uses_highest_priority_readable_representation() {
-        let text = || Some("plain".to_owned());
-        let rich = || (Some("<b>plain</b>".to_owned()), None);
-        let unreadable = || (None, None);
-        let image = || Some(DynamicImage::new_rgba8(1, 1));
-        assert_matches!(
-            select_clipboard_payload(vec!["/tmp/file".into()], text, rich, image),
-            Some(ClipboardPayload::Files(_))
+        use StandardFormat::{Html, Image, Rtf, Text};
+
+        let select = |files, formats: &[StandardFormat]| {
+            preferred_format(files, |format| formats.contains(&format))
+        };
+        assert_eq!(
+            select(true, &[Text, Html, Image]),
+            Some(ClipboardPayloadKind::Files)
         );
-        assert_matches!(
-            select_clipboard_payload(vec![], text, rich, image),
-            Some(ClipboardPayload::RichText { html: Some(_), .. })
+        assert_eq!(
+            select(false, &[Text, Html, Image]),
+            Some(ClipboardPayloadKind::RichText)
         );
-        assert_matches!(
-            select_clipboard_payload(vec![], text, unreadable, image),
-            Some(ClipboardPayload::Image(_))
+        assert_eq!(
+            select(false, &[Text, Rtf]),
+            Some(ClipboardPayloadKind::RichText)
         );
-        assert_matches!(select_clipboard_payload(vec![], text, unreadable, || None), Some(ClipboardPayload::Text(value)) if value == "plain");
-        assert_matches!(
-            select_clipboard_payload(vec![], || None, unreadable, || None),
-            None
+        assert_eq!(
+            select(false, &[Text, Image]),
+            Some(ClipboardPayloadKind::Image)
         );
+        assert_eq!(select(false, &[Text]), Some(ClipboardPayloadKind::Text));
+        assert_eq!(select(false, &[Html]), None);
     }
 
     #[test]
@@ -880,41 +907,18 @@ mod tests {
     }
 
     #[test]
-    fn test_try_send_image_overwrite_when_slot_empty_enqueues_payload() {
-        let (tx, rx) = async_channel::bounded::<(DynamicImage, u64)>(1);
-
-        let result = try_send_image_overwrite(&tx, &rx, (make_test_image(1), 100));
-
-        assert!(result.is_ok());
-        assert_eq!(rx.len(), 1);
-        let (_img, hash) = rx.try_recv().expect("payload should be enqueued");
-        assert_eq!(hash, 100);
-    }
-
-    #[test]
-    fn test_try_send_image_overwrite_when_slot_full_drops_oldest_keeps_newest() {
-        let (tx, rx) = async_channel::bounded::<(DynamicImage, u64)>(1);
-
-        // Fill the slot with an "old" image.
-        try_send_image_overwrite(&tx, &rx, (make_test_image(1), 1))
-            .expect("Failed to enqueue first image");
-
-        // Second push must succeed by overwriting (newest-wins).
-        let result = try_send_image_overwrite(&tx, &rx, (make_test_image(2), 2));
-
-        assert!(result.is_ok());
-        assert_eq!(rx.len(), 1);
-        let (_img, hash) = rx.try_recv().expect("newest payload should be enqueued");
-        assert_eq!(hash, 2, "channel should retain the newest image");
-    }
-
-    #[test]
-    fn test_try_send_image_overwrite_when_channel_closed_returns_error() {
-        let (tx, rx) = async_channel::bounded::<(DynamicImage, u64)>(1);
-        tx.close();
-
-        let result = try_send_image_overwrite(&tx, &rx, (make_test_image(1), 1));
-
-        assert_matches!(result, Err(async_channel::TrySendError::Closed(_)));
+    fn test_invalid_image_is_rejected_by_worker_without_losing_next_capture() {
+        let fixture = CaptureFixture::new();
+        fixture.dispatch(ClipboardPayload::Image(ClipboardImage::from_bytes(
+            clipkit::ImageEncoding::Png,
+            b"invalid image".to_vec(),
+        )));
+        let queued = fixture
+            .image_rx
+            .try_recv()
+            .expect("callback must not decode");
+        assert!(queued.decode().is_err());
+        fixture.dispatch(encoded_image(1));
+        assert!(fixture.decode().is_some());
     }
 }

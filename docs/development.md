@@ -34,12 +34,14 @@ Run `make` or `make help` for the available targets. [Makefile](../Makefile) own
 | `make check` | Check all workspace targets with all features enabled |
 | `make clippy` | Lint all workspace targets with default features, then with all features. Fail on warnings in either run |
 | `make test` | Run workspace tests for all targets and features |
-| `make fmt` / `make fmt-check` | Format or check Rust across both packages |
+| `make fmt` / `make fmt-check` | Format or check Rust across the workspace |
 | `make doc` | Generate workspace rustdoc with warnings treated as errors |
 | `make precheck` | Format locally, then run the complete pre-commit gate |
 | `make clean` | Remove Cargo build artifacts |
 
-Direct Cargo targets support overrides such as `make build CARGO="rtk cargo"`; script targets retain their own command selection. The root desktop package is the default Cargo member. Use explicit `--workspace` for both packages or `-p ropy-core` for portable core work; see [Architecture](architecture.md).
+Direct Cargo targets support overrides such as `make build CARGO="rtk cargo"`; script targets retain their own command selection. The root desktop package is the default Cargo member. Use `--workspace` for both members, `-p ropy` for the desktop or `-p ropy-core` for the portable core. See [Architecture](architecture.md).
+
+Cargo downloads [clipkit](https://crates.io/crates/clipkit) from crates.io. No sibling checkout is required. When upgrading it, update the [X11 benchmark](../scripts/bench/clipboard/Cargo.toml) pin and both lockfiles so CI tests the same release as Ropy.
 
 For performance commands and measurement boundaries, use [release benchmarks](benchmarks.md) and [search benchmarks](search-performance.md). Do not run timing comparisons alongside compilation.
 

@@ -19,7 +19,7 @@ driver = ["demo", "gpui-kit/driver"]
 # The isolated GPUI platform implements the native file prompt signatures.
 futures-channel = { version = "0.3.34", optional = true }
 ropy-core = { path = "crates/ropy-core" }
-clipboard-rs = "0.3.5"
+clipkit = { version = "0.1.1", features = ["image"] }
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "x11", "assets"] }
 global-hotkey = "0.10.0"
 serde.workspace = true
@@ -55,7 +55,6 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 auto-launch = "0.6.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-clipboard-win = "5.4.3"
 windows-registry = "0.101.0"
 windows-result = "0.101.0"
 windows-sys = { version = "0.101.0", features = [
@@ -73,7 +72,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "global_shortcuts"] }
 futures-lite = "2.6.1"
-clipboard-rs = { version = "0.3.5", features = ["wayland"] }
+clipkit = { version = "0.1.1", features = ["wayland"] }
 enigo = { version = "0.6.1", features = ["wayland"] }
 tray-icon = { version = "0.27.0", default-features = false, features = ["ksni"] }
 x11rb = "0.14.0"

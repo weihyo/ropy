@@ -169,6 +169,7 @@ pub(crate) struct RopyBoard {
     pub(crate) selected_index: usize,
     pub(super) copy_in_progress: bool,
     pub(super) copy_generation: u64,
+    pending_write: Option<async_channel::WeakReceiver<crate::clipboard::ClipboardWriteResult>>,
     history: history::History,
     /// Coalesce retention requests independently of cancellable page reads.
     history_refresh: Arc<record_ops::HistoryRefresh>,
@@ -556,6 +557,7 @@ impl RopyBoard {
             copy_tx,
             copy_in_progress: false,
             copy_generation: 0,
+            pending_write: None,
             history: history::History::default(),
             history_refresh: Arc::default(),
             history_refresh_task: None,

@@ -48,7 +48,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Verify core dependency boundary
+      - name: Verify library dependency boundaries
         run: python3 scripts/check/check_core_dependencies.py
 
       - name: Test core without desktop system libraries
@@ -72,7 +72,8 @@ jobs:
             dbus \
             pkg-config \
             libxdo-dev \
-            libxkbcommon-x11-dev
+            libxkbcommon-x11-dev \
+            xauth xvfb
 
       - name: Cache cargo registry & target
         uses: Swatinem/rust-cache@v2
@@ -80,8 +81,14 @@ jobs:
           # PRs restore main's cache without paying to upload a branch-local copy.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Verify published clipkit transfers on isolated X11
+        run: bash scripts/bench/clipboard/run.sh clipkit
+
       - name: Run Rust precheck
         run: ./scripts/precheck.sh --check --rust
+
+      - name: Verify cached PNG writes above the clipboard read limit
+        run: cargo test --locked -p ropy --all-features test_write_image_submits_valid_cached_png_larger_than_read_budget -- --ignored
 
   cross-build:
     # Keep the existing check names for branch protection compatibility.

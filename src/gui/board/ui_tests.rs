@@ -2645,7 +2645,10 @@ async fn test_copy_completion_from_closed_window_preserves_new_request(cx: &mut 
         unreachable!("copy must request writer acknowledgement")
     };
 
-    old_done.try_send(Ok(())).unwrap();
+    assert!(
+        old_done.try_send(Ok(())).is_err(),
+        "obsolete request was not revoked"
+    );
     cx.run_until_parked();
     cx.update_window(new_handle.into(), |_, window, cx| {
         assert!(board.read(cx).copy_in_progress);
@@ -2696,7 +2699,9 @@ async fn test_copy_reactivation_allows_retry_before_previous_writer_finishes(
         rx.try_recv().is_ok(),
         "reactivated board did not queue the retry"
     );
-    drop(old_request);
+    assert!(
+        matches!(old_request, CopyRequest::Text { completion: Some(reply), .. } if reply.is_closed())
+    );
 }
 
 #[gpui_kit::test]

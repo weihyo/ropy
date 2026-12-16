@@ -1,0 +1,14 @@
+[package]
+name = "clipboard-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Keep comparison libraries out of the application and its lockfile.
+[workspace]
+
+[dependencies]
+clipkit = { version = "=0.1.1", features = ["image"] }
+arboard = "=3.7.0"
+clipboard-rs = "=0.3.5"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }

@@ -1,5 +1,26 @@
+use std::sync::{Arc, Mutex};
+
 use async_channel::Sender as CompletionSender;
 use thiserror::Error;
+
+/// Pin the first successful probe for both workers. A failed connection at
+/// startup must not permanently disable later copies.
+#[derive(Clone, Default)]
+pub(crate) struct ClipboardBackend(Arc<Mutex<Option<clipkit::Backend>>>);
+
+impl ClipboardBackend {
+    fn get(&self) -> Result<clipkit::Backend, clipkit::ClipboardError> {
+        let mut selected = crate::utils::lock_or_recover(&self.0);
+        if let Some(backend) = &*selected {
+            return Ok(backend.clone());
+        }
+        let backend = clipkit::Backend::detect()?;
+        *selected = Some(backend.clone());
+        drop(selected);
+        tracing::info!(?backend, "selected clipboard backend");
+        Ok(backend)
+    }
+}
 
 /// Capture acknowledgements and retryable deduplication.
 pub mod capture;
@@ -32,7 +53,7 @@ pub(crate) enum ClipboardWriteError {
     #[error("clipboard operation failed: {0}")]
     Clipboard(String),
     #[error("failed to load clipboard image: {0}")]
-    Image(#[from] image::ImageError),
+    Image(#[from] std::io::Error),
     #[error("cannot copy an empty file list")]
     EmptyFileList,
 }
@@ -59,6 +80,15 @@ pub(crate) enum CopyRequest {
 }
 
 impl CopyRequest {
+    const fn completion(&self) -> Option<&CompletionSender<ClipboardWriteResult>> {
+        match self {
+            Self::Text { completion, .. }
+            | Self::Image { completion, .. }
+            | Self::Files { completion, .. }
+            | Self::RichText { completion, .. } => completion.as_ref(),
+        }
+    }
+
     pub(crate) const fn text_with_completion(
         text: String,
         completion: CompletionSender<ClipboardWriteResult>,

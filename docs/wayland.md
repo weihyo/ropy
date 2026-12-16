@@ -79,7 +79,7 @@ Pinning prevents automatic dismissal. It does not force a native Wayland window 
 
 ## Capabilities and limits
 
-- Clipboard capture requires the data-control protocol used by `clipboard-rs` / `wl-clipboard-rs`. The watcher polls for changes. A working window or shortcut portal does not establish background clipboard support.
+- Native capture requires a regular data-control selection on a named seat; primary selection is not required. [clipkit](https://github.com/weihyo/clipkit) reads all requested formats from the same Wayland offer, including consecutive image-only offers. The writer and watcher share the first backend they can open. If native access is unavailable, Ropy tries X11 only with a usable `DISPLAY`. It does not switch during a session. An XWayland result, a working window or a shortcut portal does not establish native background clipboard support.
 - Immediate paste uses Enigo's Wayland virtual-keyboard support. The compositor must expose that protocol. Only one input backend is connected to avoid duplicate pastes. If initialization fails, clipboard write-back remains available for manual paste and the failure is logged.
 - Activation tokens require `xdg_activation_v1`; without it the window can still open, but focus follows the compositor's normal policy.
 - GNOME, KDE, Niri and other compositor combinations need separate validation of shortcuts, clipboard capture, paste and focus. The Sway test does not certify these desktops. A portal implementation alone does not supply data-control or virtual-keyboard support.
