@@ -75,55 +75,52 @@ mod tests {
     use super::{DesktopEntry, quote_exec_path};
 
     #[test]
-    fn test_sync_uses_selected_config_directory_and_preserves_other_profile() {
-        let directory = tempfile::tempdir().unwrap();
-        let legacy = directory.path().join("default/autostart/Ropy.desktop");
-        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-        std::fs::write(&legacy, "another profile").unwrap();
+    fn test_sync_uses_selected_config_directory_and_preserves_other_profile()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let legacy_dir = directory.path().join("default/autostart");
+        std::fs::create_dir_all(&legacy_dir)?;
+        let legacy = legacy_dir.join("Ropy.desktop");
+        std::fs::write(&legacy, "another profile")?;
         let config = directory.path().join("custom config");
         let entry = DesktopEntry::new(&config, "Ropy", "/opt/ropy");
 
-        entry.sync_state(true).unwrap();
+        entry.sync_state(true)?;
         let path = config.join("autostart/Ropy.desktop");
-        assert!(
-            std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("Exec=\"/opt/ropy\"\n")
-        );
-        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "another profile");
-        entry.sync_state(false).unwrap();
-        entry.sync_state(false).unwrap();
+        assert!(std::fs::read_to_string(&path)?.contains("Exec=\"/opt/ropy\"\n"));
+        assert_eq!(std::fs::read_to_string(&legacy)?, "another profile");
+        entry.sync_state(false)?;
+        entry.sync_state(false)?;
         assert!(!path.exists());
-        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "another profile");
+        assert_eq!(std::fs::read_to_string(&legacy)?, "another profile");
+        Ok(())
     }
 
     #[test]
-    fn test_sync_repairs_enabled_entry_after_executable_moves() {
-        let directory = tempfile::tempdir().unwrap();
-        DesktopEntry::new(directory.path(), "Ropy", "/opt/old/ropy")
-            .sync_state(true)
-            .unwrap();
+    fn test_sync_repairs_enabled_entry_after_executable_moves()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        DesktopEntry::new(directory.path(), "Ropy", "/opt/old/ropy").sync_state(true)?;
         let entry = DesktopEntry::new(directory.path(), "Ropy", "/opt/My Apps/ropy");
-        entry.sync_state(true).unwrap();
-        entry.sync_state(true).unwrap();
-        let contents =
-            std::fs::read_to_string(directory.path().join("autostart/Ropy.desktop")).unwrap();
+        entry.sync_state(true)?;
+        entry.sync_state(true)?;
+        let contents = std::fs::read_to_string(directory.path().join("autostart/Ropy.desktop"))?;
         assert!(contents.contains("Exec=\"/opt/My Apps/ropy\"\n"));
         assert!(!contents.contains("/opt/old/ropy"));
+        Ok(())
     }
 
     #[test]
-    fn test_sync_reports_unwritable_destination_without_replacing_it() {
-        let directory = tempfile::tempdir().unwrap();
+    fn test_sync_reports_unwritable_destination_without_replacing_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
         let path = directory.path().join("autostart/Ropy.desktop");
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::write(path.join("sentinel"), "keep").unwrap();
+        std::fs::create_dir_all(&path)?;
+        std::fs::write(path.join("sentinel"), "keep")?;
         let entry = DesktopEntry::new(directory.path(), "Ropy", "/opt/ropy");
         assert!(entry.sync_state(true).is_err());
-        assert_eq!(
-            std::fs::read_to_string(path.join("sentinel")).unwrap(),
-            "keep"
-        );
+        assert_eq!(std::fs::read_to_string(path.join("sentinel"))?, "keep");
+        Ok(())
     }
 
     #[rstest::rstest]

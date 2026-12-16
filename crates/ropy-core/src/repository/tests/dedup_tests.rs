@@ -1,4 +1,8 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
+#![expect(
+    clippy::panic,
+    reason = "Unexpected record variants invalidate the deduplication assertions"
+)]
+
 //! Tests for deduplication, cleanup, favorites, delete, and clear.
 
 use rstest::rstest;

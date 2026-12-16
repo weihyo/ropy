@@ -16,8 +16,7 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) struct ColorEditor {
+pub(in crate::gui) struct ColorEditor {
     pub(crate) input: Entity<InputState>,
     sliders: [Entity<SliderState>; 3],
     role: ColorRole,
@@ -30,7 +29,7 @@ pub(super) struct ColorEdited;
 impl EventEmitter<ColorEdited> for ColorEditor {}
 
 impl ColorEditor {
-    pub(crate) fn new(
+    pub(super) fn new(
         role: ColorRole,
         value: u32,
         text: Option<String>,

@@ -277,7 +277,10 @@ const fn tray_event_from_icon_event(event: &TrayIconEvent) -> Option<TrayEvent> 
 }
 
 #[cfg(test)]
-#[expect(clippy::panic)]
+#[expect(
+    clippy::panic,
+    reason = "Missing embedded assets or tray initialization failures invalidate the menu fixture"
+)]
 mod tests {
     use rstest::rstest;
 

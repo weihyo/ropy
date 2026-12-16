@@ -1,4 +1,7 @@
-#![allow(clippy::unwrap_used)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Promo fixtures require valid command options and a writable capture directory"
+)]
 
 use std::assert_matches;
 

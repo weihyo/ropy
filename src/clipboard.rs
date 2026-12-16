@@ -113,7 +113,11 @@ pub(crate) enum LastCopyState {
 }
 
 #[cfg(test)]
-#[expect(clippy::panic, clippy::unwrap_used)]
+#[expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "Each copy request must carry the expected payload and a working completion channel"
+)]
 mod tests {
 
     use std::assert_matches;
@@ -141,7 +145,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
     fn test_copy_request_image_with_completion_sends_signal() {
         let (completion_tx, completion_rx) = async_channel::bounded(1);
         let request =
@@ -161,7 +164,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
     fn test_copy_request_files_with_completion_sends_signal() {
         let (completion_tx, completion_rx) = async_channel::bounded(1);
         let request =
@@ -181,7 +183,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
     fn test_copy_request_rich_text_with_completion_sends_signal() {
         let (completion_tx, completion_rx) = async_channel::bounded(1);
         let request = CopyRequest::rich_text_with_completion(

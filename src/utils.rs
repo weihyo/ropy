@@ -64,7 +64,10 @@ mod tests {
 
     #[test]
     #[cfg(any(unix, target_os = "windows"))]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The child must start and exit before its status can be checked"
+    )]
     fn test_spawn_opener_waits_for_child_exit() {
         let mut command = cfg_select! {
             unix => Command::new("sh"),
@@ -79,7 +82,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The missing executable fixture needs an existing parent directory"
+    )]
     fn test_spawn_opener_missing_command_returns_error_without_panicking() {
         let directory = tempfile::tempdir().unwrap();
         let command = Command::new(directory.path().join("missing-opener"));

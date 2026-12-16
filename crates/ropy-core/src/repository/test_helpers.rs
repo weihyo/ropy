@@ -1,4 +1,9 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "Repository fixtures need a writable temporary directory and valid timestamps"
+)]
+
 //! Shared test helpers for repository tests.
 
 use chrono::{DateTime, Local};

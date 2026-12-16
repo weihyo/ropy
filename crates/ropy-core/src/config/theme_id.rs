@@ -48,7 +48,10 @@ fn normalize_theme_code(code: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![expect(
+        clippy::unwrap_used,
+        reason = "The TOML fixtures represent valid theme identifiers"
+    )]
     use rstest::rstest;
     use serde::Deserialize;
 

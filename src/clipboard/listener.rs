@@ -328,7 +328,10 @@ pub(crate) fn prepare_clipboard_monitor(
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used)]
+#[expect(
+    clippy::expect_used,
+    reason = "Capture tests require a writable fixture and delivery of the queued capture"
+)]
 mod tests {
     use std::assert_matches;
 

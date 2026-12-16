@@ -30,7 +30,10 @@ fn wait_until(stage: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
-#[expect(clippy::expect_used)]
+#[expect(
+    clippy::expect_used,
+    reason = "The handoff test requires a compiled subprocess fixture"
+)]
 fn compile_fixture(binary: &Path, opt_level: u8) {
     let status = Command::new("rustc")
         .arg("--edition=2024")
@@ -61,7 +64,10 @@ fn test_restart_handoff_waits_for_parent_and_recovers_failed_startup(
     run_handoff(scenario);
 }
 
-#[expect(clippy::expect_used)]
+#[expect(
+    clippy::expect_used,
+    reason = "The scenario needs a temporary installation and a running updater"
+)]
 fn run_handoff(scenario: HandoffScenario) {
     let temporary = tempfile::tempdir().expect("temporary installation");
     let directory = temporary
@@ -151,7 +157,10 @@ fn run_handoff(scenario: HandoffScenario) {
     assert_completed_handoff(&root, &target, scenario, &original_bytes, &staged_bytes);
 }
 
-#[expect(clippy::expect_used)]
+#[expect(
+    clippy::expect_used,
+    reason = "The child must finish and leave readable handoff artifacts"
+)]
 fn assert_completed_handoff(
     root: &Path,
     target: &Path,

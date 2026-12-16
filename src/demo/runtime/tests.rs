@@ -1,4 +1,7 @@
-#![allow(clippy::unwrap_used)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Demo fixtures use valid options and must produce a usable profile"
+)]
 
 use std::path::PathBuf;
 

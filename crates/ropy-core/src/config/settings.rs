@@ -1,4 +1,3 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 use std::{
     cfg_select,
     collections::BTreeMap,
@@ -452,6 +451,11 @@ impl Default for PreviewSettings {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "Settings fixtures must parse and serialize before comparing persisted values"
+)]
 mod tests {
     use std::assert_matches;
 
@@ -659,7 +663,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
     fn test_confirm_mode_serialization() {
         let toml = toml::to_string(&ConfirmSettings {
             mode: ConfirmMode::PasteImmediately,
@@ -835,7 +838,6 @@ max_history_records = 100
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
     fn test_layout_mode_serialization_round_trip() {
         let mut settings = Settings::default();
         settings.layout.mode = LayoutMode::Grid;
@@ -977,7 +979,6 @@ max_history_records = 100
     // ── Language Tests ────────────────────────────────────────────
 
     #[test]
-    #[expect(clippy::unwrap_used)]
     fn test_settings_language_round_trip() {
         let mut settings = Settings::default();
 
@@ -993,7 +994,6 @@ max_history_records = 100
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
     fn test_settings_theme_round_trip() {
         let mut settings = Settings::default();
         let themes = vec!["ropy-light", "ropy-dark", "custom-theme"];
@@ -1009,7 +1009,6 @@ max_history_records = 100
     // ── Integration-style Tests ───────────────────────────────────
 
     #[test]
-    #[expect(clippy::unwrap_used)]
     fn test_settings_serialization_format() {
         let settings = Settings::default();
         let toml = toml::to_string_pretty(&settings).unwrap();

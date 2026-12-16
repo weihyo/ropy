@@ -96,7 +96,10 @@ pub(crate) fn run(ready: PathBuf) -> Result<(), BenchmarkError> {
 }
 
 #[cfg(test)]
-#[expect(clippy::unwrap_used)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "Benchmark tests use valid arguments and require writable temporary storage"
+)]
 mod tests {
     use super::*;
 

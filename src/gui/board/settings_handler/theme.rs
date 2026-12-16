@@ -28,7 +28,7 @@ impl RopyBoard {
         cx.notify();
     }
 
-    pub(crate) fn save_selected_theme(
+    pub(in crate::gui) fn save_selected_theme(
         &self,
         target: super::settings_editor::theme::ThemeTarget,
         id: &crate::gui::theme::ThemeId,

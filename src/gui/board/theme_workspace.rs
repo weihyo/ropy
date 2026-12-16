@@ -32,7 +32,7 @@ pub(crate) struct ThemeDraft {
     pub(crate) name: Entity<InputState>,
     pub(crate) dark: bool,
     pub(crate) advanced: bool,
-    pub(crate) preview_role: ColorRole,
+    pub(in crate::gui) preview_role: ColorRole,
     pub(crate) colors: Vec<ThemeColor>,
     baseline: ThemeDocument,
     target: Option<(ThemeId, String)>,
@@ -40,8 +40,8 @@ pub(crate) struct ThemeDraft {
 }
 
 pub(crate) struct ThemeColor {
-    pub(crate) role: ColorRole,
-    pub(crate) editor: Entity<ColorEditor>,
+    pub(in crate::gui) role: ColorRole,
+    pub(in crate::gui) editor: Entity<ColorEditor>,
 }
 
 impl ThemeDraft {
@@ -102,7 +102,7 @@ impl ThemeDraft {
         }
     }
 
-    pub(crate) fn preview(&self, cx: &App) -> ThemeDocument {
+    pub(in crate::gui) fn preview(&self, cx: &App) -> ThemeDocument {
         let mut document = self.baseline.clone();
         document.name = self.name.read(cx).value().to_string();
         document.mode = if self.dark {

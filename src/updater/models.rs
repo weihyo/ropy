@@ -58,7 +58,10 @@ mod tests {
     use super::*;
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The sample payload represents a valid GitHub release"
+    )]
     fn test_github_release_deserialize_when_valid_json_parses_assets() {
         let release: GitHubRelease = serde_json::from_str(
             r#"{

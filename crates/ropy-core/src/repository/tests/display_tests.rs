@@ -1,4 +1,3 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 //! Tests for display ordering, lookup, and multi-step sequences.
 
 use std::thread;

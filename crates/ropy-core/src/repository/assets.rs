@@ -1,4 +1,3 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 use std::{
     borrow::Cow,
     fs,
@@ -220,6 +219,10 @@ pub(crate) fn remove_rich_text_files(meta: &RichTextMeta) {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "The asset tests require a writable fixture directory and known file contents"
+)]
 mod tests {
     use std::{path::Path, thread, time::Duration};
 

@@ -1,4 +1,8 @@
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "Fixture trees must open and accept writes before testing atomic batch failures"
+)]
 
 use std::{
     sync::mpsc,

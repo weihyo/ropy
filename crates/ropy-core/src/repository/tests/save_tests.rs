@@ -1,4 +1,8 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
+#![expect(
+    clippy::panic,
+    reason = "Unexpected payload variants must fail the save round trip"
+)]
+
 //! Tests for `save*` paths: text, files, images, rich-text, and serialization
 //! round-trips.
 

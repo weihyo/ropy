@@ -11,56 +11,50 @@ use gpui_kit::{
 use super::{LimitEdit, RopyBoard};
 use crate::config::LayoutMode;
 
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) mod theme;
+pub(in crate::gui) mod theme;
 
 #[derive(Debug, Clone, Copy, Default)]
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) struct HotkeyEditorState {
-    pub(crate) recording: bool,
-    pub(crate) saving: bool,
+pub(in crate::gui) struct HotkeyEditorState {
+    pub(in crate::gui) recording: bool,
+    pub(in crate::gui) saving: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) struct SettingsPanelState {
-    pub(crate) window_opacity_slider_visible: bool,
-    pub(crate) hover_preview_enabled: bool,
-    pub(crate) space_preview_enabled: bool,
+pub(in crate::gui) struct SettingsPanelState {
+    pub(in crate::gui) window_opacity_slider_visible: bool,
+    pub(in crate::gui) hover_preview_enabled: bool,
+    pub(in crate::gui) space_preview_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) struct AutostartSettingsState {
-    pub(crate) enabled: bool,
+pub(in crate::gui) struct AutostartSettingsState {
+    pub(in crate::gui) enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) struct UpdateSettingsState {
-    pub(crate) auto_check_enabled: bool,
-    pub(crate) include_prerelease_enabled: bool,
+pub(in crate::gui) struct UpdateSettingsState {
+    pub(in crate::gui) auto_check_enabled: bool,
+    pub(in crate::gui) include_prerelease_enabled: bool,
 }
 
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) struct SettingsEditor {
-    pub(crate) hotkey: HotkeyEditorState,
-    pub(crate) pending_hotkey: String,
-    pub(crate) hotkey_before_recording: String,
-    pub(crate) settings_activation_key_input: Entity<InputState>,
-    pub(crate) settings_max_storage_input: Entity<InputState>,
+pub(in crate::gui) struct SettingsEditor {
+    pub(in crate::gui) hotkey: HotkeyEditorState,
+    pub(in crate::gui) pending_hotkey: String,
+    pub(in crate::gui) hotkey_before_recording: String,
+    pub(in crate::gui) settings_activation_key_input: Entity<InputState>,
+    pub(in crate::gui) settings_max_storage_input: Entity<InputState>,
     _subscriptions: [Subscription; 5],
-    pub(crate) scroll: ScrollHandle,
-    pub(crate) settings_window_opacity_slider: Entity<SliderState>,
-    pub(crate) panel_state: SettingsPanelState,
-    pub(crate) theme: theme::ThemeEditor,
-    pub(crate) selected_layout: usize,
-    pub(crate) layout_select: Entity<SelectState<Vec<SharedString>>>,
-    pub(crate) window_opacity_percent: u8,
-    pub(crate) autostart: AutostartSettingsState,
-    pub(crate) selected_language: usize,
-    pub(crate) language_select: Entity<SelectState<Vec<SharedString>>>,
-    pub(crate) update_settings: UpdateSettingsState,
+    pub(in crate::gui) scroll: ScrollHandle,
+    pub(in crate::gui) settings_window_opacity_slider: Entity<SliderState>,
+    pub(in crate::gui) panel_state: SettingsPanelState,
+    pub(in crate::gui) theme: theme::ThemeEditor,
+    pub(in crate::gui) selected_layout: usize,
+    pub(in crate::gui) layout_select: Entity<SelectState<Vec<SharedString>>>,
+    pub(in crate::gui) window_opacity_percent: u8,
+    pub(in crate::gui) autostart: AutostartSettingsState,
+    pub(in crate::gui) selected_language: usize,
+    pub(in crate::gui) language_select: Entity<SelectState<Vec<SharedString>>>,
+    pub(in crate::gui) update_settings: UpdateSettingsState,
 }
 
 fn build_window_opacity_slider(

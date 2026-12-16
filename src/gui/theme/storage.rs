@@ -10,8 +10,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 #[derive(Debug, thiserror::Error)]
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) enum ThemeWriteError {
+pub(in crate::gui) enum ThemeWriteError {
     #[error(transparent)]
     Document(#[from] DocumentError),
     #[error(transparent)]
@@ -25,17 +24,16 @@ pub(crate) enum ThemeWriteError {
     },
 }
 
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) struct ThemeWrite {
-    pub(crate) definition: ThemeDefinition,
-    pub(crate) source: String,
+pub(in crate::gui) struct ThemeWrite {
+    pub(in crate::gui) definition: ThemeDefinition,
+    pub(in crate::gui) source: String,
     path: PathBuf,
     backup: Option<NamedTempFile>,
 }
 
 impl ThemeWrite {
     /// Prepare the old file before replacing it, so rollback never truncates it.
-    pub(crate) fn save(
+    pub(in crate::gui) fn save(
         directory: &Path,
         document: &ThemeDocument,
         existing: Option<(&ThemeId, &str)>,
@@ -81,7 +79,7 @@ impl ThemeWrite {
         })
     }
 
-    pub(crate) fn rollback(self) -> Result<(), ThemeWriteError> {
+    pub(in crate::gui) fn rollback(self) -> Result<(), ThemeWriteError> {
         // Refuse to undo edits made after our save. This is a best-effort check,
         // not a filesystem CAS: an uncooperative writer can still race the
         // following rename/remove. On any read conflict, keep the recovery copy.
@@ -126,14 +124,17 @@ fn staged_file(directory: &Path, bytes: &[u8]) -> Result<NamedTempFile, std::io:
     Ok(file)
 }
 
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) fn export(path: &Path, source: &str) -> Result<(), std::io::Error> {
+pub(in crate::gui) fn export(path: &Path, source: &str) -> Result<(), std::io::Error> {
     crate::utils::write_atomic(path, source.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
+    #![expect(
+        clippy::unwrap_used,
+        clippy::panic,
+        reason = "Theme storage fixtures require writable files and the expected write outcome"
+    )]
     use super::*;
 
     fn document() -> ThemeDocument {

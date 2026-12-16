@@ -1,4 +1,8 @@
-#![cfg_attr(test, allow(clippy::panic, clippy::expect_used, clippy::unwrap_used))]
+#![expect(
+    clippy::panic,
+    clippy::expect_used,
+    reason = "Board fixtures require a valid local time, an open board and matching copy request variants"
+)]
 
 use std::{assert_matches, collections::HashSet};
 

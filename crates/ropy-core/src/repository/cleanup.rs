@@ -1,4 +1,3 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 //! Cleanup strategies for the clipboard repository.
 
 use std::collections::HashSet;
@@ -228,6 +227,11 @@ impl<B: StorageBackend> ClipboardRepository<B> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "Cleanup assertions require seeded records and a readable repository"
+)]
 mod tests {
     use rstest::rstest;
 

@@ -83,7 +83,10 @@ pub fn sort_for_display(records: &mut [ClipboardRecord]) {
 }
 
 #[cfg(test)]
-#[expect(clippy::panic)]
+#[expect(
+    clippy::panic,
+    reason = "The display fixture requires valid local timestamps"
+)]
 mod tests {
     use std::cmp::Ordering;
 
@@ -119,7 +122,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::expect_used)]
+    #[expect(
+        clippy::expect_used,
+        reason = "The snapshot fixture must save and pin records before applying the limit"
+    )]
     fn test_display_snapshot_limit_keeps_favorites_and_pins_with_membership() {
         let (_temp_dir, repo) = crate::repository::test_helpers::create_test_repo();
         let favorite = repo.save_text("favorite".into()).expect("favorite");

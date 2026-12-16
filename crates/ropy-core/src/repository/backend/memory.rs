@@ -1,4 +1,7 @@
-#![allow(clippy::significant_drop_tightening)]
+#![expect(
+    clippy::significant_drop_tightening,
+    reason = "The transaction guard must span the entire batch so readers cannot observe partial writes"
+)]
 
 //! In-memory implementation of the repository storage backend used by tests.
 

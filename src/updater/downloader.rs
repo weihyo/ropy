@@ -359,7 +359,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "A complete in-memory download must report its final progress"
+    )]
     fn test_stream_download_valid_payload_reports_completion() {
         let (tx, rx) = async_channel::bounded(8);
         let mut output = Vec::new();
@@ -369,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::expect_used)]
+    #[expect(clippy::expect_used, reason = "The sample checksum is a valid digest")]
     fn test_parse_checksum_when_valid_returns_normalized_hash() {
         let checksum =
             "A948904F2F0F479B8F8197694B30184B0D2ED1C1CD2A1EC0FB85D299A192A447  ropy.tar.xz\n";
@@ -440,7 +443,10 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The malicious archive must be created successfully before extraction is tested"
+    )]
     fn test_extract_zip_parent_path_rejects_before_writing() {
         use std::io::Write;
 
@@ -465,7 +471,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The fixture contains the requested binary at the root"
+    )]
     fn test_find_binary_in_dir() {
         let tmp = tempfile::tempdir().unwrap();
         let bin_path = tmp.path().join("ropy");
@@ -476,7 +485,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The fixture contains the requested binary in a nested directory"
+    )]
     fn test_find_binary_in_nested_dir() {
         let tmp = tempfile::tempdir().unwrap();
         let nested = tmp.path().join("ropy-aarch64-apple-darwin");
@@ -489,7 +501,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The empty search fixture must contain only the unrelated file"
+    )]
     fn test_find_binary_missing() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("readme.txt"), b"hi").unwrap();
@@ -499,7 +514,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The checksum fixture must be readable before comparing the digest"
+    )]
     fn test_compute_sha256_hex_reads_file_content_expected() {
         let tmp = tempfile::tempdir().unwrap();
         let asset_path = tmp.path().join("asset.bin");

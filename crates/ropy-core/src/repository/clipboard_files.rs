@@ -84,7 +84,10 @@ pub fn hash_file_paths(paths: &[String]) -> u64 {
 }
 
 #[cfg(test)]
-#[expect(clippy::panic)]
+#[expect(
+    clippy::panic,
+    reason = "A valid file list must serialize before testing clipboard round trips"
+)]
 mod tests {
     use super::*;
 

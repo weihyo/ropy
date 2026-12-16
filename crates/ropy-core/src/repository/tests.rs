@@ -1,4 +1,9 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "Repository scenarios require successful setup and reads unless they explicitly assert an error"
+)]
+
 //! Repository integration tests, split by theme.
 //!
 //! Each module groups one behavioral concern to make tests easier to navigate.

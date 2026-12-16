@@ -1,4 +1,3 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 use std::{env, path::Path};
 
 #[cfg(target_os = "macos")]
@@ -243,7 +242,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The test executable must have a resolvable path"
+    )]
     fn test_get_app_path() {
         let path = AutoStartManager::get_app_path();
         assert!(path.is_ok());
@@ -253,7 +255,10 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "macos")]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The fixture executable is inside a valid macOS app bundle"
+    )]
     fn test_resolve_app_path_macos_bundle_executable_returns_bundle_path() {
         let executable_path = Path::new("/Applications/Ropy.app/Contents/MacOS/ropy");
 

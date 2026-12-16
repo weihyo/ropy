@@ -236,7 +236,10 @@ pub(in crate::gui::board) fn estimated_grid_card_height(record: &ClipboardRecord
 }
 
 #[cfg(test)]
-#[expect(clippy::panic)]
+#[expect(
+    clippy::panic,
+    reason = "The fixed local time must exist for the date grouping fixture"
+)]
 mod tests {
     use chrono::{Local, TimeZone};
 

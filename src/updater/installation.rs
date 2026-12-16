@@ -136,78 +136,78 @@ mod tests {
         assert!(Installation::detect(Path::new(path)).target().is_err());
     }
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_installation_external_marker_blocks_custom_prefix() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_installation_external_marker_blocks_custom_prefix() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
         let executable = dir.path().join("ropy");
-        std::fs::write(dir.path().join(".ropy-managed"), b"").unwrap();
+        std::fs::write(dir.path().join(".ropy-managed"), b"")?;
         assert_eq!(Installation::detect(&executable), Installation::Managed);
+        Ok(())
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_installation_homebrew_bundle_marker_rejects_replacement() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_installation_homebrew_bundle_marker_rejects_replacement() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
         let contents = dir.path().join("Ropy.app/Contents");
-        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
-        std::fs::write(contents.join(".ropy-managed"), b"").unwrap();
+        std::fs::create_dir_all(contents.join("MacOS"))?;
+        std::fs::write(contents.join(".ropy-managed"), b"")?;
         let installation = Installation::detect(&contents.join("MacOS/ropy"));
         assert_eq!(installation, Installation::Managed);
         assert!(installation.target().is_err());
+        Ok(())
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_installation_bundle_targets_whole_app() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_installation_bundle_targets_whole_app() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
         let bundle = dir.path().join("Ropy.app");
         assert_eq!(
             Installation::detect(&bundle.join("Contents/MacOS/ropy")),
             Installation::Bundle(bundle)
         );
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_installation_homebrew_caskroom_symlink_rejects_replacement() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_installation_homebrew_caskroom_symlink_rejects_replacement() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
         let bundle = dir.path().join("Applications/Ropy.app");
         let exe = bundle.join("Contents/MacOS/ropy");
-        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::write(&exe, b"").unwrap();
+        std::fs::create_dir_all(bundle.join("Contents/MacOS"))?;
+        std::fs::write(&exe, b"")?;
 
         let caskroom = dir.path().join("Caskroom/ropy");
         let version_dir = caskroom.join("0.7.3");
-        std::fs::create_dir_all(&version_dir).unwrap();
-        std::os::unix::fs::symlink(&bundle, version_dir.join("Ropy.app")).unwrap();
+        std::fs::create_dir_all(&version_dir)?;
+        std::os::unix::fs::symlink(&bundle, version_dir.join("Ropy.app"))?;
 
         let installation = Installation::detect_with_caskrooms(&exe, &[caskroom]);
         assert_eq!(installation, Installation::Managed);
         assert!(installation.target().is_err());
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_installation_unrelated_caskroom_symlink_keeps_bundle() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_installation_unrelated_caskroom_symlink_keeps_bundle() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
         let managed_bundle = dir.path().join("Applications/Ropy.app");
-        std::fs::create_dir_all(managed_bundle.join("Contents/MacOS")).unwrap();
+        std::fs::create_dir_all(managed_bundle.join("Contents/MacOS"))?;
 
         let standalone_bundle = dir.path().join("Standalone/Ropy.app");
         let standalone_exe = standalone_bundle.join("Contents/MacOS/ropy");
-        std::fs::create_dir_all(standalone_exe.parent().unwrap()).unwrap();
-        std::fs::write(&standalone_exe, b"").unwrap();
+        std::fs::create_dir_all(standalone_bundle.join("Contents/MacOS"))?;
+        std::fs::write(&standalone_exe, b"")?;
 
         let caskroom = dir.path().join("Caskroom/ropy");
         let version_dir = caskroom.join("0.7.3");
-        std::fs::create_dir_all(&version_dir).unwrap();
-        std::os::unix::fs::symlink(&managed_bundle, version_dir.join("Ropy.app")).unwrap();
+        std::fs::create_dir_all(&version_dir)?;
+        std::os::unix::fs::symlink(&managed_bundle, version_dir.join("Ropy.app"))?;
 
         assert_eq!(
             Installation::detect_with_caskrooms(&standalone_exe, &[caskroom]),
             Installation::Bundle(standalone_bundle)
         );
+        Ok(())
     }
 }

@@ -433,7 +433,10 @@ fn register_hotkey(hotkey_str: &str) -> Option<GlobalHotKeyManager> {
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used)]
+#[expect(
+    clippy::expect_used,
+    reason = "Hotkey tests require a live board, a settings directory and registration replies"
+)]
 mod tests {
     use std::{assert_matches, cell::Cell};
 

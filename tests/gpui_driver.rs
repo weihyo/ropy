@@ -1,6 +1,9 @@
 //! Manual native smoke. Requires a disposable graphical session, not the user's desktop.
 #![cfg(all(feature = "driver", debug_assertions))]
-#![allow(clippy::expect_used)]
+#![expect(
+    clippy::expect_used,
+    reason = "The driver harness requires its output directory and a live child process"
+)]
 
 use std::{
     fs,

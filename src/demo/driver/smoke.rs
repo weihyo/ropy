@@ -1,10 +1,16 @@
 //! Run the same command and reply checks against Kit's test Session and native stdin.
-#![allow(clippy::expect_used)]
+#![expect(
+    clippy::expect_used,
+    reason = "Each driver command must return a JSON reply with the requested window data"
+)]
 
 use serde_json::Value;
 
 #[derive(Clone, Copy)]
-#[expect(clippy::redundant_pub_crate)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The driver and its test harness share the smoke protocol without exporting it"
+)]
 pub(crate) enum Fixture {
     Promo,
     Demo,
@@ -224,7 +230,10 @@ impl<F: FnMut(&str) -> String> Driver<F> {
     }
 }
 
-#[expect(clippy::redundant_pub_crate)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The driver and its test harness share the smoke protocol without exporting it"
+)]
 pub(crate) fn run(fixture: Fixture, capture: bool, send: impl FnMut(&str) -> String) {
     let mut driver = Driver(send);
     // Window titles may be empty on Linux. Use live ids and verify the content.

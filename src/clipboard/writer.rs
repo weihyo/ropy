@@ -297,7 +297,10 @@ fn notify_completion(
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used)]
+#[expect(
+    clippy::expect_used,
+    reason = "The writer tests require readable source files in a temporary directory"
+)]
 mod tests {
     use std::assert_matches;
 
@@ -500,7 +503,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The PNG fixture must encode and decode before comparing pixels"
+    )]
     fn test_load_image_from_path_when_png_exists_returns_decoded_image() {
         let temp_dir = tempfile::tempdir().unwrap();
         let image_path = temp_dir.path().join("test.png");

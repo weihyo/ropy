@@ -174,7 +174,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::expect_used)]
+    #[expect(
+        clippy::expect_used,
+        reason = "The locale test needs a separate process to isolate global language state"
+    )]
     fn test_language_switch_updates_application_components_and_other_threads() {
         // rust-i18n's locale is process-wide. Run mutations in a child test
         // process so concurrent GPUI tests cannot observe another language.

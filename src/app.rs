@@ -1,4 +1,3 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 //! Application lifecycle management and subsystem orchestration.
 //!
 //! This module is the top-level coordinator that wires together the clipboard
@@ -325,6 +324,11 @@ fn finish_startup(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "The application fixture needs a temporary repository and a working notification channel"
+)]
 mod tests {
     use super::*;
 

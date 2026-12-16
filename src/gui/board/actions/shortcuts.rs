@@ -465,7 +465,10 @@ impl RopyBoard {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![expect(
+        clippy::unwrap_used,
+        reason = "The fixture bindings must compile before matching keystrokes"
+    )]
 
     use rstest::rstest;
 

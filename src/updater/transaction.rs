@@ -422,171 +422,174 @@ mod tests {
     use super::*;
 
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_startup_recovery_discards_unreadable_transaction_and_keeps_starting() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_startup_recovery_discards_unreadable_transaction_and_keeps_starting()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         let target = dir.path().join("ropy");
-        fs::write(&target, "installed").unwrap();
+        fs::write(&target, "installed")?;
         let transaction = Transaction {
             target: target.clone(),
             bundle: false,
             origin: None,
         };
-        fs::create_dir_all(transaction.backup()).unwrap();
-        fs::write(transaction.backup().join("ropy"), "backup").unwrap();
+        fs::create_dir_all(transaction.backup())?;
+        fs::write(transaction.backup().join("ropy"), "backup")?;
         fs::write(
             transaction.root().join("transaction.json"),
             b"{ not a transaction",
-        )
-        .unwrap();
+        )?;
 
-        assert!(!recover_interrupted_transaction(&transaction.root()).unwrap());
+        assert!(!recover_interrupted_transaction(&transaction.root())?);
         assert!(
             !transaction.root().exists(),
             "unreadable metadata must not block startup"
         );
-        assert_eq!(fs::read_to_string(&target).unwrap(), "installed");
+        assert_eq!(fs::read_to_string(&target)?, "installed");
+        Ok(())
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_startup_recovery_removes_backup_of_acknowledged_update() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_startup_recovery_removes_backup_of_acknowledged_update()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         let target = dir.path().join("ropy");
-        fs::write(&target, "old").unwrap();
+        fs::write(&target, "old")?;
         let transaction = Transaction {
             target: target.clone(),
             bundle: false,
             origin: None,
         };
-        fs::create_dir_all(transaction.root()).unwrap();
-        fs::rename(&target, transaction.backup()).unwrap();
-        fs::write(&target, "new").unwrap();
-        let metadata = serde_json::to_vec(&transaction).unwrap();
-        fs::write(transaction.root().join("transaction.json"), metadata).unwrap();
-        fs::write(transaction.root().join("healthy"), b"healthy").unwrap();
+        fs::create_dir_all(transaction.root())?;
+        fs::rename(&target, transaction.backup())?;
+        fs::write(&target, "new")?;
+        let metadata = serde_json::to_vec(&transaction)?;
+        fs::write(transaction.root().join("transaction.json"), metadata)?;
+        fs::write(transaction.root().join("healthy"), b"healthy")?;
 
-        assert!(!recover_interrupted_transaction(&transaction.root()).unwrap());
+        assert!(!recover_interrupted_transaction(&transaction.root())?);
         assert!(!transaction.backup().exists());
-        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&target)?, "new");
+        Ok(())
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_transaction_version_change_and_legacy_metadata_require_redownload() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_transaction_version_change_and_legacy_metadata_require_redownload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         let target = dir.path().join("ropy");
         let source = dir.path().join("new");
-        fs::write(&target, "original").unwrap();
-        fs::write(&source, "new").unwrap();
-        let transaction = Transaction::stage(&target, &source, false, "999.0.0").unwrap();
+        fs::write(&target, "original")?;
+        fs::write(&source, "new")?;
+        let transaction = Transaction::stage(&target, &source, false, "999.0.0")?;
         assert!(transaction.matches_version(env!("CARGO_PKG_VERSION")));
         assert!(!transaction.matches_version("998.0.0"));
         assert!(Transaction::stage(&target, &source, false, env!("CARGO_PKG_VERSION")).is_err());
-        assert_eq!(fs::read_to_string(transaction.staged()).unwrap(), "new");
+        assert_eq!(fs::read_to_string(transaction.staged())?, "new");
 
         fs::write(
             transaction.root().join("transaction.json"),
-            serde_json::to_vec(&serde_json::json!({"target": target, "bundle": false})).unwrap(),
-        )
-        .unwrap();
-        let legacy = Transaction::load(&transaction.root()).unwrap();
+            serde_json::to_vec(&serde_json::json!({"target": target, "bundle": false}))?,
+        )?;
+        let legacy = Transaction::load(&transaction.root())?;
         assert!(legacy.install().is_err());
-        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+        assert_eq!(fs::read_to_string(&target)?, "original");
         // Origin-less transactions still recover an interrupted replacement.
-        fs::rename(&target, legacy.backup()).unwrap();
-        fs::write(&target, "failed update").unwrap();
-        legacy.rollback().unwrap();
-        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+        fs::rename(&target, legacy.backup())?;
+        fs::write(&target, "failed update")?;
+        legacy.rollback()?;
+        assert_eq!(fs::read_to_string(&target)?, "original");
+        Ok(())
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_transaction_manual_replacement_rejects_stale_payload() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_transaction_manual_replacement_rejects_stale_payload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         let target = dir.path().join("ropy");
         let source = dir.path().join("new");
-        fs::write(&target, "original").unwrap();
-        fs::write(&source, "downloaded").unwrap();
-        let transaction = Transaction::stage(&target, &source, false, "999.0.0").unwrap();
-        fs::write(&target, "manual replacement").unwrap();
+        fs::write(&target, "original")?;
+        fs::write(&source, "downloaded")?;
+        let transaction = Transaction::stage(&target, &source, false, "999.0.0")?;
+        fs::write(&target, "manual replacement")?;
         assert!(transaction.install().is_err());
-        assert_eq!(fs::read_to_string(&target).unwrap(), "manual replacement");
+        assert_eq!(fs::read_to_string(&target)?, "manual replacement");
         assert!(!transaction.backup().exists());
+        Ok(())
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_transaction_failed_staging_preserves_previous_complete_payload() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_transaction_failed_staging_preserves_previous_complete_payload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         let target = dir.path().join("ropy");
         let source = dir.path().join("new");
-        fs::write(&target, "old").unwrap();
-        fs::write(&source, "complete").unwrap();
-        let transaction = Transaction::stage(&target, &source, false, "999.0.0").unwrap();
+        fs::write(&target, "old")?;
+        fs::write(&source, "complete")?;
+        let transaction = Transaction::stage(&target, &source, false, "999.0.0")?;
         assert!(
             Transaction::stage(&target, &dir.path().join("missing"), false, "999.0.0").is_err()
         );
-        assert_eq!(
-            fs::read_to_string(transaction.staged()).unwrap(),
-            "complete"
-        );
+        assert_eq!(fs::read_to_string(transaction.staged())?, "complete");
+        Ok(())
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_transaction_missing_staged_payload_keeps_original_installation() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_transaction_missing_staged_payload_keeps_original_installation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         let target = dir.path().join("ropy");
-        fs::write(&target, "old").unwrap();
+        fs::write(&target, "old")?;
         let transaction = Transaction {
             target: target.clone(),
             bundle: false,
             origin: None,
         };
-        fs::create_dir_all(transaction.root()).unwrap();
+        fs::create_dir_all(transaction.root())?;
         assert!(transaction.install().is_err());
-        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        assert_eq!(fs::read_to_string(&target)?, "old");
         assert!(!transaction.backup().exists());
+        Ok(())
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_transaction_install_and_rollback_restore_original() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_transaction_install_and_rollback_restore_original()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         let target = dir.path().join("ropy");
         let new = dir.path().join("new");
-        fs::write(&target, "old").unwrap();
-        fs::write(&new, "new").unwrap();
-        let transaction = Transaction::stage(&target, &new, false, "999.0.0").unwrap();
-        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
-        transaction.install().unwrap();
-        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
-        transaction.rollback().unwrap();
-        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        fs::write(&target, "old")?;
+        fs::write(&new, "new")?;
+        let transaction = Transaction::stage(&target, &new, false, "999.0.0")?;
+        assert_eq!(fs::read_to_string(&target)?, "old");
+        transaction.install()?;
+        assert_eq!(fs::read_to_string(&target)?, "new");
+        transaction.rollback()?;
+        assert_eq!(fs::read_to_string(&target)?, "old");
+        Ok(())
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
-    fn test_transaction_bundle_replaces_resources_and_restores_them() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_transaction_bundle_replaces_resources_and_restores_them()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         let target = dir.path().join("Ropy.app");
         let new = dir.path().join("new.app");
         for (path, text) in [(&target, "old"), (&new, "new")] {
-            fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
-            fs::write(path.join("Contents/MacOS/ropy"), text).unwrap();
-            fs::write(path.join("Contents/Info.plist"), text).unwrap();
+            fs::create_dir_all(path.join("Contents/MacOS"))?;
+            fs::write(path.join("Contents/MacOS/ropy"), text)?;
+            fs::write(path.join("Contents/Info.plist"), text)?;
         }
-        let transaction = Transaction::stage(&target, &new, true, "999.0.0").unwrap();
-        transaction.install().unwrap();
+        let transaction = Transaction::stage(&target, &new, true, "999.0.0")?;
+        transaction.install()?;
         assert_eq!(
-            fs::read_to_string(target.join("Contents/Info.plist")).unwrap(),
+            fs::read_to_string(target.join("Contents/Info.plist"))?,
             "new"
         );
-        transaction.rollback().unwrap();
+        transaction.rollback()?;
         assert_eq!(
-            fs::read_to_string(target.join("Contents/Info.plist")).unwrap(),
+            fs::read_to_string(target.join("Contents/Info.plist"))?,
             "old"
         );
+        Ok(())
     }
 }

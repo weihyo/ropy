@@ -2,11 +2,10 @@
 use super::{ThemeDefinition, ThemeId, ThemeMode, ThemePalette};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) struct ThemeDocument {
-    pub(crate) name: String,
-    pub(crate) mode: ThemeMode,
-    pub(crate) palette: ThemePalette,
+pub(in crate::gui) struct ThemeDocument {
+    pub(in crate::gui) name: String,
+    pub(in crate::gui) mode: ThemeMode,
+    pub(in crate::gui) palette: ThemePalette,
 }
 
 impl From<&ThemeDefinition> for ThemeDocument {
@@ -20,7 +19,7 @@ impl From<&ThemeDefinition> for ThemeDocument {
 }
 
 impl ThemeDocument {
-    pub(crate) fn definition(&self, id: ThemeId) -> ThemeDefinition {
+    pub(in crate::gui) fn definition(&self, id: ThemeId) -> ThemeDefinition {
         ThemeDefinition {
             id,
             name: self.name.trim().to_owned(),
@@ -29,7 +28,7 @@ impl ThemeDocument {
         }
     }
 
-    pub(crate) fn serialize(&self) -> Result<String, DocumentError> {
+    pub(in crate::gui) fn serialize(&self) -> Result<String, DocumentError> {
         if self.name.trim().is_empty() {
             return Err(DocumentError::EmptyName);
         }
@@ -54,8 +53,7 @@ impl ThemeDocument {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) enum DocumentError {
+pub(in crate::gui) enum DocumentError {
     #[error("theme name must not be empty")]
     EmptyName,
     #[error(transparent)]
@@ -66,14 +64,13 @@ pub(crate) enum DocumentError {
 macro_rules! color_roles {
     ($($role:ident => $field:ident, label_key: $label:literal;)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        #[expect(clippy::redundant_pub_crate)]
-        pub(crate) enum ColorRole { $($role,)* }
+        pub(in crate::gui) enum ColorRole { $($role,)* }
         impl ColorRole {
-            pub(crate) const ALL: &'static [Self] = &[$(Self::$role,)*];
-            pub(crate) const fn field(self) -> &'static str { match self { $(Self::$role => stringify!($field),)* } }
-            pub(crate) const fn label_key(self) -> &'static str { match self { $(Self::$role => $label,)* } }
-            pub(crate) const fn get(self, palette: &ThemePalette) -> u32 { match self { $(Self::$role => palette.$field,)* } }
-            pub(crate) const fn set(self, palette: &mut ThemePalette, value: u32) { match self { $(Self::$role => palette.$field = value,)* } }
+            pub(in crate::gui) const ALL: &'static [Self] = &[$(Self::$role,)*];
+            pub(in crate::gui) const fn field(self) -> &'static str { match self { $(Self::$role => stringify!($field),)* } }
+            pub(in crate::gui) const fn label_key(self) -> &'static str { match self { $(Self::$role => $label,)* } }
+            pub(in crate::gui) const fn get(self, palette: &ThemePalette) -> u32 { match self { $(Self::$role => palette.$field,)* } }
+            pub(in crate::gui) const fn set(self, palette: &mut ThemePalette, value: u32) { match self { $(Self::$role => palette.$field = value,)* } }
         }
     };
 }
@@ -106,7 +103,10 @@ color_roles! {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![expect(
+        clippy::unwrap_used,
+        reason = "Bundled themes must survive a document serialization round trip"
+    )]
     use super::*;
 
     #[test]

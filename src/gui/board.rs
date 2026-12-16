@@ -46,8 +46,8 @@ use gpui_kit::{
 };
 pub(crate) use search::{ContentFilter, SearchOptions};
 use settings_editor::SettingsEditor;
-pub(crate) use settings_editor::theme::ThemeTarget;
-pub(crate) use settings_handler::storage::LimitEdit;
+pub(in crate::gui) use settings_editor::theme::ThemeTarget;
+pub(in crate::gui) use settings_handler::storage::LimitEdit;
 use updater_ui::UpdateManager;
 
 /// The native capture stream ended. Existing repository history remains usable.
@@ -178,7 +178,7 @@ pub(crate) struct RopyBoard {
     pub(crate) copy_tx: async_channel::Sender<crate::clipboard::CopyRequest>,
     pub(crate) last_copy: Arc<Mutex<CopyTracker>>,
     pub(crate) active_panel: ActivePanel,
-    pub(crate) settings_editor: SettingsEditor,
+    pub(in crate::gui) settings_editor: SettingsEditor,
     pub(crate) theme_files: theme_workspace::ThemeFileState,
     pub(crate) theme_workspace: Option<theme_workspace::ThemeWorkspace>,
     pub(crate) shortcut_editor: Option<shortcut_editor::ShortcutEditor>,
@@ -324,7 +324,11 @@ impl RopyBoard {
 
     #[cfg_attr(
         target_os = "macos",
-        expect(unused_variables, clippy::missing_const_for_fn)
+        expect(
+            unused_variables,
+            clippy::missing_const_for_fn,
+            reason = "Only non-macOS backends use the window to update native pinning"
+        )
     )]
     pub(crate) fn set_window_pinned(&mut self, window: &Window, pinned: bool) {
         self.pinned = Self::resolve_window_pin_state(self.confirm_mode, pinned);

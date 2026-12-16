@@ -222,7 +222,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The fixture contains a valid HTTP status trailer"
+    )]
     fn test_parse_http_response_separates_body_and_status() {
         let (body, status) =
             parse_http_response(r#"{"tag_name":"0.6.0"}__ROPY_HTTP_STATUS__:200"#).unwrap();
@@ -232,7 +235,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The mock returns a successful response with a known body"
+    )]
     fn test_execute_to_string_when_mock_returns_success_returns_response_body() {
         let expected = r#"{"tag_name":"0.6.0","body":"Mock release","assets":[]}"#;
 

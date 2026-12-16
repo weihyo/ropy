@@ -1,4 +1,8 @@
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "Board interactions require a live test window and the requested clipboard events"
+)]
 
 use std::{
     sync::{Arc, Mutex, RwLock},

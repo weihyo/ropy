@@ -242,7 +242,10 @@ fn forward_activation(path: &Path, token: Option<&str>) -> io::Result<()> {
 }
 
 #[cfg(test)]
-#[expect(clippy::unwrap_used)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "Valid activation messages must round-trip through the wire format"
+)]
 mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 

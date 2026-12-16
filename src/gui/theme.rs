@@ -293,7 +293,10 @@ fn parse_color(theme_id: &ThemeId, field: &'static str, value: &str) -> Result<u
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![expect(
+        clippy::unwrap_used,
+        reason = "The bundled themes must load for palette comparisons"
+    )]
 
     use std::assert_matches;
 

@@ -275,7 +275,10 @@ fn listen(
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used)]
+#[expect(
+    clippy::expect_used,
+    reason = "Valid chord fixtures and the live Hyprland test session must accept the requested bindings"
+)]
 mod tests {
     use rstest::rstest;
 

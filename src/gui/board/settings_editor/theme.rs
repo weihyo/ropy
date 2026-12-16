@@ -22,8 +22,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) enum ThemeTarget {
+pub(in crate::gui) enum ThemeTarget {
     Fixed,
     Light,
     Dark,
@@ -49,7 +48,7 @@ impl ThemeTarget {
         }
     }
 
-    pub(crate) fn set(self, settings: &mut Settings, id: ThemeId) {
+    pub(in crate::gui) fn set(self, settings: &mut Settings, id: ThemeId) {
         match self {
             Self::Fixed => settings.theme = id,
             Self::Light => settings.appearance.light_theme = id,
@@ -59,15 +58,13 @@ impl ThemeTarget {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) enum ThemeChoice {
+pub(in crate::gui) enum ThemeChoice {
     Theme(ThemeId),
     Customize,
 }
 
 #[derive(Clone)]
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) struct ThemeOption {
+pub(in crate::gui) struct ThemeOption {
     id: ThemeChoice,
     title: SharedString,
     swatch: [u32; 3],
@@ -137,8 +134,7 @@ impl SelectItem for ThemeOption {
     }
 }
 
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) struct ThemeEditor {
+pub(in crate::gui) struct ThemeEditor {
     fixed: Entity<SelectState<ThemeOptions>>,
     light: Entity<SelectState<ThemeOptions>>,
     dark: Entity<SelectState<ThemeOptions>>,
@@ -160,7 +156,10 @@ impl ThemeEditor {
         }
     }
 
-    pub(crate) const fn select(&self, target: ThemeTarget) -> &Entity<SelectState<ThemeOptions>> {
+    pub(in crate::gui) const fn select(
+        &self,
+        target: ThemeTarget,
+    ) -> &Entity<SelectState<ThemeOptions>> {
         match target {
             ThemeTarget::Fixed => &self.fixed,
             ThemeTarget::Light => &self.light,
@@ -168,17 +167,17 @@ impl ThemeEditor {
         }
     }
 
-    pub(crate) const fn system_mode(&self) -> ThemeMode {
+    pub(in crate::gui) const fn system_mode(&self) -> ThemeMode {
         self.system_mode
     }
 
-    pub(crate) fn update_system_mode(&mut self, mode: ThemeMode) -> bool {
+    pub(in crate::gui) fn update_system_mode(&mut self, mode: ThemeMode) -> bool {
         let changed = self.system_mode != mode;
         self.system_mode = mode;
         changed
     }
 
-    pub(crate) fn sync(&self, window: &mut Window, cx: &mut Context<'_, RopyBoard>) {
+    pub(in crate::gui) fn sync(&self, window: &mut Window, cx: &mut Context<'_, RopyBoard>) {
         for target in [ThemeTarget::Fixed, ThemeTarget::Light, ThemeTarget::Dark] {
             let id = GlobalSettings::read(cx, |settings| {
                 target.selected(
@@ -257,8 +256,7 @@ fn theme_options(target: ThemeTarget, cx: &App) -> Vec<ThemeOption> {
 
 /// Use the delegate hook so the command can fill the row instead of the
 /// default adapter's intrinsic-width label wrapper.
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) struct ThemeOptions(Vec<ThemeOption>);
+pub(in crate::gui) struct ThemeOptions(Vec<ThemeOption>);
 
 impl SelectDelegate for ThemeOptions {
     type Item = ThemeOption;

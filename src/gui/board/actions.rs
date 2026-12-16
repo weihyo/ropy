@@ -439,7 +439,10 @@ impl RopyBoard {
         }
     }
 
-    #[expect(clippy::unused_self)]
+    #[expect(
+        clippy::unused_self,
+        reason = "GPUI action listeners take the board receiver even when quitting the entire application"
+    )]
     pub(crate) fn on_quit_action(
         &mut self,
         _: &Quit,

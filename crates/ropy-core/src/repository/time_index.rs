@@ -1,4 +1,3 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 //! Lightweight secondary index keyed by timestamp for efficient
 //! chronological queries without full record deserialization.
 //!
@@ -341,6 +340,10 @@ impl<T: KvTree> TimeIndex<T> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "Raw fixture insertion must populate both trees before testing index consistency"
+)]
 impl<T: KvTree> TimeIndex<T> {
     pub(super) fn insert_raw(
         &self,
@@ -362,6 +365,10 @@ impl<T: KvTree> TimeIndex<T> {
 #[expect(
     clippy::cast_sign_loss,
     reason = "test fixtures use small loop indices that fit in any integer width"
+)]
+#[expect(
+    clippy::expect_used,
+    reason = "The backend and both index trees must accept the test entries"
 )]
 mod tests {
     use tempfile::tempdir;

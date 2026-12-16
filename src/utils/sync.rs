@@ -22,7 +22,11 @@ pub(crate) fn write_or_recover<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 }
 
 #[cfg(test)]
-#[expect(clippy::significant_drop_tightening, clippy::panic)]
+#[expect(
+    clippy::significant_drop_tightening,
+    clippy::panic,
+    reason = "The worker must panic while holding the guard to poison the lock"
+)]
 mod tests {
     use std::sync::{Arc, Mutex, RwLock};
 

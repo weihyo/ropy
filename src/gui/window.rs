@@ -381,7 +381,13 @@ pub(crate) fn active_window<T>(window: &mut Window, cx: &Context<'_, T>) {
 
 /// Toggle the always-on-top Z-order on platforms that expose it
 /// (macOS uses the `AppKit` equivalent at the GPUI level instead).
-#[cfg_attr(target_os = "linux", expect(unused_variables))]
+#[cfg_attr(
+    target_os = "linux",
+    expect(
+        unused_variables,
+        reason = "X11 uses the registered connection instead of the GPUI window handle"
+    )
+)]
 #[cfg(not(target_os = "macos"))]
 pub fn set_always_on_top(window: &Window, pinned: bool) {
     #[cfg(target_os = "windows")]
@@ -410,7 +416,11 @@ pub fn set_always_on_top(window: &Window, pinned: bool) {
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used, clippy::unwrap_used)]
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "Window lifecycle assertions require live handles to the expected board and popup"
+)]
 mod tests {
     use std::{
         assert_matches,

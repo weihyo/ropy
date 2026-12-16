@@ -204,7 +204,13 @@ impl PreviewPlacement {
     }
 }
 
-#[cfg_attr(not(target_os = "linux"), expect(clippy::missing_const_for_fn))]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "Linux queries the live window handle; other targets never use Wayland popups"
+    )
+)]
 fn uses_wayland_popup(window: &Window) -> bool {
     #[cfg(target_os = "linux")]
     {

@@ -4,11 +4,17 @@
 use gpui_kit::{App, test::TestEventExt};
 
 #[cfg(test)]
-#[expect(clippy::redundant_pub_crate)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The driver and its test harness share the smoke protocol without exporting it"
+)]
 pub(crate) mod smoke;
 
 #[cfg(test)]
-#[expect(clippy::redundant_pub_crate)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The driver and its test harness share the smoke protocol without exporting it"
+)]
 #[expect(clippy::expect_used, reason = "each smoke command requires a reply")]
 pub(crate) fn verify(cx: &gpui_kit::TestAppContext, fixture: smoke::Fixture) {
     cx.update(install_preview_keys);

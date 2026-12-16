@@ -1,4 +1,3 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 //! Clipboard repository for storing and retrieving clipboard records.
 
 use std::{

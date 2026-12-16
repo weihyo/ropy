@@ -171,7 +171,10 @@ mod tests {
 
     use super::*;
 
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The release builder constructs a valid GitHub response"
+    )]
     fn release(tag: &str, target: &str) -> GitHubRelease {
         serde_json::from_value(serde_json::json!({
             "tag_name": tag,
@@ -183,7 +186,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The fixture must yield the newest compatible release regardless of input order"
+    )]
     fn test_select_release_unsorted_list_chooses_highest_compatible_semver() {
         let releases = vec![
             release("nightly", "linux"),
@@ -216,7 +222,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The fixture includes a stable release alongside drafts and prereleases"
+    )]
     fn test_select_release_stable_channel_excludes_drafts_and_prereleases() {
         let mut draft = release("9.0.0", "linux");
         draft.draft = true;
@@ -235,7 +244,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The beta version and release list are valid inputs to the downgrade check"
+    )]
     fn test_select_release_channel_switch_never_downgrades() {
         assert!(
             select_release(
@@ -251,7 +263,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "A missing bundle asset is a selection outcome, not a parsing error"
+    )]
     fn test_select_release_bundle_requires_complete_app_asset() {
         assert!(
             select_release(
@@ -305,7 +320,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The matching release fixture must resolve to a complete manifest"
+    )]
     fn test_resolve_release_manifest_for_matching_target_returns_download_info() {
         let release: GitHubRelease = serde_json::from_str(
             r#"{
@@ -339,7 +357,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The release must deserialize before checking its missing checksum"
+    )]
     fn test_resolve_release_when_checksum_asset_missing_returns_error() {
         let release: GitHubRelease = serde_json::from_str(
             r#"{

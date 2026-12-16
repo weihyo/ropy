@@ -147,7 +147,10 @@ pub(crate) fn is_session() -> bool {
 }
 
 #[cfg(test)]
-#[expect(clippy::expect_used)]
+#[expect(
+    clippy::expect_used,
+    reason = "The session must accept popup rules and return parseable client state"
+)]
 mod tests {
     use super::*;
 

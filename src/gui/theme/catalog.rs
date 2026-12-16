@@ -9,7 +9,10 @@ use super::{ThemeAssets, ThemeDefinition, ThemeError, ThemeId, ThemeMode};
 use crate::config::Settings;
 
 #[derive(Clone)]
-#[expect(clippy::redundant_pub_crate)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The theme module re-exports the catalog for application startup and rendering"
+)]
 pub(crate) struct ThemeCatalog {
     themes: BTreeMap<String, (ThemeDefinition, String)>,
     pub(crate) diagnostics: Vec<String>,
@@ -202,7 +205,10 @@ impl ThemeCatalog {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![expect(
+        clippy::unwrap_used,
+        reason = "Catalog tests must create and read theme files in an isolated directory"
+    )]
     use super::*;
 
     const DARK: &str = include_str!("../../../assets/themes/ropy-dark.toml");

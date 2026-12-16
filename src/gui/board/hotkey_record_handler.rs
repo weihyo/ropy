@@ -289,7 +289,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The supported modifier combination must round-trip through a hotkey"
+    )]
     fn test_keystroke_to_hotkey_control_shift_letter_round_trips() {
         let mut modifiers = Modifiers::none();
         modifiers.control = true;
@@ -301,7 +304,10 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    #[expect(clippy::unwrap_used)]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The supported modifier combination must round-trip through a hotkey"
+    )]
     fn test_keystroke_to_hotkey_command_shift_letter_round_trips() {
         let mut modifiers = Modifiers::none();
         modifiers.platform = true;

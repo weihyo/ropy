@@ -324,7 +324,10 @@ pub(crate) fn set_activation_policy_accessory(platform: &dyn gpui_kit::Platform)
 }
 
 #[cfg(test)]
-#[expect(clippy::panic)]
+#[expect(
+    clippy::panic,
+    reason = "A timeout must fail the test rather than leave a blocked forwarding thread unnoticed"
+)]
 mod tests {
     use std::{sync::mpsc, time::Duration};
 

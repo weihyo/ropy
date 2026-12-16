@@ -1,4 +1,3 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 //! Tests for pin behavior and pinned-aware cleanup.
 
 use crate::repository::test_helpers::{create_test_repo, load_display_records, save_text_at};

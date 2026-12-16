@@ -8,8 +8,7 @@ use super::RopyBoard;
 use crate::gui::settings::GlobalSettings;
 
 #[derive(Debug, PartialEq, Eq)]
-#[expect(clippy::redundant_pub_crate)]
-pub(crate) enum LimitEdit {
+pub(in crate::gui) enum LimitEdit {
     Unchanged,
     Invalid { min: usize, max: usize },
     Changed(usize),
@@ -34,7 +33,7 @@ impl LimitEdit {
 }
 
 impl RopyBoard {
-    pub(crate) fn storage_edit(&self, cx: &App) -> LimitEdit {
+    pub(in crate::gui) fn storage_edit(&self, cx: &App) -> LimitEdit {
         let value = self
             .settings_editor
             .settings_max_storage_input
@@ -45,7 +44,11 @@ impl RopyBoard {
         })
     }
 
-    pub(crate) fn save_storage_limit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(in crate::gui) fn save_storage_limit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let LimitEdit::Changed(value) = self.storage_edit(cx) else {
             return;
         };

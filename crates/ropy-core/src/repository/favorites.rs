@@ -1,4 +1,3 @@
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 //! Favorite record management for the clipboard repository.
 
 use std::collections::HashSet;
@@ -77,6 +76,11 @@ impl<B: StorageBackend> ClipboardRepository<B> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "The fixture must save and retrieve favorites before checking their order"
+)]
 mod tests {
     use crate::repository::{backend::KvTree, test_helpers::create_test_repo};
 

@@ -6,7 +6,10 @@ use crate::{
     updater::{errors::UpdateError, models::UpdateStatus},
 };
 
-#[expect(clippy::redundant_pub_crate)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The demo harness outside the GUI reads the board update status"
+)]
 pub(crate) struct UpdateManager {
     pub(crate) status: UpdateStatus,
     pub(crate) managed: bool,
