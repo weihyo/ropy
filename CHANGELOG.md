@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.8.0-alpha] - 2026-12-17
+
 ### Breaking changes
 
 - Remove the display limit. Scroll or search all saved history without changing settings. Ropy keeps your previous effective storage limit and removes `max_history_records` on the next settings save. Update scripts to use `max_storage_records` under `[storage]` with `limits_version = 2`. Older versions may raise limits below 100 to 100.
