@@ -49,15 +49,26 @@ impl RopyBoard {
             cx.notify();
             return;
         };
-        let catalog = ThemeCatalog::global(cx);
-        let id = GlobalSettings::read(cx, |settings| {
-            catalog.resolve(settings, window.appearance().into())
-        });
-        let id = self
-            .theme_workspace
-            .as_ref()
-            .map_or(id, |workspace| workspace.selected.clone());
-        let source = catalog.source(&id).unwrap_or_default().to_owned();
+        let source = if export {
+            let catalog = ThemeCatalog::global(cx);
+            let id = self.theme_workspace.as_ref().map_or_else(
+                || {
+                    GlobalSettings::read(cx, |settings| {
+                        catalog.resolve(settings, window.appearance().into())
+                    })
+                },
+                |workspace| workspace.selected.clone(),
+            );
+            let Some(source) = catalog.source(&id).map(str::to_owned) else {
+                tracing::warn!(theme_id = %id.code(), "theme source missing for export");
+                self.theme_files.message = Some(t!("themes_file_command_failed").to_string());
+                cx.notify();
+                return;
+            };
+            Some(source)
+        } else {
+            None
+        };
         self.theme_files.busy = true;
         self.theme_files.message = None;
         cx.notify();
@@ -65,35 +76,29 @@ impl RopyBoard {
             cx.background_spawn(
                 async move { std::fs::create_dir_all(&directory).map(|()| directory) },
             );
-        cx.spawn_in(window, async move |board, cx| {
-            let result = task.await;
-            let result = match result {
-                Ok(directory) => {
-                    if export {
-                        let prompt = cx.update(|_, cx| {
-                            cx.prompt_for_new_path(&directory, Some("my-theme.toml"))
-                        });
-                        match prompt {
-                            Ok(prompt) => match prompt.await {
-                                Ok(Ok(Some(path))) => cx
-                                    .background_spawn(async move {
-                                        crate::gui::theme::storage::export(&path, &source)
-                                    })
-                                    .await
-                                    .map_err(|error| error.to_string()),
-                                Ok(Ok(None)) => Ok(()),
-                                Ok(Err(error)) => Err(error.to_string()),
-                                Err(error) => Err(error.to_string()),
-                            },
-                            Err(error) => Err(error.to_string()),
-                        }
-                    } else {
-                        cx.update(|_, cx| cx.open_with_system(&directory))
-                            .map_err(|error| error.to_string())
-                    }
-                }
-                Err(error) => Err(error.to_string()),
-            };
+        cx.spawn(async move |board, cx| {
+            let result: Result<(), String> = async {
+                let directory = task.await.map_err(|error| error.to_string())?;
+                let Some(source) = source else {
+                    cx.update(|cx| cx.open_with_system(&directory));
+                    return Ok(());
+                };
+                let prompt =
+                    cx.update(|cx| cx.prompt_for_new_path(&directory, Some("my-theme.toml")));
+                let Some(path) = prompt
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?
+                else {
+                    return Ok(());
+                };
+                cx.background_spawn(
+                    async move { crate::gui::theme::storage::export(&path, &source) },
+                )
+                .await
+                .map_err(|error| error.to_string())
+            }
+            .await;
             let _ = board.update(cx, |board, cx| {
                 board.theme_files.busy = false;
                 if let Err(error) = result {

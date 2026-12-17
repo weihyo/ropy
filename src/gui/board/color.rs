@@ -40,27 +40,30 @@ pub(super) fn parse_clipboard_color(content: &str) -> Option<ClipboardColor> {
 
 fn parse_hex_color(content: &str) -> Option<ClipboardColor> {
     let hex = content.strip_prefix('#')?;
+    if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
 
     match hex.len() {
-        3 if hex.chars().all(|ch| ch.is_ascii_hexdigit()) => Some(ClipboardColor {
+        3 => Some(ClipboardColor {
             red: expand_hex_digit(&hex[0..1])?,
             green: expand_hex_digit(&hex[1..2])?,
             blue: expand_hex_digit(&hex[2..3])?,
             alpha: u8::MAX,
         }),
-        4 if hex.chars().all(|ch| ch.is_ascii_hexdigit()) => Some(ClipboardColor {
+        4 => Some(ClipboardColor {
             red: expand_hex_digit(&hex[0..1])?,
             green: expand_hex_digit(&hex[1..2])?,
             blue: expand_hex_digit(&hex[2..3])?,
             alpha: expand_hex_digit(&hex[3..4])?,
         }),
-        6 if hex.chars().all(|ch| ch.is_ascii_hexdigit()) => Some(ClipboardColor {
+        6 => Some(ClipboardColor {
             red: parse_hex_byte(&hex[0..2])?,
             green: parse_hex_byte(&hex[2..4])?,
             blue: parse_hex_byte(&hex[4..6])?,
             alpha: u8::MAX,
         }),
-        8 if hex.chars().all(|ch| ch.is_ascii_hexdigit()) => Some(ClipboardColor {
+        8 => Some(ClipboardColor {
             red: parse_hex_byte(&hex[0..2])?,
             green: parse_hex_byte(&hex[2..4])?,
             blue: parse_hex_byte(&hex[4..6])?,

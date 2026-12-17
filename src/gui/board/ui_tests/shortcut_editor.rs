@@ -48,6 +48,20 @@ fn click_row_control(window: &mut Window, id: &str, cx: &mut App) {
 }
 
 #[gpui_kit::test]
+fn test_shortcuts_editor_opens_from_help_and_returns_without_changes(cx: &mut TestAppContext) {
+    let (handle, _, _) = open_board(cx, vec![record(1)]);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("help-button", cx);
+        window.click("customize-shortcuts", cx);
+        assert!(window.find("shortcuts-apply").label().is_some());
+        window.click("shortcuts-back", cx);
+        assert!(window.find("customize-shortcuts").label().is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn test_shortcuts_apply_persists_alias_removal_and_refreshes_help(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, board) = open_editor(cx, dir.path().join("config.toml"));
@@ -126,7 +140,7 @@ fn test_shortcuts_conflicting_draft_can_swap_bindings_before_apply(cx: &mut Test
             .unwrap()
             .to_string();
         assert!(
-            error.contains(t!("help_toggle_preview").as_ref()),
+            error.contains(t!("help_toggle_preview", locale = "en").as_ref()),
             "{error}"
         );
         window.scroll(
@@ -243,6 +257,53 @@ fn test_shortcuts_failed_save_keeps_live_bindings_and_draft(cx: &mut TestAppCont
     })
     .unwrap();
     assert_eq!(std::fs::read_to_string(blocked).unwrap(), "keep");
+}
+
+#[gpui_kit::test]
+fn test_shortcuts_recording_duplicate_or_default_deduplicates_and_clears_override(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, board) = open_editor(cx, dir.path().join("config.toml"));
+    cx.update_window(handle, |_, window, cx| {
+        click_row_control(window, "shortcuts-add-delete_record", cx);
+        window.press("x", cx);
+        click_row_control(window, "shortcuts-add-delete_record", cx);
+        window.press("x", cx);
+        {
+            let editor = board.read(cx).shortcut_editor.as_ref().unwrap();
+            assert!(editor.is_dirty());
+            assert_eq!(editor.draft.history["delete_record"], ["delete", "d", "x"]);
+        }
+
+        // Replacing the extra key with an existing default deduplicates back to the defaults.
+        click_row_control(window, "shortcuts-key-delete_record-x", cx);
+        window.press("d", cx);
+        {
+            let editor = board.read(cx).shortcut_editor.as_ref().unwrap();
+            assert!(!editor.draft.history.contains_key("delete_record"));
+            assert!(!editor.is_dirty());
+        }
+        assert!(
+            window
+                .try_find("shortcuts-modified-delete_record")
+                .is_none()
+        );
+
+        // Recording a customized action back to its default removes the override too.
+        click_row_control(window, "shortcuts-key-focus_search-/", cx);
+        window.press("f", cx);
+        assert!(window.try_find("shortcuts-modified-focus_search").is_some());
+        click_row_control(window, "shortcuts-key-focus_search-f", cx);
+        window.press("/", cx);
+        {
+            let editor = board.read(cx).shortcut_editor.as_ref().unwrap();
+            assert!(!editor.draft.history.contains_key("focus_search"));
+            assert!(!editor.is_dirty());
+        }
+        assert!(window.try_find("shortcuts-modified-focus_search").is_none());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

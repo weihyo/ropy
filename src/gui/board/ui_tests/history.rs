@@ -113,7 +113,7 @@ fn test_history_search_reaches_last_page_and_discards_superseded_queries(cx: &mu
         window.render_frame(cx);
         assert_eq!(board.read(cx).filtered_record_len(), 1);
         assert!(window.find(("record", ids[229])).visible());
-        assert_eq!(repo.history_read_counts().0, 1);
+        assert_eq!(repo.history_read_counts(), (1, 335));
         window.press("escape", cx);
     })
     .unwrap();
@@ -202,7 +202,7 @@ fn test_history_key_repeat_advances_once_and_copy_and_preview_use_originals(
             }
             _ => unreachable!(),
         };
-        completion.unwrap().try_send(Ok(())).unwrap();
+        completion.try_send(Ok(())).unwrap();
         cx.run_until_parked();
     }
 }

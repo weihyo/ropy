@@ -36,10 +36,7 @@ pub(crate) fn render_shortcuts(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -
     let header = panel_header_with_back(
         t!("shortcuts_title"),
         panel_back_button("shortcuts-back")
-            .on_click(cx.listener(|board, _, window, cx| board.leave_shortcuts(window, cx)))
-            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            }),
+            .on_click(cx.listener(|board, _, window, cx| board.leave_shortcuts(window, cx))),
         cx,
     );
     let disabled = GlobalSettings::read(cx, Settings::is_recovery_required);
@@ -113,7 +110,7 @@ fn unknown_shortcut_row(id: &str, disabled: bool, cx: &Context<'_, RopyBoard>) -
         .child(
             div()
                 .text_sm()
-                .text_color(cx.theme().danger)
+                .text_color(cx.theme().danger.alpha(1.0))
                 .child(t!("keybindings_unknown_action", action = id)),
         )
         .child(
@@ -202,7 +199,7 @@ fn shortcut_row(
                     .child(
                         div()
                             .text_sm()
-                            .text_color(cx.theme().primary)
+                            .text_color(cx.theme().primary.alpha(1.0))
                             .child(t!("shortcuts_record_prompt")),
                     )
                     .child(
@@ -225,7 +222,7 @@ fn shortcut_row(
                         .test_support()
                         .aria_label(message.clone())
                         .text_sm()
-                        .text_color(cx.theme().danger)
+                        .text_color(cx.theme().danger.alpha(1.0))
                         .child(message),
                 )
             },
@@ -255,7 +252,7 @@ fn shortcut_footer(
                     .test_support()
                     .aria_label(message.clone())
                     .text_sm()
-                    .text_color(cx.theme().danger)
+                    .text_color(cx.theme().danger.alpha(1.0))
                     .child(message),
             )
         })

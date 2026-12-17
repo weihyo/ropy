@@ -53,12 +53,10 @@ impl ColorEditor {
             &input,
             window,
             |editor, input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Focus) {
-                    cx.emit(ColorEdited);
-                    cx.notify();
-                }
-                if matches!(event, InputEvent::Change) {
-                    if let Some(value) = parse_hex(&input.read(cx).value()) {
+                if matches!(event, InputEvent::Focus | InputEvent::Change) {
+                    if matches!(event, InputEvent::Change)
+                        && let Some(value) = parse_hex(&input.read(cx).value())
+                    {
                         editor.value = value;
                         for (slider, shift) in editor.sliders.iter().zip([16, 8, 0]) {
                             slider.update(cx, |slider, cx| {

@@ -30,9 +30,6 @@ pub(crate) fn render_themes(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
     let header = panel_header_with_back(
         t!("themes_title"),
         panel_back_button("themes-back")
-            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
             .on_click(cx.listener(|board, _, window, cx| board.leave_themes(window, cx))),
         cx,
     );
@@ -63,7 +60,7 @@ pub(crate) fn render_themes(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                 .children(workspace.error.iter().map(|error| {
                     div()
                         .text_sm()
-                        .text_color(cx.theme().danger)
+                        .text_color(cx.theme().danger.alpha(1.0))
                         .child(error.clone())
                 }))
                 .when(
@@ -210,7 +207,7 @@ fn render_editor(draft: &ThemeDraft, cx: &Context<'_, RopyBoard>) -> impl IntoEl
                 .take(if draft.advanced {
                     draft.colors.len()
                 } else {
-                    6
+                    ColorRole::BASIC_COUNT
                 })
                 .map(|color| {
                     h_flex()

@@ -1,11 +1,15 @@
 //! Key names shared by Linux shortcut backends.
 
 pub(super) fn keysym(code: &str) -> Option<String> {
-    if let Some(key) = code
-        .strip_prefix("Key")
-        .or_else(|| code.strip_prefix("Digit"))
+    if let Some(key) = code.strip_prefix("Key")
+        && matches!(key.as_bytes(), [b'A'..=b'Z'])
     {
         return Some(key.to_owned());
+    }
+    if let Some(digit) = code.strip_prefix("Digit")
+        && matches!(digit.as_bytes(), [b'0'..=b'9'])
+    {
+        return Some(digit.to_owned());
     }
     if code
         .strip_prefix('F')
@@ -45,4 +49,27 @@ pub(super) fn keysym(code: &str) -> Option<String> {
         }
         .to_owned(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::keysym;
+
+    #[rstest]
+    #[case("KeyD", Some("D"))]
+    #[case("Digit5", Some("5"))]
+    #[case("KeyboardLayoutSelect", None)]
+    #[case("KeyboardBacklightToggle", None)]
+    #[case("Key", None)]
+    #[case("Keyd", None)]
+    #[case("Digit", None)]
+    #[case("Digit10", None)]
+    fn test_keysym_prefix_codes_require_single_letter_or_digit(
+        #[case] code: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        assert_eq!(keysym(code).as_deref(), expected);
+    }
 }

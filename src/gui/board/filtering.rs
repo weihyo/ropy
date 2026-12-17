@@ -7,7 +7,6 @@ use crate::repository::{ClipboardRecord, compare_for_display};
 pub(super) enum FilteredRecordsUpdate {
     None,
     Reset,
-    Splice,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,19 +14,15 @@ pub(super) struct FilteredRecordsSyncPlan {
     pub(super) indices: Vec<usize>,
     pub(super) selected_index: usize,
     pub(super) list_update: FilteredRecordsUpdate,
-    pub(super) clear_deleting_record: bool,
 }
 
 pub(super) fn plan_filtered_records_sync(
     previous_indices: &[usize],
     next_indices: Vec<usize>,
     selected_index: usize,
-    deleting_record: bool,
 ) -> FilteredRecordsSyncPlan {
     let list_update = if next_indices == previous_indices {
         FilteredRecordsUpdate::None
-    } else if deleting_record {
-        FilteredRecordsUpdate::Splice
     } else {
         FilteredRecordsUpdate::Reset
     };
@@ -41,7 +36,6 @@ pub(super) fn plan_filtered_records_sync(
     FilteredRecordsSyncPlan {
         indices: next_indices,
         selected_index,
-        clear_deleting_record: deleting_record,
         list_update,
     }
 }
@@ -89,32 +83,20 @@ mod tests {
     use super::{FilteredRecordsUpdate, plan_filtered_records_sync};
 
     #[test]
-    fn test_plan_filtered_records_sync_uses_splice_for_delete_flow() {
-        let plan = plan_filtered_records_sync(&[0, 1, 2], vec![0, 2], 2, true);
-
-        assert_eq!(plan.indices, vec![0, 2]);
-        assert_eq!(plan.selected_index, 1);
-        assert_eq!(plan.list_update, FilteredRecordsUpdate::Splice);
-        assert!(plan.clear_deleting_record);
-    }
-
-    #[test]
     fn test_plan_filtered_records_sync_uses_reset_for_filter_changes() {
-        let plan = plan_filtered_records_sync(&[0, 1, 2], vec![1], 2, false);
+        let plan = plan_filtered_records_sync(&[0, 1, 2], vec![1], 2);
 
         assert_eq!(plan.indices, vec![1]);
         assert_eq!(plan.selected_index, 0);
         assert_eq!(plan.list_update, FilteredRecordsUpdate::Reset);
-        assert!(!plan.clear_deleting_record);
     }
 
     #[test]
     fn test_plan_filtered_records_sync_is_noop_when_indices_unchanged() {
-        let plan = plan_filtered_records_sync(&[1], vec![1], 0, false);
+        let plan = plan_filtered_records_sync(&[1], vec![1], 0);
 
         assert_eq!(plan.indices, vec![1]);
         assert_eq!(plan.selected_index, 0);
         assert_eq!(plan.list_update, FilteredRecordsUpdate::None);
-        assert!(!plan.clear_deleting_record);
     }
 }

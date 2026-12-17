@@ -4,7 +4,9 @@
 //! `save_hotkey` path. Shared notification and persistence helpers live
 //! in the parent module.
 
-use gpui_kit::{Context, Window};
+use std::str::FromStr;
+
+use gpui_kit::{AppContext, Context, Window};
 use rust_i18n::t;
 
 use super::RopyBoard;
@@ -17,6 +19,11 @@ use crate::{
 };
 
 impl RopyBoard {
+    fn is_valid_hotkey_input(input: &str) -> bool {
+        let trimmed = input.trim();
+        !trimmed.is_empty() && global_hotkey::hotkey::HotKey::from_str(trimmed).is_ok()
+    }
+
     pub(crate) fn hotkey_placeholder_text(hotkey: &str) -> gpui_kit::SharedString {
         if hotkey.trim().is_empty() {
             t!("settings_hotkey_empty").into()
@@ -25,7 +32,7 @@ impl RopyBoard {
         }
     }
 
-    pub(super) fn resolve_hotkey_candidate_input(
+    fn resolve_hotkey_candidate_input(
         input: &str,
         pending_hotkey: &str,
         current_hotkey: &str,
@@ -53,7 +60,7 @@ impl RopyBoard {
         self.settings_editor
             .settings_activation_key_input
             .update(cx, |input, cx| {
-                input.set_placeholder(placeholder.clone(), window, cx);
+                input.set_placeholder(placeholder, window, cx);
             });
     }
 
@@ -70,8 +77,8 @@ impl RopyBoard {
         self.settings_editor
             .settings_activation_key_input
             .update(cx, |input, cx| {
-                input.set_placeholder(placeholder.clone(), window, cx);
-                input.set_value(next_value.clone(), window, cx);
+                input.set_placeholder(placeholder, window, cx);
+                input.set_value(next_value, window, cx);
             });
     }
 
@@ -114,6 +121,60 @@ impl RopyBoard {
         candidate_hotkey != current_hotkey
     }
 
+    fn reconcile_saved_hotkey(
+        &mut self,
+        activation_key: &str,
+        previous_hotkey: &str,
+        cx: &Context<'_, Self>,
+    ) -> bool {
+        // Persistence already published the new live hotkey. Resolve
+        // against the old value to detect edits made while waiting.
+        let input = self
+            .settings_editor
+            .settings_activation_key_input
+            .read(cx)
+            .value();
+        let candidate = Self::resolve_hotkey_candidate_input(
+            &input,
+            &self.settings_editor.pending_hotkey,
+            previous_hotkey,
+        );
+        let clear_input = !self.settings_editor.hotkey.recording && candidate == activation_key;
+        if clear_input {
+            activation_key.clone_into(&mut self.settings_editor.pending_hotkey);
+            activation_key.clone_into(&mut self.settings_editor.hotkey_before_recording);
+        } else if self.settings_editor.pending_hotkey == previous_hotkey {
+            activation_key.clone_into(&mut self.settings_editor.pending_hotkey);
+            if !self.settings_editor.hotkey.recording
+                && self.settings_editor.hotkey_before_recording == previous_hotkey
+            {
+                activation_key.clone_into(&mut self.settings_editor.hotkey_before_recording);
+            }
+        }
+        clear_input
+    }
+
+    fn finish_hotkey_save_ui(
+        &self,
+        succeeded: bool,
+        activation_key: &str,
+        clear_input: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if succeeded {
+            if clear_input {
+                self.sync_activation_key_input("", activation_key, window, cx);
+            } else {
+                self.refresh_activation_key_placeholder(window, cx);
+            }
+            Self::notify_settings_success(window, cx, t!("settings_save_success"));
+        } else {
+            Self::notify_settings_warning(window, cx, t!("settings_hotkey_update_failed"));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn save_hotkey(&mut self, cx: &mut Context<'_, Self>, window: &mut Window) {
         if GlobalSettings::read(cx, Settings::is_recovery_required) {
             Self::notify_settings_warning(window, cx, t!("settings_recovery_required"));
@@ -141,63 +202,51 @@ impl RopyBoard {
                 return;
             }
         };
+        let origin_window = window.window_handle();
         let previous_hotkey =
             GlobalSettings::read(cx, |settings| settings.hotkey.activation_key.clone());
         self.settings_editor.hotkey.saving = true;
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = response
                 .recv()
                 .await
                 .unwrap_or(Err(HotkeyUpdateError::Disconnected));
-            // The board outlives its native popup; release the guard even if
-            // there is no current window for the visual completion below.
-            let _ = this.update(cx, |board, cx| {
-                board.settings_editor.hotkey.saving = false;
-                cx.notify();
+            if let Err(error) = &result {
+                tracing::warn!(%error, "hotkey update failed");
+            }
+            let succeeded = result.is_ok();
+            // The board outlives its native popup; release the guard and
+            // reconcile draft state even if no popup window is currently open.
+            let clear_input = this
+                .update(cx, |board, cx| {
+                    board.settings_editor.hotkey.saving = false;
+                    let clear_input = succeeded
+                        && board.reconcile_saved_hotkey(&activation_key, &previous_hotkey, cx);
+                    cx.notify();
+                    clear_input
+                })
+                .ok();
+            let Some(clear_input) = clear_input else {
+                return;
+            };
+            let target_window = cx.update(|cx| {
+                crate::gui::window::live_window_handle(cx)
+                    .or_else(|| cx.windows().into_iter().find(|&w| w == origin_window))
             });
-            let _ = this.update_in(cx, |board, window, cx| {
-                match result {
-                    Ok(()) => {
-                        // Persistence already published the new live hotkey. Resolve
-                        // against the old value to detect edits made while waiting.
-                        let input = board
-                            .settings_editor
-                            .settings_activation_key_input
-                            .read(cx)
-                            .value();
-                        let candidate = Self::resolve_hotkey_candidate_input(
-                            &input,
-                            &board.settings_editor.pending_hotkey,
-                            &previous_hotkey,
+            if let Some(handle) = target_window {
+                let _ = cx.update_window(handle, |_, window, cx| {
+                    let _ = this.update(cx, |board, cx| {
+                        board.finish_hotkey_save_ui(
+                            succeeded,
+                            &activation_key,
+                            clear_input,
+                            window,
+                            cx,
                         );
-                        if !board.settings_editor.hotkey.recording && candidate == activation_key {
-                            board
-                                .settings_editor
-                                .pending_hotkey
-                                .clone_from(&activation_key);
-                            board
-                                .settings_editor
-                                .hotkey_before_recording
-                                .clone_from(&activation_key);
-                            board.sync_activation_key_input("", &activation_key, window, cx);
-                        } else {
-                            if !input.is_empty()
-                                && board.settings_editor.pending_hotkey == previous_hotkey
-                            {
-                                board
-                                    .settings_editor
-                                    .pending_hotkey
-                                    .clone_from(&activation_key);
-                            }
-                            board.refresh_activation_key_placeholder(window, cx);
-                        }
-                        Self::notify_settings_success(window, cx, t!("settings_save_success"));
-                    }
-                    Err(error) => Self::notify_hotkey_update_failed(&error, window, cx),
-                }
-                cx.notify();
-            });
+                    });
+                });
+            }
         })
         .detach();
     }
@@ -209,5 +258,54 @@ impl RopyBoard {
     ) {
         tracing::warn!(%error, "hotkey update failed");
         Self::notify_settings_warning(window, cx, t!("settings_hotkey_update_failed"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_valid_hotkey_input_empty_returns_false() {
+        assert!(!RopyBoard::is_valid_hotkey_input(""));
+    }
+
+    #[test]
+    fn test_is_valid_hotkey_input_invalid_format_returns_false() {
+        assert!(!RopyBoard::is_valid_hotkey_input("not+a+valid+hotkey"));
+    }
+
+    #[test]
+    fn test_is_valid_hotkey_input_valid_format_returns_true() {
+        assert!(RopyBoard::is_valid_hotkey_input("control+shift+d"));
+    }
+
+    #[test]
+    fn test_resolve_hotkey_candidate_input_empty_uses_current_when_no_pending_change() {
+        let resolved = RopyBoard::resolve_hotkey_candidate_input("", "cmd+shift+c", "cmd+shift+c");
+
+        assert_eq!(resolved, "cmd+shift+c");
+    }
+
+    #[test]
+    fn test_resolve_hotkey_candidate_input_typed_value_takes_precedence() {
+        let resolved =
+            RopyBoard::resolve_hotkey_candidate_input("cmd+shift+v", "cmd+shift+c", "cmd+shift+c");
+
+        assert_eq!(resolved, "cmd+shift+v");
+    }
+
+    #[test]
+    fn test_resolve_hotkey_candidate_input_empty_keeps_pending_clear_candidate() {
+        let resolved = RopyBoard::resolve_hotkey_candidate_input("", "", "cmd+shift+c");
+
+        assert_eq!(resolved, "");
+    }
+
+    #[test]
+    fn test_resolve_hotkey_candidate_input_empty_keeps_recorded_candidate() {
+        let resolved = RopyBoard::resolve_hotkey_candidate_input("", "cmd+shift+v", "cmd+shift+c");
+
+        assert_eq!(resolved, "cmd+shift+v");
     }
 }

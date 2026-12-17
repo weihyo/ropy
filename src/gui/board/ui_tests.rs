@@ -10,8 +10,7 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyWindowHandle, AppContext, ElementInputHandler, Entity, Focusable, InputEvent, KeyDownEvent,
-    KeyUpEvent, Keystroke, TestAppContext,
+    AnyWindowHandle, AppContext, ElementInputHandler, Entity, Focusable, TestAppContext,
     component::WindowExt,
     test::{TestInput, TestQueryExt, TestWindowExt},
 };
@@ -123,6 +122,22 @@ fn test_search_buttons_expose_controlled_toggle_state(cx: &mut TestAppContext) {
             assert_eq!(window.find(id).checked(), Some(false), "{id}");
             assert!(copies.is_empty());
         }
+        // Switching directly between content filters replaces the active filter.
+        window.click("filter-text-btn", cx);
+        assert_eq!(window.find("filter-text-btn").checked(), Some(true));
+        window.click("filter-image-btn", cx);
+        assert_eq!(window.find("filter-text-btn").checked(), Some(false));
+        assert_eq!(window.find("filter-image-btn").checked(), Some(true));
+        assert_eq!(
+            board.read(cx).filter_state.content_filter,
+            super::search::ContentFilter::Image
+        );
+        window.click("filter-image-btn", cx);
+        assert_eq!(window.find("filter-image-btn").checked(), Some(false));
+        assert_eq!(
+            board.read(cx).filter_state.content_filter,
+            super::search::ContentFilter::All
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -145,11 +160,16 @@ fn test_pin_and_favorite_buttons_expose_record_and_window_state(cx: &mut TestApp
         assert_eq!(window.find("pin-button").checked(), Some(true));
         window.click("pin-button", cx);
         assert_eq!(window.find("pin-button").checked(), Some(false));
+        window.click("pin-button", cx);
+        assert_eq!(window.find("pin-button").checked(), Some(true));
+        assert!(board.read(cx).pinned);
         board.update(cx, |board, cx| {
             board.set_confirm_mode(ConfirmMode::PasteImmediately, window);
             cx.notify();
         });
         window.render_frame(cx);
+        assert!(!board.read(cx).pinned);
+        assert_eq!(window.find("pin-button").checked(), Some(false));
         assert_eq!(window.find("pin-button").disabled(), Some(true));
     })
     .unwrap();
@@ -409,20 +429,6 @@ fn open_board_with_settings(
 }
 
 #[gpui_kit::test]
-fn test_shortcuts_editor_opens_from_help_and_returns_without_changes(cx: &mut TestAppContext) {
-    let (handle, _, _) = open_board(cx, vec![record(1)]);
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("help-button", cx);
-        window.click("customize-shortcuts", cx);
-        assert!(window.find("shortcuts-apply").label().is_some());
-        window.click("shortcuts-back", cx);
-        assert!(window.find("customize-shortcuts").label().is_some());
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
 fn test_help_columns_align_with_their_header(cx: &mut TestAppContext) {
     let (handle, _, _) = open_board(cx, vec![record(1)]);
     cx.update_window(handle, |_, window, cx| {
@@ -501,7 +507,7 @@ fn test_history_override_preserves_search_navigation_and_labels_its_keys(cx: &mu
             .unwrap()
             .to_string();
         assert!(
-            label.contains(t!("help_search_binding", keys = "\u{2193}").as_ref()),
+            label.contains(t!("help_search_binding", locale = "en", keys = "\u{2193}").as_ref()),
             "{label}"
         );
         assert!(label.contains(" / N"), "{label}");
@@ -524,14 +530,14 @@ fn test_history_conflict_disables_history_and_shows_repair_message(cx: &mut Test
             .label()
             .unwrap()
             .to_string();
-        let label = |id: &str| {
-            crate::gui::board::actions::shortcuts::history_shortcuts()
-                .into_iter()
-                .find(|shortcut| shortcut.id == id)
-                .map_or_else(|| id.to_owned(), |shortcut| shortcut.label.to_string())
-        };
-        assert!(message.contains(&label("delete_record")), "{message}");
-        assert!(message.contains(&label("select_next")), "{message}");
+        assert!(
+            message.contains(t!("help_delete", locale = "en").as_ref()),
+            "{message}"
+        );
+        assert!(
+            message.contains(t!("shortcuts_next", locale = "en").as_ref()),
+            "{message}"
+        );
         assert!(message.contains("config.toml"), "{message}");
         for key in ["j", "d", "delete"] {
             window.press(key, cx);
@@ -807,8 +813,8 @@ fn test_board_help_reflects_registered_shortcuts(cx: &mut TestAppContext) {
             Some(
                 format!(
                     "{}: {}",
-                    t!("help_focus_list"),
-                    t!("help_search_binding", keys = enter_key),
+                    t!("help_focus_list", locale = "en"),
+                    t!("help_search_binding", locale = "en", keys = enter_key),
                 )
                 .as_str()
             ),
@@ -823,7 +829,7 @@ fn test_board_help_reflects_registered_shortcuts(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(
             window.find("board::DeleteRecord").label(),
-            Some(format!("{}: X", t!("help_delete")).as_str()),
+            Some(format!("{}: X", t!("help_delete", locale = "en")).as_str()),
         );
         window.press("x", cx);
         assert!(!board.read(cx).ui_state.delete_confirm_visible());
@@ -1172,124 +1178,6 @@ fn test_board_delete_key_does_not_open_record_dialog_behind_clear_dialog(cx: &mu
 }
 
 #[gpui_kit::test]
-fn test_board_space_preview_release_after_search_focus_hides_preview(cx: &mut TestAppContext) {
-    let (handle, board, _) = open_board(cx, vec![record(1)]);
-    cx.update_window(handle, |_, window, cx| {
-        board.update(cx, |board, _| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
-        });
-        window.render_frame(cx);
-        window.dispatch_event(
-            KeyDownEvent {
-                keystroke: Keystroke::parse("space").unwrap(),
-                is_held: false,
-                prefer_character_input: false,
-            }
-            .to_platform_input(),
-            cx,
-        );
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(board.read(cx).preview_window.is_some());
-        window.press("/", cx);
-        assert!(
-            board
-                .read(cx)
-                .search_input
-                .focus_handle(cx)
-                .is_focused(window)
-        );
-        window.dispatch_event(
-            KeyUpEvent {
-                keystroke: Keystroke::parse("space").unwrap(),
-            }
-            .to_platform_input(),
-            cx,
-        );
-        assert!(board.read(cx).preview_window.is_none());
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn test_board_preview_release_follows_configured_binding(cx: &mut TestAppContext) {
-    let mut settings = Settings::default();
-    settings
-        .keybindings
-        .history
-        .insert("preview_selection".into(), vec!["v".into()]);
-    let (handle, board, _) = open_board_with_settings(cx, vec![record(1)], settings);
-    cx.update_window(handle, |_, window, cx| {
-        board.update(cx, |board, _| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
-        });
-        window.render_frame(cx);
-        window.dispatch_event(
-            KeyDownEvent {
-                keystroke: Keystroke::parse("v").unwrap(),
-                is_held: false,
-                prefer_character_input: false,
-            }
-            .to_platform_input(),
-            cx,
-        );
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        assert!(board.read(cx).preview_window.is_some());
-        window.focus(&board.read(cx).search_input.focus_handle(cx), cx);
-        window.render_frame(cx);
-        for (key, visible) in [("space", true), ("shift-v", false)] {
-            window.dispatch_event(
-                KeyUpEvent {
-                    keystroke: Keystroke::parse(key).unwrap(),
-                }
-                .to_platform_input(),
-                cx,
-            );
-            assert_eq!(board.read(cx).preview_window.is_some(), visible, "{key}");
-        }
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn test_board_space_preview_deactivation_hides_preview_in_pinned_window(cx: &mut TestAppContext) {
-    let (handle, board, _) = open_board(cx, vec![record(1)]);
-    cx.update_window(handle, |_, window, cx| {
-        window.activate_window();
-        board.update(cx, |board, _| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
-        });
-        window.render_frame(cx);
-        window.dispatch_event(
-            KeyDownEvent {
-                keystroke: Keystroke::parse("space").unwrap(),
-                is_held: false,
-                prefer_character_input: false,
-            }
-            .to_platform_input(),
-            cx,
-        );
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.read(|cx| assert!(board.read(cx).preview_window.is_some()));
-    gpui_kit::VisualTestContext::from_window(handle, cx).deactivate_window();
-    cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(100));
-    cx.run_until_parked();
-    cx.read(|cx| {
-        assert!(board.read(cx).preview_window.is_none());
-        assert!(board.read(cx).pinned);
-    });
-}
-
-#[gpui_kit::test]
 fn test_about_content_centers_in_body_and_update_row(cx: &mut TestAppContext) {
     let (handle, board, _) = open_board(cx, vec![]);
     cx.update_window(handle, |_, window, cx| {
@@ -1355,48 +1243,78 @@ fn test_board_controls_expose_localized_accessible_names(cx: &mut TestAppContext
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         for (id, label) in [
-            ("pin-button", t!("unpin")),
-            ("help-button", t!("help_title")),
-            ("about-button", t!("about_title")),
-            ("settings-button", t!("settings_button")),
-            ("filter-text-btn", t!("filter_text")),
-            ("filter-image-btn", t!("filter_image")),
-            ("filter-files-btn", t!("filter_files")),
-            ("filter-favorites-btn", t!("filter_favorites")),
-            ("search-case-sensitive-btn", t!("search_case_sensitive")),
-            ("search-whole-word-btn", t!("search_match_whole_word")),
+            ("pin-button", t!("unpin", locale = "en")),
+            ("help-button", t!("help_title", locale = "en")),
+            ("about-button", t!("about_title", locale = "en")),
+            ("settings-button", t!("settings_button", locale = "en")),
+            ("filter-text-btn", t!("filter_text", locale = "en")),
+            ("filter-image-btn", t!("filter_image", locale = "en")),
+            ("filter-files-btn", t!("filter_files", locale = "en")),
+            (
+                "filter-favorites-btn",
+                t!("filter_favorites", locale = "en"),
+            ),
+            (
+                "search-case-sensitive-btn",
+                t!("search_case_sensitive", locale = "en"),
+            ),
+            (
+                "search-whole-word-btn",
+                t!("search_match_whole_word", locale = "en"),
+            ),
         ] {
             assert_eq!(window.find(id).label(), Some(label.as_ref()), "{id}");
         }
         assert_eq!(
             window.find("history-search").label(),
-            Some(t!("search_records").as_ref())
+            Some(t!("search_records", locale = "en").as_ref())
         );
         window.click("about-button", cx);
         for (id, label) in [
-            ("github-button", t!("about_github_tooltip")),
-            ("xiaohongshu-button", t!("about_xiaohongshu_tooltip")),
+            ("github-button", t!("about_github_tooltip", locale = "en")),
+            (
+                "xiaohongshu-button",
+                t!("about_xiaohongshu_tooltip", locale = "en"),
+            ),
         ] {
             assert_eq!(window.find(id).label(), Some(label.as_ref()), "{id}");
         }
         window.click("back-button", cx);
         window.click("settings-button", cx);
         for (id, label) in [
-            ("cancel-button", t!("back")),
-            ("autostart-toggle", t!("settings_autostart")),
-            ("confirm-mode-toggle", t!("settings_paste_immediately")),
-            ("hover-preview-toggle", t!("settings_hover_preview")),
-            ("space-preview-toggle", t!("settings_space_preview")),
-            ("auto-check-toggle", t!("update_auto_check")),
-            ("include-prerelease-toggle", t!("update_include_prerelease")),
-            ("max-storage-input", t!("settings_max_storage")),
-            ("max-storage-save-button", t!("settings_max_storage_save")),
+            ("cancel-button", t!("back", locale = "en")),
+            ("autostart-toggle", t!("settings_autostart", locale = "en")),
+            (
+                "confirm-mode-toggle",
+                t!("settings_paste_immediately", locale = "en"),
+            ),
+            (
+                "hover-preview-toggle",
+                t!("settings_hover_preview", locale = "en"),
+            ),
+            (
+                "space-preview-toggle",
+                t!("settings_space_preview", locale = "en"),
+            ),
+            ("auto-check-toggle", t!("update_auto_check", locale = "en")),
+            (
+                "include-prerelease-toggle",
+                t!("update_include_prerelease", locale = "en"),
+            ),
+            (
+                "max-storage-input",
+                t!("settings_max_storage", locale = "en"),
+            ),
+            (
+                "max-storage-save-button",
+                t!("settings_max_storage_save", locale = "en"),
+            ),
         ] {
             assert_eq!(window.find(id).label(), Some(label.as_ref()), "{id}");
         }
         assert_eq!(
             window
-                .find_by_label(t!("settings_window_opacity").as_ref())
+                .find_by_label(t!("settings_window_opacity", locale = "en").as_ref())
                 .role(),
             Some(gpui_kit::Role::Slider)
         );
@@ -1409,7 +1327,7 @@ fn lower_opacity_by_keyboard(window: &mut gpui_kit::Window, cx: &mut gpui_kit::A
     window.click("settings-button", cx);
     window.simulate_next_frame(cx);
     window.render_frame(cx);
-    let slider = window.find_by_label(t!("settings_window_opacity").as_ref());
+    let slider = window.find_by_label(t!("settings_window_opacity", locale = "en").as_ref());
     assert_eq!(slider.numeric_value(), Some(100.));
     focus_control(window, cx, slider.path().last().unwrap().clone());
     window.press("left", cx);
@@ -1448,6 +1366,8 @@ fn test_opacity_keyboard_step_is_saved_without_pointer_release(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn test_opacity_pointer_preview_waits_for_release_outside_slider(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestEventExt as _;
+
     let directory = tempfile::tempdir().unwrap();
     let (handle, board, _) = open_board(cx, vec![]);
     cx.update(|cx| {
@@ -1465,18 +1385,11 @@ fn test_opacity_pointer_preview_waits_for_release_outside_slider(cx: &mut TestAp
         window.simulate_next_frame(cx);
         window.render_frame(cx);
         let bounds = window
-            .find_by_label(t!("settings_window_opacity").as_ref())
+            .find_by_label(t!("settings_window_opacity", locale = "en").as_ref())
             .bounds();
-        window.dispatch_event(
-            gpui_kit::MouseDownEvent {
-                button: gpui_kit::MouseButton::Left,
-                position: gpui_kit::point(
-                    bounds.left() + bounds.size.width / 2.,
-                    bounds.center().y,
-                ),
-                ..Default::default()
-            }
-            .to_platform_input(),
+        window.pointer_down(
+            gpui_kit::point(bounds.left() + bounds.size.width / 2., bounds.center().y),
+            gpui_kit::MouseButton::Left,
             cx,
         );
     })
@@ -1491,13 +1404,9 @@ fn test_opacity_pointer_preview_waits_for_release_outside_slider(cx: &mut TestAp
     });
     assert!(!directory.path().join("config.toml").exists());
     cx.update_window(handle, |_, window, cx| {
-        window.dispatch_event(
-            gpui_kit::MouseUpEvent {
-                button: gpui_kit::MouseButton::Left,
-                position: gpui_kit::point(gpui_kit::px(1.), gpui_kit::px(1.)),
-                ..Default::default()
-            }
-            .to_platform_input(),
+        window.pointer_up(
+            gpui_kit::point(gpui_kit::px(1.), gpui_kit::px(1.)),
+            gpui_kit::MouseButton::Left,
             cx,
         );
     })
@@ -1640,7 +1549,12 @@ fn test_settings_keyboard_reveals_limit_and_preserves_invalid_edit(cx: &mut Test
             window.find("max-storage-save-button").disabled(),
             Some(true)
         );
-        let message = t!("settings_limit_range", min = 1, max = 100_000);
+        let message = t!(
+            "settings_limit_range",
+            locale = "en",
+            min = 1,
+            max = 100_000
+        );
         assert_eq!(
             window.find_by_label(&message).role(),
             Some(gpui_kit::Role::Group)
@@ -2052,11 +1966,7 @@ async fn test_copy_confirmation_waits_for_writer_and_reports_failure(cx: &mut Te
         window.press("enter", cx);
     })
     .unwrap();
-    let CopyRequest::Text {
-        completion: Some(completion),
-        ..
-    } = rx.recv().await.unwrap()
-    else {
+    let CopyRequest::Text { completion, .. } = rx.recv().await.unwrap() else {
         unreachable!("copy confirmation must request native write completion")
     };
     cx.run_until_parked();
@@ -2079,11 +1989,7 @@ async fn test_copy_confirmation_waits_for_writer_and_reports_failure(cx: &mut Te
         window.press("enter", cx);
     })
     .unwrap();
-    let CopyRequest::Text {
-        completion: Some(completion),
-        ..
-    } = rx.recv().await.unwrap()
-    else {
+    let CopyRequest::Text { completion, .. } = rx.recv().await.unwrap() else {
         unreachable!()
     };
     completion.try_send(Ok(())).unwrap();
@@ -2169,8 +2075,16 @@ fn test_refresh_runs_in_background_and_uses_current_filter(cx: &TestAppContext) 
     });
 }
 
+fn timestamp_at(offset_seconds: i64) -> chrono::DateTime<chrono::Local> {
+    chrono::DateTime::from_timestamp(1_700_000_000 + offset_seconds, 0)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+}
+
 #[gpui_kit::test]
 fn test_refresh_new_record_preserves_selected_identity(cx: &mut TestAppContext) {
+    use crate::repository::ContentType;
+
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = Arc::new(
         ClipboardRepository::init(
@@ -2180,10 +2094,21 @@ fn test_refresh_new_record_preserves_selected_identity(cx: &mut TestAppContext) 
         )
         .unwrap(),
     );
-    let original = repo.save_text("original selection".into()).unwrap();
+    let original = repo
+        .save_at(
+            "original selection".into(),
+            ContentType::Text,
+            timestamp_at(1),
+        )
+        .unwrap();
     let (handle, board, _) = open_board(cx, repo.get_display_records(100).unwrap());
     cx.update(|cx| cx.set_global(GlobalRepository::new(Some(repo.clone()))));
-    repo.save_text("new clipboard event".into()).unwrap();
+    repo.save_at(
+        "new clipboard event".into(),
+        ContentType::Text,
+        timestamp_at(2),
+    )
+    .unwrap();
     cx.update(|cx| {
         board.update(cx, |board, cx| {
             board.refresh_records_from_repository(cx);
@@ -2228,14 +2153,22 @@ fn test_refresh_new_record_preserves_selected_identity(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn test_refresh_removed_selection_does_not_reuse_backing_index(cx: &mut TestAppContext) {
+    use crate::repository::ContentType;
+
     let dir = tempfile::tempdir().unwrap();
     let repo = Arc::new(
         ClipboardRepository::open(&dir.path().join("db.redb"), dir.path().join("images")).unwrap(),
     );
-    let fallback = repo.save_text("keep oldest".into()).unwrap();
-    let selected = repo.save_text("keep selected".into()).unwrap();
-    repo.save_text("keep newest".into()).unwrap();
-    repo.save_text("excluded".into()).unwrap();
+    let fallback = repo
+        .save_at("keep oldest".into(), ContentType::Text, timestamp_at(1))
+        .unwrap();
+    let selected = repo
+        .save_at("keep selected".into(), ContentType::Text, timestamp_at(2))
+        .unwrap();
+    repo.save_at("keep newest".into(), ContentType::Text, timestamp_at(3))
+        .unwrap();
+    repo.save_at("excluded".into(), ContentType::Text, timestamp_at(4))
+        .unwrap();
     let (handle, board, _) = open_board(cx, repo.get_display_records(100).unwrap());
     cx.update(|cx| cx.set_global(GlobalRepository::new(Some(repo.clone()))));
     cx.update_window(handle, |_, window, cx| {
@@ -2256,7 +2189,8 @@ fn test_refresh_removed_selection_does_not_reuse_backing_index(cx: &mut TestAppC
     })
     .unwrap();
     repo.delete(selected.id).unwrap();
-    repo.save_text("excluded latest".into()).unwrap();
+    repo.save_at("excluded latest".into(), ContentType::Text, timestamp_at(5))
+        .unwrap();
     cx.update(|cx| board.update(cx, |board, cx| board.refresh_records_from_repository(cx)));
     cx.run_until_parked();
     cx.update(|cx| {
@@ -2272,6 +2206,7 @@ fn test_refresh_removed_selection_does_not_reuse_backing_index(cx: &mut TestAppC
 #[gpui_kit::test]
 fn test_open_settings_panel_reveals_opacity_slider_on_next_frame(cx: &mut TestAppContext) {
     let (handle, board, _) = open_board(cx, vec![]);
+    let opacity_label = t!("settings_window_opacity", locale = "en");
     cx.update_window(handle, |_, window, cx| {
         board.update(cx, |board, cx| {
             board.open_settings_panel(window, cx);
@@ -2282,7 +2217,12 @@ fn test_open_settings_panel_reveals_opacity_slider_on_next_frame(cx: &mut TestAp
                     .window_opacity_slider_visible
             );
         });
+        window.render_frame(cx);
+        let before = window.find_by_label(opacity_label.as_ref());
+        assert_eq!(before.role(), Some(gpui_kit::Role::Slider));
+        assert!(!before.visible());
         assert!(window.simulate_next_frame(cx) > 0);
+        window.render_frame(cx);
         assert!(
             board
                 .read(cx)
@@ -2290,6 +2230,9 @@ fn test_open_settings_panel_reveals_opacity_slider_on_next_frame(cx: &mut TestAp
                 .panel_state
                 .window_opacity_slider_visible
         );
+        let after = window.find_by_label(opacity_label.as_ref());
+        assert_eq!(after.role(), Some(gpui_kit::Role::Slider));
+        assert!(after.visible());
     })
     .unwrap();
 }
@@ -2297,12 +2240,14 @@ fn test_open_settings_panel_reveals_opacity_slider_on_next_frame(cx: &mut TestAp
 #[gpui_kit::test]
 fn test_close_settings_before_next_frame_does_not_reveal_opacity_slider(cx: &mut TestAppContext) {
     let (handle, board, _) = open_board(cx, vec![]);
+    let opacity_label = t!("settings_window_opacity", locale = "en");
     cx.update_window(handle, |_, window, cx| {
         board.update(cx, |board, cx| {
             board.open_settings_panel(window, cx);
             board.on_hide_action(&super::Hide, window, cx);
         });
         assert!(window.simulate_next_frame(cx) > 0);
+        window.render_frame(cx);
         assert_eq!(board.read(cx).active_panel, ActivePanel::ClipboardList);
         assert!(
             !board
@@ -2311,6 +2256,7 @@ fn test_close_settings_before_next_frame_does_not_reveal_opacity_slider(cx: &mut
                 .panel_state
                 .window_opacity_slider_visible
         );
+        assert!(window.try_find_by_label(opacity_label.as_ref()).is_none());
     })
     .unwrap();
 }
@@ -2331,11 +2277,7 @@ async fn test_immediate_paste_pending_writer_keeps_ui_responsive(cx: &mut TestAp
     })
     .unwrap();
     let request = rx.recv().await.unwrap();
-    let CopyRequest::Text {
-        completion: Some(completion),
-        ..
-    } = request
-    else {
+    let CopyRequest::Text { completion, .. } = request else {
         unreachable!()
     };
     // Dispatch another real UI event while the writer has not completed.
@@ -2377,11 +2319,7 @@ async fn test_immediate_paste_timeout_rejects_late_completion(cx: &mut TestAppCo
         });
     })
     .unwrap();
-    let CopyRequest::Text {
-        completion: Some(completion),
-        ..
-    } = rx.recv().await.unwrap()
-    else {
+    let CopyRequest::Text { completion, .. } = rx.recv().await.unwrap() else {
         unreachable!()
     };
     cx.run_until_parked();
@@ -2442,12 +2380,18 @@ fn test_delete_dialog_confirm_button_deletes_only_target(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn test_update_restart_failure_keeps_retry_action_available(cx: &mut TestAppContext) {
-    use crate::updater::{errors::UpdateFailure, models::UpdateStatus};
+    use crate::updater::{
+        errors::{UpdateError, UpdateFailure},
+        models::UpdateStatus,
+    };
+
     let (handle, board, _) = open_board(cx, vec![]);
     cx.update_window(handle, |_, window, cx| {
         board.update(cx, |board, cx| {
             board.active_panel = ActivePanel::About;
             board.update_manager.status = UpdateStatus::ReadyToRestart;
+            board.update_manager.restart_hook =
+                Some(|| Err(UpdateError::Restart("injected restart failure".into())));
             cx.notify();
         });
         window.render_frame(cx);
@@ -2467,6 +2411,28 @@ fn test_update_restart_failure_keeps_retry_action_available(cx: &mut TestAppCont
         );
         assert!(board.read(cx).update_manager.restart_child.is_none());
         assert!(window.find("update-restart-button").visible());
+
+        // Retrying when the staged binary has gone stale maps to an installation failure.
+        board.update(cx, |board, _| {
+            board.update_manager.restart_hook = Some(|| Err(UpdateError::StaleUpdate));
+        });
+        window.click("update-restart-button", cx);
+        assert_eq!(
+            board.read(cx).update_manager.status,
+            UpdateStatus::Restarting
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            board.read(cx).update_manager.status,
+            UpdateStatus::Error(UpdateFailure::Installation)
+        );
+        assert!(board.read(cx).update_manager.restart_child.is_none());
+        assert!(window.try_find("update-restart-button").is_none());
+        assert!(window.find("update-check-button").visible());
     })
     .unwrap();
 }
@@ -2502,7 +2468,7 @@ fn test_startup_repository_failure_remains_visible_across_panels(cx: &mut TestAp
         assert!(window.find("repository-unavailable").visible());
         assert_eq!(
             window.find("repository-unavailable").label(),
-            Some(t!("repository_unavailable").as_ref())
+            Some(t!("repository_unavailable", locale = "en").as_ref())
         );
         board.update(cx, |board, cx| {
             board.active_panel = ActivePanel::Settings;
@@ -2604,7 +2570,114 @@ fn test_internal_focus_change_does_not_hide_active_popup(cx: &mut TestAppContext
     })
     .unwrap();
     cx.run_until_parked();
-    cx.read(|cx| assert_eq!(board.read(cx).copy_generation, generation));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(board.read(cx).copy_generation, generation);
+        assert!(board.read(cx).activated);
+        assert!(window.find("settings-button").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+#[expect(
+    clippy::future_not_send,
+    reason = "GPUI test contexts stay on the UI thread"
+)]
+async fn test_unpinned_deactivation_auto_hides_and_active_dialog_suppresses_hide(
+    cx: &mut TestAppContext,
+) {
+    let (handle, board, rx) = open_board(cx, vec![record(1)]);
+    cx.update_window(handle, |_, window, cx| {
+        window.activate_window();
+        board.update(cx, |board, _| board.pinned = false);
+        window.render_frame(cx);
+        window.press("/", cx);
+        window.input("record", cx);
+        assert_eq!(board.read(cx).search_input.read(cx).value(), "record");
+        board.update(cx, |board, cx| board.confirm_record(window, cx, 0));
+    })
+    .unwrap();
+    let CopyRequest::Text { completion, .. } = rx.recv().await.unwrap() else {
+        unreachable!("copy confirmation must request writer completion")
+    };
+    cx.update(|cx| assert!(board.read(cx).copy_in_progress));
+
+    gpui_kit::VisualTestContext::from_window(handle, cx).deactivate_window();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = board.read(cx);
+        assert!(
+            !view.activated,
+            "unpinned window must auto-hide on focus out"
+        );
+        assert!(view.search_input.read(cx).value().is_empty());
+        assert!(!view.copy_in_progress);
+        assert!(completion.is_closed());
+    });
+
+    // An active confirmation dialog suppresses focus-out auto-hide.
+    cx.update_window(handle, |_, window, cx| {
+        board.update(cx, |board, cx| {
+            board.on_active_action(&super::Active, window, cx);
+        });
+        window.activate_window();
+        window.render_frame(cx);
+        window.press("d", cx);
+        assert!(board.read(cx).activated);
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    gpui_kit::VisualTestContext::from_window(handle, cx).deactivate_window();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            board.read(cx).activated,
+            "active dialog must suppress unpinned auto-hide"
+        );
+        assert!(board.read(cx).ui_state.delete_confirm_visible());
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_focus_lost_during_hotkey_recording_cancels_recording_and_allows_reactivation(
+    cx: &mut TestAppContext,
+) {
+    let (handle, board, _) = open_board(cx, vec![record(1)]);
+    cx.update_window(handle, |_, window, cx| {
+        window.activate_window();
+        board.update(cx, |board, _| board.pinned = false);
+        window.render_frame(cx);
+        window.click("settings-button", cx);
+        window.click("hotkey-record-button", cx);
+        assert!(board.read(cx).settings_editor.hotkey.recording);
+    })
+    .unwrap();
+
+    gpui_kit::VisualTestContext::from_window(handle, cx).deactivate_window();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = board.read(cx);
+        assert!(
+            !view.settings_editor.hotkey.recording,
+            "focus loss must cancel activation hotkey recording"
+        );
+        assert!(!view.activated);
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        board.update(cx, |board, cx| {
+            board.on_active_action(&super::Active, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(board.read(cx).activated);
+        assert_eq!(board.read(cx).active_panel, ActivePanel::ClipboardList);
+        assert!(window.find("settings-button").visible());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2619,7 +2692,7 @@ async fn test_copy_completion_from_closed_window_preserves_new_request(cx: &mut 
     })
     .unwrap();
     let CopyRequest::Text {
-        completion: Some(old_done),
+        completion: old_done,
         ..
     } = rx.recv().await.unwrap()
     else {
@@ -2638,7 +2711,7 @@ async fn test_copy_completion_from_closed_window_preserves_new_request(cx: &mut 
     })
     .unwrap();
     let CopyRequest::Text {
-        completion: Some(new_done),
+        completion: new_done,
         ..
     } = rx.recv().await.unwrap()
     else {
@@ -2700,7 +2773,7 @@ async fn test_copy_reactivation_allows_retry_before_previous_writer_finishes(
         "reactivated board did not queue the retry"
     );
     assert!(
-        matches!(old_request, CopyRequest::Text { completion: Some(reply), .. } if reply.is_closed())
+        matches!(old_request, CopyRequest::Text { completion: reply, .. } if reply.is_closed())
     );
 }
 

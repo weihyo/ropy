@@ -278,15 +278,11 @@ pub(crate) fn render_help_content(
 ) -> impl IntoElement {
     let header = panel_header_with_back_and_action(
         t!("help_title"),
-        panel_back_button("help-back-button")
-            .on_click(cx.listener(|board, _, window, cx| {
-                board.active_panel = crate::gui::board::ActivePanel::ClipboardList;
-                window.focus(&board.focus_handle, cx);
-                cx.notify();
-            }))
-            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            }),
+        panel_back_button("help-back-button").on_click(cx.listener(|board, _, window, cx| {
+            board.active_panel = crate::gui::board::ActivePanel::ClipboardList;
+            window.focus(&board.focus_handle, cx);
+            cx.notify();
+        })),
         customize_button(cx),
         cx,
     );

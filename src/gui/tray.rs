@@ -1,10 +1,9 @@
 use gpui_kit::{App, AppContext, BorrowAppContext, Global, ReadGlobal, component::WindowExt};
 use rust_i18n::t;
-#[cfg(not(target_os = "linux"))]
-use tray_icon::TrayIconEvent;
+use thiserror::Error;
 use tray_icon::{
-    Icon, TrayIcon, TrayIconBuilder,
-    menu::{Menu, MenuId, MenuItem},
+    Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    menu::{Menu, MenuItem},
 };
 
 use crate::constants::APP_NAME;
@@ -14,6 +13,20 @@ const TRAY_SETTINGS_ID: &str = "tray_settings";
 const TRAY_ABOUT_ID: &str = "tray_about";
 const TRAY_QUIT_ID: &str = "tray_quit";
 const TRAY_ICON_SIZE: u32 = 32;
+
+#[derive(Debug, Error)]
+enum TrayError {
+    #[error("embedded tray icon asset logo.png is missing")]
+    MissingIconAsset,
+    #[error("failed to decode tray icon image: {0}")]
+    DecodeIcon(#[from] image::ImageError),
+    #[error("failed to create tray icon: {0}")]
+    InvalidIcon(#[from] tray_icon::BadIcon),
+    #[error("failed to build tray menu: {0}")]
+    Menu(#[from] tray_icon::menu::Error),
+    #[error("failed to build tray icon: {0}")]
+    Tray(#[from] tray_icon::Error),
+}
 
 #[derive(Default)]
 pub(crate) struct TrayState {
@@ -31,7 +44,7 @@ impl TrayState {
         self.tray_icon = tray_icon;
     }
 
-    fn rebuild_menu(&self) -> Result<bool, Box<dyn std::error::Error>> {
+    fn rebuild_menu(&self) -> Result<bool, TrayError> {
         let Some(tray) = self.tray_icon.as_ref() else {
             return Ok(false);
         };
@@ -59,7 +72,7 @@ impl TrayState {
     }
 }
 
-pub(crate) fn build_tray_menu() -> Result<Menu, Box<dyn std::error::Error>> {
+fn build_tray_menu() -> Result<Menu, TrayError> {
     let settings_item = MenuItem::with_id(TRAY_SETTINGS_ID, t!("tray_settings"), true, None);
     let about_item = MenuItem::with_id(TRAY_ABOUT_ID, t!("tray_about"), true, None);
     let quit_item = MenuItem::with_id(TRAY_QUIT_ID, t!("tray_quit"), true, None);
@@ -71,13 +84,8 @@ pub(crate) fn build_tray_menu() -> Result<Menu, Box<dyn std::error::Error>> {
     Ok(tray_menu)
 }
 
-pub(crate) fn init_tray() -> Result<(TrayIcon, MenuId, MenuId, MenuId), Box<dyn std::error::Error>>
-{
+fn init_tray() -> Result<TrayIcon, TrayError> {
     let tray_menu = build_tray_menu()?;
-    let settings_id = MenuId::new(TRAY_SETTINGS_ID);
-    let about_id = MenuId::new(TRAY_ABOUT_ID);
-    let quit_id = MenuId::new(TRAY_QUIT_ID);
-
     let icon = create_icon()?;
 
     let tray = TrayIconBuilder::new()
@@ -87,13 +95,13 @@ pub(crate) fn init_tray() -> Result<(TrayIcon, MenuId, MenuId, MenuId), Box<dyn 
         .with_menu_on_left_click(false)
         .build()?;
 
-    Ok((tray, settings_id, about_id, quit_id))
+    Ok(tray)
 }
 
-fn create_icon() -> Result<Icon, Box<dyn std::error::Error>> {
-    let asset = super::app::Assets::get("logo.png").ok_or("Failed to find embedded logo.png")?;
+fn create_icon() -> Result<Icon, TrayError> {
+    let asset = super::app::Assets::get("logo.png").ok_or(TrayError::MissingIconAsset)?;
     let (rgba, width, height) = load_tray_icon_rgba(&asset.data)?;
-    Icon::from_rgba(rgba, width, height).map_err(|e| format!("Failed to create icon: {e:?}").into())
+    Ok(Icon::from_rgba(rgba, width, height)?)
 }
 
 fn load_tray_icon_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), image::ImageError> {
@@ -121,8 +129,7 @@ fn load_tray_icon_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), image::Image
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TrayEvent {
-    #[cfg(not(target_os = "linux"))]
+enum TrayEvent {
     Show,
     Settings,
     About,
@@ -140,7 +147,6 @@ fn spawn_tray_event_loop(cx: &App, rx: async_channel::Receiver<TrayEvent>) {
     cx.spawn(async move |async_app| {
         while let Ok(event) = rx.recv().await {
             match event {
-                #[cfg(not(target_os = "linux"))]
                 TrayEvent::Show => {
                     async_app.update(super::window::show);
                 }
@@ -159,14 +165,13 @@ fn spawn_tray_event_loop(cx: &App, rx: async_channel::Receiver<TrayEvent>) {
     .detach();
 }
 
-pub(crate) fn start_tray_handler_inner(tx: async_channel::Sender<TrayEvent>) -> Option<TrayIcon> {
+fn start_tray_handler_inner(tx: async_channel::Sender<TrayEvent>) -> Option<TrayIcon> {
     match init_tray() {
-        Ok((tray, settings_id, about_id, quit_id)) => {
+        Ok(tray) => {
             tracing::info!("tray icon initialized successfully");
 
-            #[cfg(not(target_os = "linux"))]
             spawn_tray_icon_event_forwarder(tx.clone());
-            spawn_tray_menu_event_forwarder(tx, settings_id, about_id, quit_id);
+            spawn_tray_menu_event_forwarder(tx);
 
             Some(tray)
         }
@@ -212,28 +217,17 @@ fn open_panel(panel: super::board::ActivePanel, cx: &mut App) {
     });
 }
 
-fn spawn_tray_menu_event_forwarder(
-    tx: async_channel::Sender<TrayEvent>,
-    settings_id: MenuId,
-    about_id: MenuId,
-    quit_id: MenuId,
-) {
+fn spawn_tray_menu_event_forwarder(tx: async_channel::Sender<TrayEvent>) {
     let receiver = tray_icon::menu::MenuEvent::receiver().clone();
     super::utils::spawn_event_forwarder("tray-menu-event-forwarder", tx, move |forward| {
         while let Ok(event) = receiver.recv() {
-            if !forward(tray_event_from_menu_event(
-                &event,
-                &settings_id,
-                &about_id,
-                &quit_id,
-            )) {
+            if !forward(tray_event_from_menu_event(&event)) {
                 break;
             }
         }
     });
 }
 
-#[cfg(not(target_os = "linux"))]
 fn spawn_tray_icon_event_forwarder(tx: async_channel::Sender<TrayEvent>) {
     let receiver = TrayIconEvent::receiver().clone();
     super::utils::spawn_event_forwarder("tray-icon-event-forwarder", tx, move |forward| {
@@ -245,24 +239,15 @@ fn spawn_tray_icon_event_forwarder(tx: async_channel::Sender<TrayEvent>) {
     });
 }
 
-fn tray_event_from_menu_event(
-    event: &tray_icon::menu::MenuEvent,
-    settings_id: &MenuId,
-    about_id: &MenuId,
-    quit_id: &MenuId,
-) -> Option<TrayEvent> {
-    if event.id == *settings_id {
-        Some(TrayEvent::Settings)
-    } else if event.id == *about_id {
-        Some(TrayEvent::About)
-    } else if event.id == *quit_id {
-        Some(TrayEvent::Quit)
-    } else {
-        None
+fn tray_event_from_menu_event(event: &tray_icon::menu::MenuEvent) -> Option<TrayEvent> {
+    match event.id.as_ref() {
+        TRAY_SETTINGS_ID => Some(TrayEvent::Settings),
+        TRAY_ABOUT_ID => Some(TrayEvent::About),
+        TRAY_QUIT_ID => Some(TrayEvent::Quit),
+        _ => None,
     }
 }
 
-#[cfg(not(target_os = "linux"))]
 const fn tray_event_from_icon_event(event: &TrayIconEvent) -> Option<TrayEvent> {
     if let TrayIconEvent::Click {
         button: tray_icon::MouseButton::Left,
@@ -283,6 +268,7 @@ const fn tray_event_from_icon_event(event: &TrayIconEvent) -> Option<TrayEvent> 
 )]
 mod tests {
     use rstest::rstest;
+    use tray_icon::menu::MenuId;
 
     use super::*;
 
@@ -290,7 +276,7 @@ mod tests {
     #[test]
     #[ignore = "requires a private session bus; run with dbus-run-session"]
     fn test_tray_without_gtk_initializes_refreshes_and_drops() {
-        let (tray, ..) = init_tray().unwrap_or_else(|error| panic!("tray init: {error}"));
+        let tray = init_tray().unwrap_or_else(|error| panic!("tray init: {error}"));
         let mut state = TrayState::default();
         state.replace(Some(tray));
 
@@ -379,13 +365,6 @@ mod tests {
     }
 
     #[test]
-    fn test_tray_state_default_has_no_icon() {
-        let tray_state = TrayState::default();
-
-        assert!(tray_state.tray_icon.is_none());
-    }
-
-    #[test]
     fn test_tray_state_rebuild_menu_without_icon_is_noop() {
         let tray_state = TrayState::default();
 
@@ -428,19 +407,15 @@ mod tests {
         #[case] event_id: &str,
         #[case] expected: Option<TrayEvent>,
     ) {
-        let settings_id = MenuId::new(TRAY_SETTINGS_ID);
-        let about_id = MenuId::new(TRAY_ABOUT_ID);
-        let quit_id = MenuId::new(TRAY_QUIT_ID);
         let event = tray_icon::menu::MenuEvent {
             id: MenuId::new(event_id),
         };
 
-        let result = tray_event_from_menu_event(&event, &settings_id, &about_id, &quit_id);
+        let result = tray_event_from_menu_event(&event);
 
         assert_eq!(result, expected);
     }
 
-    #[cfg(not(target_os = "linux"))]
     #[rstest]
     #[case(
         TrayIconEvent::Click {

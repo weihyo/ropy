@@ -48,6 +48,14 @@ impl ThemeTarget {
         }
     }
 
+    pub(in crate::gui) const fn get(self, settings: &Settings) -> &ThemeId {
+        match self {
+            Self::Fixed => &settings.theme,
+            Self::Light => &settings.appearance.light_theme,
+            Self::Dark => &settings.appearance.dark_theme,
+        }
+    }
+
     pub(in crate::gui) fn set(self, settings: &mut Settings, id: ThemeId) {
         match self {
             Self::Fixed => settings.theme = id,
@@ -126,7 +134,7 @@ impl SelectItem for ThemeOption {
     }
 
     fn display_title(&self) -> Option<AnyElement> {
-        Some(self.content().into_any_element())
+        Some(self.content())
     }
 
     fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {

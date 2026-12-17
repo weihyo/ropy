@@ -1,5 +1,3 @@
-use std::str::FromStr;
-
 use gpui_kit::{
     Context, Window,
     component::{WindowExt, notification::Notification},
@@ -10,7 +8,7 @@ use rust_i18n::t;
 
 use super::{RopyBoard, settings_editor};
 use crate::{
-    config::{ConfirmMode, Settings},
+    config::{ConfirmMode, Settings, language_id::Language},
     gui::settings::GlobalSettings,
 };
 
@@ -68,45 +66,35 @@ impl RopyBoard {
         })
     }
 
-    fn set_language_selection(
-        &mut self,
-        language_idx: usize,
+    pub(crate) fn set_language_selection(
+        &self,
+        language: &Language,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.settings_editor.selected_language = language_idx;
         self.settings_editor
             .language_select
             .update(cx, |state, cx| {
-                state.set_selected_index(
-                    Some(gpui_kit::component::IndexPath::default().row(language_idx)),
-                    window,
-                    cx,
-                );
+                state.set_selected_value(language, window, cx);
             });
     }
 
-    fn set_layout_selection(
-        &mut self,
-        layout_idx: usize,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.settings_editor.selected_layout = layout_idx;
-        self.sync_layout_select_items(window, cx);
-    }
-
     pub(crate) fn sync_layout_select_items(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let selected_layout = GlobalSettings::read(cx, |s| s.layout.mode);
         settings_editor::sync_layout_select_items(
             &self.settings_editor.layout_select,
-            self.settings_editor.selected_layout,
+            selected_layout,
             window,
             cx,
         );
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "Keep method syntax consistent with sibling settings handlers and demo tests"
+    )]
     pub(crate) fn save_autostart_enabled(
-        &mut self,
+        &self,
         next_value: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -132,14 +120,11 @@ impl RopyBoard {
             }) {
                 Self::notify_settings_save_failed(window, cx, &rollback_error);
             }
-            self.settings_editor.autostart.enabled =
-                GlobalSettings::read(cx, |s| s.autostart.enabled);
             Self::notify_settings_warning(window, cx, t!("settings_autostart_failed"));
             cx.notify();
             return;
         }
 
-        self.settings_editor.autostart.enabled = next_value;
         Self::notify_settings_success(window, cx, t!("settings_save_success"));
         cx.notify();
     }
@@ -185,7 +170,6 @@ impl RopyBoard {
             return;
         }
 
-        self.settings_editor.panel_state.hover_preview_enabled = enabled;
         if !enabled {
             self.cancel_hover_preview(cx);
         }
@@ -211,7 +195,6 @@ impl RopyBoard {
             return;
         }
 
-        self.settings_editor.panel_state.space_preview_enabled = enabled;
         if !enabled && self.is_hold_preview_active() {
             self.close_preview(cx);
         }
@@ -226,59 +209,5 @@ impl RopyBoard {
         let manager = crate::config::AutoStartManager::new(APP_NAME)?;
         manager.sync_state(enabled)?;
         Ok(())
-    }
-
-    fn is_valid_hotkey_input(input: &str) -> bool {
-        let trimmed = input.trim();
-        !trimmed.is_empty() && global_hotkey::hotkey::HotKey::from_str(trimmed).is_ok()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_is_valid_hotkey_input_empty_returns_false() {
-        assert!(!RopyBoard::is_valid_hotkey_input(""));
-    }
-
-    #[test]
-    fn test_is_valid_hotkey_input_invalid_format_returns_false() {
-        assert!(!RopyBoard::is_valid_hotkey_input("not+a+valid+hotkey"));
-    }
-
-    #[test]
-    fn test_is_valid_hotkey_input_valid_format_returns_true() {
-        assert!(RopyBoard::is_valid_hotkey_input("control+shift+d"));
-    }
-
-    #[test]
-    fn test_resolve_hotkey_candidate_input_empty_uses_current_when_no_pending_change() {
-        let resolved = RopyBoard::resolve_hotkey_candidate_input("", "cmd+shift+c", "cmd+shift+c");
-
-        assert_eq!(resolved, "cmd+shift+c");
-    }
-
-    #[test]
-    fn test_resolve_hotkey_candidate_input_typed_value_takes_precedence() {
-        let resolved =
-            RopyBoard::resolve_hotkey_candidate_input("cmd+shift+v", "cmd+shift+c", "cmd+shift+c");
-
-        assert_eq!(resolved, "cmd+shift+v");
-    }
-
-    #[test]
-    fn test_resolve_hotkey_candidate_input_empty_keeps_pending_clear_candidate() {
-        let resolved = RopyBoard::resolve_hotkey_candidate_input("", "", "cmd+shift+c");
-
-        assert_eq!(resolved, "");
-    }
-
-    #[test]
-    fn test_resolve_hotkey_candidate_input_empty_keeps_recorded_candidate() {
-        let resolved = RopyBoard::resolve_hotkey_candidate_input("", "cmd+shift+v", "cmd+shift+c");
-
-        assert_eq!(resolved, "cmd+shift+v");
     }
 }

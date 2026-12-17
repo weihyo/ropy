@@ -10,7 +10,7 @@ impl RopyBoard {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "the opacity slider is bounded to integer percentages in 0..=100"
+        reason = "opacity is rounded and clamped to MIN_OPACITY_PERCENT..=MAX_OPACITY_PERCENT"
     )]
     pub(crate) fn preview_window_opacity(
         &mut self,
@@ -18,7 +18,10 @@ impl RopyBoard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let opacity_percent = value.round() as u8;
+        let opacity_percent = value.round().clamp(
+            f32::from(crate::config::WindowSettings::MIN_OPACITY_PERCENT),
+            f32::from(crate::config::WindowSettings::MAX_OPACITY_PERCENT),
+        ) as u8;
         if self.settings_editor.window_opacity_percent == opacity_percent {
             return;
         }
@@ -35,6 +38,9 @@ impl RopyBoard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if GlobalSettings::read(cx, |settings| target.get(settings) == id) {
+            return;
+        }
         let previous = GlobalSettings::read(cx, |settings| {
             crate::gui::theme::ThemeCatalog::global(cx)
                 .resolve(settings, window.appearance().into())
@@ -112,17 +118,13 @@ impl RopyBoard {
     }
 
     pub(crate) fn save_selected_language(
-        &mut self,
+        &self,
+        next_language: &crate::config::language_id::Language,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let previous_language = GlobalSettings::read(cx, |s| s.language.clone());
-        let next_language = crate::gui::settings::available_languages()
-            .get(self.settings_editor.selected_language)
-            .cloned()
-            .unwrap_or_default();
-
-        if next_language == previous_language {
+        if *next_language == previous_language {
             return;
         }
 
@@ -130,11 +132,7 @@ impl RopyBoard {
         if let Err(error_message) = Self::persist_settings_update(cx, move |settings| {
             settings.language = language_to_save;
         }) {
-            let previous_language_idx = crate::gui::settings::available_languages()
-                .iter()
-                .position(|language| language == &previous_language)
-                .unwrap_or_default();
-            self.set_language_selection(previous_language_idx, window, cx);
+            self.set_language_selection(&previous_language, window, cx);
             Self::notify_settings_save_failed(window, cx, &error_message);
             cx.notify();
             return;

@@ -13,6 +13,8 @@ use tempfile::NamedTempFile;
 pub(in crate::gui) enum ThemeWriteError {
     #[error(transparent)]
     Document(#[from] DocumentError),
+    #[error("invalid user theme identifier")]
+    InvalidId,
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("the theme file changed outside the editor")]
@@ -39,6 +41,11 @@ impl ThemeWrite {
         existing: Option<(&ThemeId, &str)>,
     ) -> Result<Self, ThemeWriteError> {
         let source = document.serialize()?;
+        if let Some((id, _)) = existing
+            && super::catalog::validate_user_theme_stem(id).is_none()
+        {
+            return Err(ThemeWriteError::InvalidId);
+        }
         std::fs::create_dir_all(directory)?;
         let file = staged_file(directory, source.as_bytes())?;
         let id = existing.map_or_else(
@@ -49,14 +56,13 @@ impl ThemeWrite {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_lowercase();
-                ThemeId::new(format!(
-                    "user:custom-{}",
-                    suffix.trim_start_matches(".theme-")
-                ))
+                ThemeId::new(format!("user:custom-{}", suffix.trim_prefix(".theme-")))
             },
             |(id, _)| id.clone(),
         );
-        let path = directory.join(format!("{}.toml", id.code().trim_start_matches("user:")));
+        let stem =
+            super::catalog::validate_user_theme_stem(&id).ok_or(ThemeWriteError::InvalidId)?;
+        let path = directory.join(format!("{stem}.toml"));
         let backup = if let Some((_, expected)) = existing {
             let previous = std::fs::read(&path)?;
             if previous != expected.as_bytes() {
@@ -83,16 +89,15 @@ impl ThemeWrite {
         // Refuse to undo edits made after our save. This is a best-effort check,
         // not a filesystem CAS: an uncooperative writer can still race the
         // following rename/remove. On any read conflict, keep the recovery copy.
-        let unchanged = std::fs::read(&self.path).and_then(|current| {
-            if current == self.source.as_bytes() {
-                Ok(())
-            } else {
-                Err(std::io::Error::other(ThemeWriteError::Changed))
-            }
-        });
+        let unchanged = match std::fs::read(&self.path) {
+            Ok(current) if current == self.source.as_bytes() => Ok(()),
+            Ok(_) => Err(ThemeWriteError::Changed),
+            Err(error) => Err(ThemeWriteError::Io(error)),
+        };
         if let Some(backup) = self.backup {
             let (backup, source) = match unchanged {
-                Err(source) => (backup, source),
+                Err(ThemeWriteError::Io(source)) => (backup, source),
+                Err(error) => (backup, std::io::Error::other(error)),
                 Ok(()) => match backup.persist(&self.path) {
                     Ok(_) => return Ok(()),
                     Err(error) => (error.file, error.error),
@@ -105,7 +110,7 @@ impl ThemeWrite {
                 .map_err(|error| error.error)?;
             Err(ThemeWriteError::Restore { backup, source })
         } else {
-            unchanged.map_err(|_| ThemeWriteError::Changed)?;
+            unchanged?;
             std::fs::remove_file(&self.path)?;
             Ok(())
         }
@@ -237,5 +242,39 @@ mod tests {
         ));
         assert_eq!(std::fs::read_to_string(path).unwrap(), "external edit");
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn test_theme_write_rejects_invalid_and_traversal_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        for invalid in [
+            "user:../escape",
+            "user:nested/theme",
+            "user:Upper",
+            "user:",
+            "ropy-light",
+        ] {
+            let id = ThemeId::new(invalid);
+            assert!(
+                matches!(
+                    ThemeWrite::save(directory.path(), &document(), Some((&id, ""))),
+                    Err(ThemeWriteError::InvalidId)
+                ),
+                "expected InvalidId for {invalid}"
+            );
+        }
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn test_theme_write_new_rollback_distinguishes_io_error_from_external_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let write = ThemeWrite::save(directory.path(), &document(), None).unwrap();
+        std::fs::remove_file(&write.path).unwrap();
+
+        assert!(matches!(
+            write.rollback(),
+            Err(ThemeWriteError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound
+        ));
     }
 }

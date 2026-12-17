@@ -63,10 +63,9 @@ pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                         this.toggle_window_pin(window);
                         cx.notify();
                     }))
-                    .on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                    ),
+                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    }),
                 )
                 .child(
                     Button::new("help-button")

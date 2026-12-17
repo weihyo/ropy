@@ -6,7 +6,7 @@ language_name = "日本語"
 
 # Tray menu
 tray_settings = "設定"
-tray_about = "について"
+tray_about = "Ropy について"
 tray_quit = "終了"
 
 # Main window
@@ -79,11 +79,11 @@ settings_paste_immediately = "確認後すぐ貼り付け"
 settings_hover_preview = "ホバー プレビュー"
 settings_space_preview = "スペース プレビュー"
 settings_clear_history = "履歴を消去"
-settings_open_log = "ログを開く"
-settings_open_config = "設定を開く"
+settings_open_log = "ログフォルダーを開く"
+settings_open_config = "設定フォルダーを開く"
 
 # About
-about_title = "について"
+about_title = "Ropy について"
 about_version = "バージョン %{version}"
 about_description = "RustとGPUIで構築された軽量クリップボードマネージャーです。"
 about_license = "MIT ライセンス"
@@ -251,7 +251,7 @@ themes_preview = "プレビュー · 未適用"
 themes_preview_search = "履歴を検索…"
 themes_preview_item = "最近コピーしたテキスト"
 themes_preview_action = "コピー"
-themes_follow_hint = "テーマを使用すると「システムに従う」がオフになります。"
+themes_follow_hint = "テーマを使用すると「明暗をシステムに合わせる」がオフになります。"
 themes_external_change = "テーマファイルが外部で変更されました。編集をキャンセルして再読み込みしてください。"
 theme_color_background = "背景"
 theme_color_foreground = "本文"

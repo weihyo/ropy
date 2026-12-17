@@ -14,9 +14,6 @@
 
 use gpui_kit::{Hsla, Pixels, Size, Window, hsla};
 
-#[cfg(not(target_os = "macos"))]
-pub use super::window::set_always_on_top;
-
 pub(crate) fn surface_with_opacity(color: Hsla, opacity_percent: u8) -> Hsla {
     hsla(
         color.h,
@@ -64,7 +61,7 @@ use {
     windows_sys::Win32::{
         Foundation::{POINT, RECT},
         Graphics::Gdi::{
-            ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+            ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
             MonitorFromWindow,
         },
         UI::{
@@ -76,6 +73,15 @@ use {
         },
     },
 };
+
+#[cfg(target_os = "windows")]
+pub(super) fn win32_hwnd(window: &Window) -> Option<*mut std::ffi::c_void> {
+    let window_handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::Win32(win32_handle) = window_handle.as_raw() else {
+        return None;
+    };
+    Some(win32_handle.hwnd.get() as *mut std::ffi::c_void)
+}
 
 #[cfg(any(test, target_os = "windows"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -192,17 +198,11 @@ fn window_frame_extents(hwnd: *mut std::ffi::c_void) -> WindowFrameExtents {
 }
 
 #[cfg(target_os = "windows")]
-fn current_monitor_scale_factor(hwnd: *mut std::ffi::c_void) -> Option<f64> {
-    // SAFETY: see module-level note.
-    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    if monitor.is_null() {
-        return None;
-    }
-
+fn current_monitor_scale_factor(hwnd: *mut std::ffi::c_void, monitor: HMONITOR) -> f64 {
     let mut dpi_x = 0;
     let mut dpi_y = 0;
-    // SAFETY: `monitor` came from `MonitorFromWindow` above and out-pointers
-    // address the locals just declared.
+    // SAFETY: `monitor` is a non-null handle returned by `MonitorFromWindow`
+    // and out-pointers address the locals just declared.
     let status =
         unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi_x, &raw mut dpi_y) };
     let dpi = if status == 0 && dpi_x > 0 && dpi_x == dpi_y {
@@ -212,9 +212,9 @@ fn current_monitor_scale_factor(hwnd: *mut std::ffi::c_void) -> Option<f64> {
         unsafe { GetDpiForWindow(hwnd) }
     };
     if dpi == 0 {
-        return Some(1.0);
+        return 1.0;
     }
-    Some(f64::from(dpi) / f64::from(USER_DEFAULT_SCREEN_DPI))
+    f64::from(dpi) / f64::from(USER_DEFAULT_SCREEN_DPI)
 }
 
 #[cfg(target_os = "windows")]
@@ -240,9 +240,7 @@ fn reset_window_geometry_with_current_monitor_dpi(
         return false;
     }
 
-    let Some(scale_factor) = current_monitor_scale_factor(hwnd) else {
-        return false;
-    };
+    let scale_factor = current_monitor_scale_factor(hwnd, monitor);
     let geometry = calculate_activation_window_geometry(
         MonitorWorkArea {
             left: monitor_info.rcWork.left,
@@ -276,12 +274,8 @@ pub(crate) fn reset_window_geometry_for_activation(
     logical_size: Size<Pixels>,
 ) {
     #[cfg(target_os = "windows")]
-    if let Ok(window_handle) = HasWindowHandle::window_handle(window)
-        && let RawWindowHandle::Win32(win32_handle) = window_handle.as_raw()
-        && reset_window_geometry_with_current_monitor_dpi(
-            win32_handle.hwnd.get() as *mut std::ffi::c_void,
-            logical_size,
-        )
+    if let Some(hwnd) = win32_hwnd(window)
+        && reset_window_geometry_with_current_monitor_dpi(hwnd, logical_size)
     {
         return;
     }
@@ -301,17 +295,14 @@ pub fn start_window_drag(window: &Window) {
 pub fn start_window_drag(window: &Window) {
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::ReleaseCapture,
-        WindowsAndMessaging::{HTCAPTION, PostMessageA, WM_NCLBUTTONDOWN},
+        WindowsAndMessaging::{HTCAPTION, PostMessageW, WM_NCLBUTTONDOWN},
     };
-    if let Ok(window_handle) = HasWindowHandle::window_handle(window)
-        && let RawWindowHandle::Win32(win32_handle) = window_handle.as_raw()
-    {
-        let hwnd = win32_handle.hwnd.get() as *mut std::ffi::c_void;
+    if let Some(hwnd) = win32_hwnd(window) {
         // SAFETY: see module-level note. `WM_NCLBUTTONDOWN` + `HTCAPTION`
         // is the documented "synthesize a title-bar drag" pattern.
         unsafe {
             ReleaseCapture();
-            PostMessageA(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+            PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
         }
     }
 }

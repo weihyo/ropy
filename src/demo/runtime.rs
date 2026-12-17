@@ -235,9 +235,7 @@ fn simulated_writer(cx: &App, fail: bool) -> async_channel::Sender<CopyRequest> 
                 cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
                 Ok(())
             };
-            if let Some(reply) = reply {
-                let _ = reply.try_send(result);
-            }
+            let _ = reply.try_send(result);
         }
     })
     .detach();

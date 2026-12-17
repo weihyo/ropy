@@ -1,38 +1,59 @@
 //! Popup lifetime and native visibility/focus control.
 //!
 //! One board outlives the native Wayland popup windows. Other platforms keep a
-//! resident window; its X11 connection lives for the process lifetime.
+//! resident window; on X11 the native connection refreshes if the window reopens.
 //! Win32 handles below are borrowed from a live GPUI window for each call.
 
 use std::cfg_select;
 
 use super::app::OpenedPopup;
 
+#[cfg(target_os = "linux")]
+use super::x11::{X11, X11Error};
 use gpui_kit::{
-    App, AppContext, AsyncApp, Context, Entity, Global, Window, WindowHandle, component::Root,
+    AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, Global, Window, WindowHandle,
+    component::Root,
 };
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(target_os = "linux")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, SW_RESTORE, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
-#[cfg(target_os = "linux")]
-use {super::x11::X11, std::sync::OnceLock};
 
 #[cfg(target_os = "linux")]
-static X11_INSTANCE: OnceLock<X11> = OnceLock::new();
+static X11_INSTANCE: std::sync::Mutex<Option<X11>> = std::sync::Mutex::new(None);
+
+/// Errors returned when initializing native X11 popup control.
+#[cfg(target_os = "linux")]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WindowInitError {
+    /// Failed to obtain the native window handle from GPUI.
+    #[error("native window handle unavailable: {0}")]
+    Handle(#[from] raw_window_handle::HandleError),
+    /// The Xlib window identifier could not fit in an X11 `u32` ID.
+    #[error("X11 window ID out of range: {0}")]
+    WindowId(#[from] std::num::TryFromIntError),
+    /// Failed to connect to or configure the X11 window.
+    #[error(transparent)]
+    X11(#[from] X11Error),
+}
 
 /// On X11, query the server rather than trusting GPUI's cached active flag:
 /// keyboard grabs can report deactivation, while pointer focus notifications
 /// can report activation after the popup has already been hidden.
 pub(crate) fn has_native_focus(window: &Window) -> bool {
     #[cfg(target_os = "linux")]
-    if let Some(x11) = X11_INSTANCE.get() {
-        return x11.has_input_focus().unwrap_or_else(|error| {
-            tracing::warn!(%error, "failed to query X11 input focus");
-            false
-        });
+    {
+        let focus = crate::utils::lock_or_recover(&X11_INSTANCE)
+            .as_ref()
+            .map(X11::has_input_focus);
+        if let Some(result) = focus {
+            return result.unwrap_or_else(|error| {
+                tracing::warn!(%error, "failed to query X11 input focus");
+                false
+            });
+        }
     }
     window.is_window_active()
 }
@@ -181,6 +202,10 @@ fn window_handle(cx: &App) -> Option<WindowHandle<Root>> {
     handle.read(cx).is_ok().then_some(handle)
 }
 
+pub(in crate::gui) fn live_window_handle(cx: &App) -> Option<AnyWindowHandle> {
+    window_handle(cx).map(Into::into)
+}
+
 /// Reuse the existing popup or queue an action behind the one pending open.
 pub(crate) fn with_window(
     cx: &mut App,
@@ -209,6 +234,10 @@ pub(crate) fn with_window(
             match result {
                 Ok(OpenedPopup { handle, .. }) => {
                     popup.handle = Some(handle);
+                    #[cfg(target_os = "linux")]
+                    if let Ok(Err(error)) = handle.update(cx, |_, window, _| refresh_x11(window)) {
+                        tracing::warn!(%error, "failed to refresh X11 popup control");
+                    }
                     for action in actions {
                         action(handle, cx);
                     }
@@ -220,7 +249,6 @@ pub(crate) fn with_window(
     .detach();
 }
 
-#[cfg(any(test, not(target_os = "linux")))]
 pub(crate) fn show(cx: &mut App) {
     show_with_token(None, cx);
 }
@@ -248,21 +276,36 @@ pub(crate) fn show_with_token(token: Option<&str>, cx: &mut App) {
     });
 }
 
+#[cfg(target_os = "linux")]
+fn connect_x11(window: &Window) -> Result<Option<X11>, WindowInitError> {
+    let handle = HasWindowHandle::window_handle(window)?;
+    let id = match handle.as_raw() {
+        RawWindowHandle::Xcb(handle) => handle.window.get(),
+        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(X11::new(id)?))
+}
+
+#[cfg(target_os = "linux")]
+fn refresh_x11(window: &Window) -> Result<(), WindowInitError> {
+    if let Some(x11) = connect_x11(window)? {
+        *crate::utils::lock_or_recover(&X11_INSTANCE) = Some(x11);
+    }
+    Ok(())
+}
+
 /// Install native control before accepting activation requests.
 ///
 /// # Errors
 /// Returns an error when the native handle or X11 connection is unavailable.
 #[cfg(target_os = "linux")]
-pub(crate) fn initialize(window: &Window) -> Result<(), Box<dyn std::error::Error>> {
-    let handle = HasWindowHandle::window_handle(window)?;
-    let id = match handle.as_raw() {
-        RawWindowHandle::Xcb(handle) => handle.window.get(),
-        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window)?,
-        _ => return Ok(()),
+pub(crate) fn initialize(window: &Window) -> Result<(), WindowInitError> {
+    let Some(x11) = connect_x11(window)? else {
+        return Ok(());
     };
-    let x11 = X11::new(id)?;
     x11.hide_window()?;
-    let _ = X11_INSTANCE.set(x11);
+    *crate::utils::lock_or_recover(&X11_INSTANCE) = Some(x11);
     Ok(())
 }
 
@@ -302,31 +345,30 @@ pub(crate) fn hide_window<T>(window: &mut Window, cx: &Context<'_, T>, pinned: b
         .is_some_and(|popup| popup.lifetime == PopupLifetime::Transient)
     {
         window.remove_window();
-        return;
-    }
-    cfg_select! {
-        target_os = "macos" => {
-            cx.hide();
-        }
-        target_os = "windows" => {
-            if let Ok(window_handle) = HasWindowHandle::window_handle(window)
-                && let RawWindowHandle::Win32(win32_handle) = window_handle.as_raw()
-            {
-                let hwnd = win32_handle.hwnd.get() as *mut std::ffi::c_void;
-                // SAFETY: see module-level note. `SW_HIDE` only toggles visibility.
-                unsafe {
-                    ShowWindow(hwnd, SW_HIDE);
+    } else {
+        cfg_select! {
+            // GPUI's headless TestPlatform leaves `Platform::hide` unimplemented.
+            all(target_os = "macos", not(test)) => {
+                cx.hide();
+            }
+            target_os = "windows" => {
+                if let Some(hwnd) = super::utils::win32_hwnd(window) {
+                    // SAFETY: see module-level note. `SW_HIDE` only toggles visibility.
+                    unsafe {
+                        ShowWindow(hwnd, SW_HIDE);
+                    }
                 }
             }
-        }
-        target_os = "linux" => {
-            if let Some(x11) = X11_INSTANCE.get()
-                && let Err(e) = x11.hide_window()
-            {
-                tracing::warn!(error = %e, "failed to hide window");
+            target_os = "linux" => {
+                let result = crate::utils::lock_or_recover(&X11_INSTANCE)
+                    .as_ref()
+                    .map(X11::hide_window);
+                if let Some(Err(e)) = result {
+                    tracing::warn!(error = %e, "failed to hide window");
+                }
             }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -348,10 +390,7 @@ pub(crate) fn active_window<T>(window: &mut Window, cx: &Context<'_, T>) {
         }
         target_os = "windows" => {
             let _ = cx;
-            if let Ok(window_handle) = HasWindowHandle::window_handle(window)
-                && let RawWindowHandle::Win32(win32_handle) = window_handle.as_raw()
-            {
-                let hwnd = win32_handle.hwnd.get() as *mut std::ffi::c_void;
+            if let Some(hwnd) = super::utils::win32_hwnd(window) {
                 // SAFETY: see module-level note. Both calls only affect
                 // visibility / focus.
                 unsafe {
@@ -361,9 +400,10 @@ pub(crate) fn active_window<T>(window: &mut Window, cx: &Context<'_, T>) {
             }
         }
         target_os = "linux" => {
-            if let Some(x11) = X11_INSTANCE.get()
-                && let Err(e) = x11.display_and_activate_window()
-            {
+            let result = crate::utils::lock_or_recover(&X11_INSTANCE)
+                .as_ref()
+                .map(X11::display_and_activate_window);
+            if let Some(Err(e)) = result {
                 tracing::warn!(error = %e, "failed to activate window");
             }
         }
@@ -371,10 +411,8 @@ pub(crate) fn active_window<T>(window: &mut Window, cx: &Context<'_, T>) {
     }
     #[cfg(target_os = "linux")]
     if cx.has_global::<crate::linux::hyprland::PopupRules>() {
-        cx.background_executor()
-            .spawn(async {
-                crate::linux::hyprland::focus_popup();
-            })
+        let executor = cx.background_executor().clone();
+        cx.background_spawn(crate::linux::hyprland::focus_popup(executor))
             .detach();
     }
 }
@@ -391,27 +429,35 @@ pub(crate) fn active_window<T>(window: &mut Window, cx: &Context<'_, T>) {
 #[cfg(not(target_os = "macos"))]
 pub fn set_always_on_top(window: &Window, pinned: bool) {
     #[cfg(target_os = "windows")]
-    if let Ok(window_handle) = HasWindowHandle::window_handle(window)
-        && let RawWindowHandle::Win32(win32_handle) = window_handle.as_raw()
-    {
-        let hwnd = win32_handle.hwnd.get() as *mut std::ffi::c_void;
-        // SAFETY: see module-level note. `SWP_NOMOVE | SWP_NOSIZE` keeps
-        // geometry untouched, so this only flips Z-order.
+    if let Some(hwnd) = super::utils::win32_hwnd(window) {
+        // SAFETY: see module-level note. `SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE`
+        // keeps geometry and focus untouched, so this only flips Z-order.
         unsafe {
             use windows_sys::Win32::UI::WindowsAndMessaging::{
-                HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+                HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
             };
             let hwnd_insert_after: *mut std::ffi::c_void =
                 if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST };
-            SetWindowPos(hwnd, hwnd_insert_after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            SetWindowPos(
+                hwnd,
+                hwnd_insert_after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
         }
     }
 
     #[cfg(target_os = "linux")]
-    if let Some(x11) = X11_INSTANCE.get()
-        && let Err(e) = x11.set_always_on_top(pinned)
     {
-        tracing::warn!(error = %e, "failed to set always on top");
+        let result = crate::utils::lock_or_recover(&X11_INSTANCE)
+            .as_ref()
+            .map(|x11| x11.set_always_on_top(pinned));
+        if let Some(Err(e)) = result {
+            tracing::warn!(error = %e, "failed to set always on top");
+        }
     }
 }
 

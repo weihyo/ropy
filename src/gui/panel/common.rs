@@ -114,6 +114,9 @@ pub(super) fn panel_back_button(id: &'static str) -> Button {
         .ghost()
         .icon(IconName::ArrowLeft)
         .accessibility_label(rust_i18n::t!("back"))
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
 }
 
 pub(super) fn panel_header_with_back<T, B>(

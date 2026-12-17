@@ -51,15 +51,11 @@ pub(crate) fn render_about_content(
 
     let header = panel_header_with_back(
         t!("about_title"),
-        panel_back_button("back-button")
-            .on_click(cx.listener(|board, _, window, cx| {
-                board.active_panel = crate::gui::board::ActivePanel::ClipboardList;
-                window.focus(&board.focus_handle, cx);
-                cx.notify();
-            }))
-            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            }),
+        panel_back_button("back-button").on_click(cx.listener(|board, _, window, cx| {
+            board.active_panel = crate::gui::board::ActivePanel::ClipboardList;
+            window.focus(&board.focus_handle, cx);
+            cx.notify();
+        })),
         cx,
     );
 
@@ -186,7 +182,7 @@ fn render_update_section(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl
     // under dark themes when the window is in transparent mode, where
     // `muted_foreground` blends into the translucent background.
     let status_color = match &board.update_manager.status {
-        UpdateStatus::Error(_) => cx.theme().danger,
+        UpdateStatus::Error(_) => cx.theme().danger.alpha(1.0),
         _ => cx.theme().foreground,
     };
 
@@ -257,7 +253,12 @@ fn render_update_section(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl
                 )
                 .children(action_button),
         )
-        .when(board.update_manager.managed, |this| {
-            this.child(div().text_xs().child(t!("update_managed")))
-        })
+        .when(
+            board.update_manager.managed
+                && !matches!(
+                    board.update_manager.status,
+                    UpdateStatus::Error(crate::updater::errors::UpdateFailure::Managed)
+                ),
+            |this| this.child(div().text_xs().child(t!("update_managed"))),
+        )
 }

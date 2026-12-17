@@ -21,6 +21,21 @@ use crate::{
     },
 };
 
+fn render_error_alert(
+    id: &'static str,
+    alert_id: &'static str,
+    message: impl Into<gpui_kit::SharedString>,
+) -> AnyElement {
+    let message = message.into();
+    gpui_kit::div()
+        .id(id)
+        .test_support()
+        .aria_label(message.clone())
+        .py_2()
+        .child(Alert::error(alert_id, message))
+        .into_any_element()
+}
+
 impl Render for RopyBoard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let body = self.render_board(window, cx);
@@ -56,36 +71,24 @@ impl RopyBoard {
         }
 
         if GlobalSettings::read(cx, Settings::is_recovery_required) {
-            let message = gpui_kit::SharedString::from(t!("settings_recovery_required"));
-            base = base.child(
-                gpui_kit::div()
-                    .id("settings-recovery")
-                    .test_support()
-                    .aria_label(message.clone())
-                    .py_2()
-                    .child(Alert::error("settings-recovery-alert", message)),
-            );
+            base = base.child(render_error_alert(
+                "settings-recovery",
+                "settings-recovery-alert",
+                t!("settings_recovery_required"),
+            ));
         }
         if GlobalRepository::read(cx, |repository| repository.is_none()) {
-            let message = gpui_kit::SharedString::from(t!("repository_unavailable"));
-            base = base.child(
-                gpui_kit::div()
-                    .id("repository-unavailable")
-                    .test_support()
-                    .aria_label(message.clone())
-                    .py_2()
-                    .child(Alert::error("repository-unavailable-alert", message)),
-            );
+            base = base.child(render_error_alert(
+                "repository-unavailable",
+                "repository-unavailable-alert",
+                t!("repository_unavailable"),
+            ));
         } else if cx.has_global::<super::CaptureUnavailable>() {
-            let message = gpui_kit::SharedString::from(t!("capture_unavailable"));
-            base = base.child(
-                gpui_kit::div()
-                    .id("capture-unavailable")
-                    .test_support()
-                    .aria_label(message.clone())
-                    .py_2()
-                    .child(Alert::error("capture-unavailable-alert", message)),
-            );
+            base = base.child(render_error_alert(
+                "capture-unavailable",
+                "capture-unavailable-alert",
+                t!("capture_unavailable"),
+            ));
         }
 
         base = base.children(self.render_history_feedback(cx));
@@ -93,14 +96,11 @@ impl RopyBoard {
         if self.active_panel != ActivePanel::Shortcuts
             && let Some(message) = super::actions::keybinding_error_message(cx)
         {
-            base = base.child(
-                gpui_kit::div()
-                    .id("keybindings-error")
-                    .test_support()
-                    .aria_label(message.clone())
-                    .py_2()
-                    .child(Alert::error("keybindings-error-alert", message)),
-            );
+            base = base.child(render_error_alert(
+                "keybindings-error",
+                "keybindings-error-alert",
+                message,
+            ));
         }
 
         match self.active_panel {
@@ -233,18 +233,11 @@ impl RopyBoard {
                         .into_any_element(),
                 )
             }
-            super::record_ops::HistoryMutationState::Failed(operation) => {
-                let message = operation.error_message();
-                Some(
-                    gpui_kit::div()
-                        .id("history-operation-error")
-                        .test_support()
-                        .aria_label(message.clone())
-                        .py_2()
-                        .child(Alert::error("history-operation-alert", message))
-                        .into_any_element(),
-                )
-            }
+            super::record_ops::HistoryMutationState::Failed(operation) => Some(render_error_alert(
+                "history-operation-error",
+                "history-operation-alert",
+                operation.error_message(),
+            )),
             super::record_ops::HistoryMutationState::Idle => None,
         }
     }

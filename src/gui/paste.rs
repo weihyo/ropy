@@ -1,4 +1,4 @@
-use std::{cfg_select, thread, time::Duration};
+use std::{cfg_select, time::Duration};
 
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use thiserror::Error;
@@ -33,9 +33,6 @@ pub(super) enum PasteError {
 }
 
 pub(super) fn trigger_paste() -> Result<(), PasteError> {
-    // Give the previous application a brief moment to regain focus after the popup hides.
-    thread::sleep(paste_delay());
-
     let settings = cfg_select! {
         target_os = "linux" => input_settings(crate::linux::is_wayland()),
         _ => Settings::default(),
@@ -49,7 +46,7 @@ pub(super) fn trigger_paste() -> Result<(), PasteError> {
         .map_err(|error| PasteError::Shortcut(error.to_string()))?;
 
     let paste_result = enigo
-        .key(Key::Unicode('v'), Direction::Click)
+        .key(paste_key(), Direction::Click)
         .map_err(|error| PasteError::Shortcut(error.to_string()));
     let release_result = enigo
         .key(modifier, Direction::Release)
@@ -60,8 +57,18 @@ pub(super) fn trigger_paste() -> Result<(), PasteError> {
     Ok(())
 }
 
-const fn paste_delay() -> Duration {
+pub(super) const fn paste_delay() -> Duration {
     Duration::from_millis(PASTE_DELAY_MS)
+}
+
+const fn paste_key() -> Key {
+    cfg_select! {
+        target_os = "windows" => Key::V,
+        // kVK_ANSI_V: avoids Carbon TIS main-queue requirements off the main
+        // thread and stays layout-independent on non-Latin macOS layouts.
+        target_os = "macos" => Key::Other(0x09),
+        _ => Key::Unicode('v'),
+    }
 }
 
 const fn paste_modifier_key() -> Key {
@@ -73,8 +80,6 @@ const fn paste_modifier_key() -> Key {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
     use super::*;
 
     #[cfg(target_os = "linux")]
@@ -95,15 +100,13 @@ mod tests {
         assert_eq!(settings.wayland_display.as_deref(), Some("/dev/null"));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn test_paste_modifier_key_when_macos_returns_meta() {
-        assert_matches!(paste_modifier_key(), Key::Meta);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn test_paste_modifier_key_when_non_macos_returns_control() {
-        assert_matches!(paste_modifier_key(), Key::Control);
+    fn test_paste_key_uses_layout_independent_platform_key() {
+        let expected = cfg_select! {
+            target_os = "windows" => Key::V,
+            target_os = "macos" => Key::Other(0x09),
+            _ => Key::Unicode('v'),
+        };
+        assert_eq!(paste_key(), expected);
     }
 }

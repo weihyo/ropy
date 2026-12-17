@@ -11,9 +11,6 @@ fn keystroke_to_hotkey(keystroke: &Keystroke) -> Option<String> {
     }
 
     let key = normalize_key(&keystroke.key)?;
-    if is_modifier_key(&key) {
-        return None;
-    }
 
     let mut parts = Vec::with_capacity(6);
 
@@ -72,16 +69,17 @@ const fn control_token() -> &'static str {
 }
 
 fn normalize_key(key: &str) -> Option<String> {
+    if key == " " {
+        return Some("space".to_string());
+    }
     let normalized = key.trim().to_ascii_lowercase();
     let mapped = match normalized.as_str() {
         "" => return None,
-        " " => "space",
         "arrowup" => "up",
         "arrowdown" => "down",
         "arrowleft" => "left",
         "arrowright" => "right",
         "return" => "enter",
-        "escape" => "esc",
         other => other,
     };
 
@@ -112,7 +110,6 @@ fn is_named_key_supported(key: &str) -> bool {
             | "down"
             | "left"
             | "right"
-            | "plus"
             | "minus"
             | "comma"
             | "period"
@@ -131,13 +128,6 @@ fn is_function_key(key: &str) -> bool {
         return false;
     };
     matches!(rest.parse::<u8>(), Ok(1..=12))
-}
-
-fn is_modifier_key(key: &str) -> bool {
-    matches!(
-        key,
-        "shift" | "control" | "ctrl" | "alt" | "cmd" | "command" | "super" | "fn"
-    )
 }
 
 impl RopyBoard {
@@ -262,6 +252,11 @@ mod tests {
             ..Modifiers::none()
         };
         assert!(keystroke_to_hotkey(&keystroke("a", modifiers)).is_none());
+    }
+
+    #[test]
+    fn test_normalize_key_space_literal_returns_space() {
+        assert_eq!(normalize_key(" ").as_deref(), Some("space"));
     }
 
     #[test]

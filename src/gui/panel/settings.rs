@@ -1,7 +1,7 @@
 use gpui_kit::{
     Context,
     component::{
-        ActiveTheme, Disableable, Icon, IndexPath, Sizable, StyledExt,
+        ActiveTheme, Disableable, Icon, Sizable, StyledExt,
         button::{Button, ButtonVariants},
         form::field,
         h_flex,
@@ -125,9 +125,9 @@ pub(crate) fn render_settings_content(
             )
             .into_any_element(),
             render_confirm_mode_row(board, cx).into_any_element(),
-            render_hover_preview_row(board, cx).into_any_element(),
-            render_space_preview_row(board, cx).into_any_element(),
-            render_autostart_row(board, cx).into_any_element(),
+            render_hover_preview_row(cx).into_any_element(),
+            render_space_preview_row(cx).into_any_element(),
+            render_autostart_row(cx).into_any_element(),
         ],
         cx,
     );
@@ -144,8 +144,8 @@ pub(crate) fn render_settings_content(
     let about_card = section_card(
         t!("settings_section_about"),
         vec![
-            render_auto_check_row(board, cx).into_any_element(),
-            render_include_prerelease_row(board, cx).into_any_element(),
+            render_auto_check_row(cx).into_any_element(),
+            render_include_prerelease_row(cx).into_any_element(),
             render_open_dirs_row(cx).into_any_element(),
         ],
         cx,
@@ -172,13 +172,11 @@ pub(crate) fn render_settings_content(
 fn render_settings_header(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     panel_header_with_back(
         t!("settings_title"),
-        panel_back_button("cancel-button")
-            .on_click(cx.listener(|board, _click_event, window, cx| {
+        panel_back_button("cancel-button").on_click(cx.listener(
+            |board, _click_event, window, cx| {
                 reset_settings_dialog(board, window, cx);
-            }))
-            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            }),
+            },
+        )),
         cx,
     )
 }
@@ -378,10 +376,10 @@ fn render_limit_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl Into
         )
 }
 
-fn render_autostart_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+fn render_autostart_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let toggle = Switch::new("autostart-toggle")
         .accessibility_label(t!("settings_autostart"))
-        .checked(board.settings_editor.autostart.enabled)
+        .checked(GlobalSettings::read(cx, |s| s.autostart.enabled))
         .on_change(cx.listener(|board, enabled, window, cx| {
             board.save_autostart_enabled(*enabled, window, cx);
         }));
@@ -406,20 +404,24 @@ fn render_confirm_mode_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> im
     settings_row(t!("settings_paste_immediately"), toggle, cx)
 }
 
-fn render_hover_preview_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+fn render_hover_preview_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let toggle = Switch::new("hover-preview-toggle")
         .accessibility_label(t!("settings_hover_preview"))
-        .checked(board.settings_editor.panel_state.hover_preview_enabled)
+        .checked(GlobalSettings::read(cx, |s| {
+            s.preview.hover_preview_enabled
+        }))
         .on_change(cx.listener(|board, enabled, window, cx| {
             board.save_hover_preview_enabled(*enabled, window, cx);
         }));
     settings_row(t!("settings_hover_preview"), toggle, cx)
 }
 
-fn render_space_preview_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+fn render_space_preview_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let toggle = Switch::new("space-preview-toggle")
         .accessibility_label(t!("settings_space_preview"))
-        .checked(board.settings_editor.panel_state.space_preview_enabled)
+        .checked(GlobalSettings::read(cx, |s| {
+            s.preview.space_preview_enabled
+        }))
         .on_change(cx.listener(|board, enabled, window, cx| {
             board.save_space_preview_enabled(*enabled, window, cx);
         }));
@@ -505,28 +507,20 @@ fn render_open_dirs_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
         .child(config_button)
 }
 
-fn render_auto_check_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+fn render_auto_check_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let toggle = Switch::new("auto-check-toggle")
         .accessibility_label(t!("update_auto_check"))
-        .checked(board.settings_editor.update_settings.auto_check_enabled)
-        .on_change(cx.listener(|board, enabled, window, cx| {
-            board.save_auto_check_enabled(*enabled, window, cx);
+        .checked(GlobalSettings::read(cx, |s| s.update.auto_check))
+        .on_change(cx.listener(|_, enabled, window, cx| {
+            RopyBoard::save_auto_check_enabled(*enabled, window, cx);
         }));
     settings_row(t!("update_auto_check"), toggle, cx)
 }
 
-fn render_include_prerelease_row(
-    board: &RopyBoard,
-    cx: &Context<'_, RopyBoard>,
-) -> impl IntoElement {
+fn render_include_prerelease_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let toggle = Switch::new("include-prerelease-toggle")
         .accessibility_label(t!("update_include_prerelease"))
-        .checked(
-            board
-                .settings_editor
-                .update_settings
-                .include_prerelease_enabled,
-        )
+        .checked(GlobalSettings::read(cx, |s| s.update.include_prerelease))
         .on_change(cx.listener(|board, enabled, window, cx| {
             board.save_include_prerelease_enabled(*enabled, window, cx);
         }));
@@ -540,43 +534,13 @@ pub(crate) fn reset_settings_dialog(
 ) {
     // Reset selections to persisted values from GPUI Global
     let settings = GlobalSettings::read(cx, Clone::clone);
-    let lang_idx = crate::gui::settings::available_languages()
-        .iter()
-        .position(|language| language == &settings.language)
-        .unwrap_or(0);
-    let layout_idx = crate::config::LayoutMode::all()
-        .iter()
-        .position(|layout_mode| layout_mode == &settings.layout.mode)
-        .unwrap_or_default();
-    board.settings_editor.selected_language = lang_idx;
-    board.settings_editor.selected_layout = layout_idx;
-    board.settings_editor.autostart.enabled = settings.autostart.enabled;
-    board.settings_editor.update_settings.auto_check_enabled = settings.update.auto_check;
-    board
-        .settings_editor
-        .update_settings
-        .include_prerelease_enabled = settings.update.include_prerelease;
-    board.settings_editor.panel_state.hover_preview_enabled =
-        settings.preview.hover_preview_enabled;
-    board.settings_editor.panel_state.space_preview_enabled =
-        settings.preview.space_preview_enabled;
     board.confirm_mode = settings.confirm.mode;
     board.layout_mode = settings.layout.mode;
     board.settings_editor.window_opacity_percent = settings.window.opacity_percent;
-    board
-        .settings_editor
-        .pending_hotkey
-        .clone_from(&settings.hotkey.activation_key);
-    board.settings_editor.hotkey_before_recording = settings.hotkey.activation_key;
     board.settings_editor.hotkey.recording = false;
 
-    // Reset the language select dropdown
-    board
-        .settings_editor
-        .language_select
-        .update(cx, |state, cx| {
-            state.set_selected_index(Some(IndexPath::default().row(lang_idx)), window, cx);
-        });
+    // Reset the select dropdowns
+    board.set_language_selection(&settings.language, window, cx);
     board.settings_editor.theme.sync(window, cx);
     board.sync_layout_select_items(window, cx);
 
@@ -594,8 +558,15 @@ pub(crate) fn reset_settings_dialog(
     board.sync_window_opacity_slider(settings.window.opacity_percent, window, cx);
     crate::gui::app::apply_current_theme(window, cx, settings.window.opacity_percent);
     crate::gui::app::apply_window_opacity(window, settings.window.opacity_percent);
-    let current_hotkey = board.settings_editor.pending_hotkey.clone();
-    board.sync_activation_key_input("", &current_hotkey, window, cx);
+    if !board.settings_editor.hotkey.saving {
+        board
+            .settings_editor
+            .pending_hotkey
+            .clone_from(&settings.hotkey.activation_key);
+        board.settings_editor.hotkey_before_recording = settings.hotkey.activation_key;
+        let current_hotkey = board.settings_editor.pending_hotkey.clone();
+        board.sync_activation_key_input("", &current_hotkey, window, cx);
+    }
 
     board.active_panel = crate::gui::board::ActivePanel::ClipboardList;
     window.focus(&board.focus_handle, cx);

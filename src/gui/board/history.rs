@@ -551,8 +551,7 @@ impl RopyBoard {
         self.favorite_ids = Arc::new(results.favorites);
         self.supplied_indices = Arc::default();
         self.grid_layout.clear();
-        self.ui_state.deletion = super::DeletionState::Idle;
-        self.list_state.reset(self.visible_list_len(extra));
+        self.list_state.reset(extra);
         if old_len == 0 {
             self.reveal_selected_record();
         } else {
@@ -675,7 +674,7 @@ impl RopyBoard {
                     .filter(|id| self.favorite_ids.contains(id))
                     .collect(),
             );
-            self.list_state.reset(self.visible_list_len(len));
+            self.list_state.reset(len);
             self.selected_index = 0;
         }
     }

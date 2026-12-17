@@ -67,6 +67,7 @@ macro_rules! color_roles {
         pub(in crate::gui) enum ColorRole { $($role,)* }
         impl ColorRole {
             pub(in crate::gui) const ALL: &'static [Self] = &[$(Self::$role,)*];
+            pub(in crate::gui) const BASIC_COUNT: usize = 6;
             pub(in crate::gui) const fn field(self) -> &'static str { match self { $(Self::$role => stringify!($field),)* } }
             pub(in crate::gui) const fn label_key(self) -> &'static str { match self { $(Self::$role => $label,)* } }
             pub(in crate::gui) const fn get(self, palette: &ThemePalette) -> u32 { match self { $(Self::$role => palette.$field,)* } }

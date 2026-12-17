@@ -98,9 +98,10 @@ where
         spawn_hotkey_event_forwarder(message_tx.clone());
     }
     #[cfg(target_os = "linux")]
-    spawn_hotkey_update_forwarder(rx, message_tx.clone());
+    let update_message_tx = message_tx.clone();
     #[cfg(not(target_os = "linux"))]
-    spawn_hotkey_update_forwarder(rx, message_tx);
+    let update_message_tx = message_tx;
+    spawn_hotkey_update_forwarder(rx, update_message_tx, cx);
     let state = Rc::new(RefCell::new(HotkeyListenerState {
         manager: None,
         current_hotkey: initial_hotkey.clone(),
@@ -118,79 +119,140 @@ where
         cleanups.clone(),
         cx,
     );
+    #[cfg(target_os = "linux")]
+    let linux = LinuxRegistrationContext {
+        cancelled,
+        cleanups,
+        message_tx,
+    };
 
     cx.spawn(async move |async_app| {
-        #[cfg(target_os = "linux")]
-        let manager = register_linux_hotkey(
-            initial_hotkey.clone(),
-            t!("settings_activation_key").into_owned(),
-            cancelled.clone(),
-            &cleanups,
-            message_tx.clone(),
-            async_app.background_executor().clone(),
+        run_hotkey_loop(
+            &initial_hotkey,
+            &state,
+            &message_rx,
+            #[cfg(target_os = "linux")]
+            &linux,
+            async_app,
+            &on_hotkey,
         )
         .await;
-        #[cfg(not(target_os = "linux"))]
-        let manager = register_native_hotkey(&initial_hotkey);
-        state.borrow_mut().manager = manager;
-
-        let mut pending_updates = VecDeque::new();
-        while let Some(message) = match pending_updates.pop_front() {
-            Some(request) => Some(ListenerMessage::UpdateHotkey(request)),
-            None => message_rx.recv().await.ok(),
-        } {
-            if message_rx.is_closed() {
-                break;
-            }
-            let needs_registration = matches!(&message, ListenerMessage::UpdateHotkey(request)
-                if state.borrow().needs_registration(&request.hotkey));
-            let mut candidate = if let ListenerMessage::UpdateHotkey(request) = &message
-                && needs_registration
-            {
-                #[cfg(target_os = "linux")]
-                let registration = await_registration(
-                    register_linux_hotkey(
-                        request.hotkey.clone(),
-                        t!("settings_activation_key").into_owned(),
-                        cancelled.clone(),
-                        &cleanups,
-                        message_tx.clone(),
-                        async_app.background_executor().clone(),
-                    ),
-                    &message_rx,
-                    &mut pending_updates,
-                    |message| {
-                        process_listener_message(
-                            &mut state.borrow_mut(),
-                            message,
-                            &mut |_| None,
-                            &mut |_| Ok(()),
-                            &mut |token| on_hotkey(async_app, token),
-                        );
-                    },
-                )
-                .await;
-                #[cfg(not(target_os = "linux"))]
-                let registration = register_native_hotkey(&request.hotkey);
-                registration
-            } else {
-                None
-            };
-            if message_rx.is_closed() {
-                break;
-            }
-            process_listener_message(
-                &mut state.borrow_mut(),
-                message,
-                &mut |_| candidate.take(),
-                &mut |hotkey| persist_hotkey(hotkey, async_app),
-                &mut |token| on_hotkey(async_app, token),
-            );
-        }
     })
     .detach();
 
     tx
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxRegistrationContext {
+    cancelled: async_channel::Receiver<()>,
+    cleanups: Rc<RefCell<Vec<async_channel::Receiver<()>>>>,
+    message_tx: async_channel::Sender<ListenerMessage>,
+}
+
+fn spawn_hotkey_update_forwarder(
+    rx: async_channel::Receiver<HotkeyUpdate>,
+    message_tx: async_channel::Sender<ListenerMessage>,
+    cx: &App,
+) {
+    cx.spawn(async move |_| {
+        while let Ok(hotkey) = rx.recv().await {
+            if message_tx
+                .send(ListenerMessage::UpdateHotkey(hotkey))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+#[expect(
+    clippy::future_not_send,
+    reason = "Runs on GPUI's foreground main-thread executor"
+)]
+async fn run_hotkey_loop<F>(
+    initial_hotkey: &str,
+    state: &RefCell<HotkeyListenerState<Registration>>,
+    message_rx: &async_channel::Receiver<ListenerMessage>,
+    #[cfg(target_os = "linux")] linux: &LinuxRegistrationContext,
+    async_app: &AsyncApp,
+    on_hotkey: &F,
+) where
+    F: Fn(&AsyncApp, Option<&str>) + 'static,
+{
+    #[cfg(target_os = "linux")]
+    let manager = register_linux_hotkey(
+        initial_hotkey.to_owned(),
+        t!("settings_activation_key").into_owned(),
+        linux.cancelled.clone(),
+        &linux.cleanups,
+        linux.message_tx.clone(),
+        async_app.background_executor().clone(),
+    )
+    .await;
+    #[cfg(not(target_os = "linux"))]
+    let manager = register_native_hotkey(initial_hotkey);
+    if message_rx.is_closed() {
+        return;
+    }
+    state.borrow_mut().manager = manager;
+
+    let mut pending_updates = VecDeque::new();
+    while let Some(message) = match pending_updates.pop_front() {
+        Some(request) => Some(ListenerMessage::UpdateHotkey(request)),
+        None => message_rx.recv().await.ok(),
+    } {
+        if message_rx.is_closed() {
+            break;
+        }
+        let needs_registration = matches!(&message, ListenerMessage::UpdateHotkey(request)
+            if state.borrow().needs_registration(&request.hotkey));
+        let mut candidate = if let ListenerMessage::UpdateHotkey(request) = &message
+            && needs_registration
+        {
+            #[cfg(target_os = "linux")]
+            let registration = await_registration(
+                register_linux_hotkey(
+                    request.hotkey.clone(),
+                    t!("settings_activation_key").into_owned(),
+                    linux.cancelled.clone(),
+                    &linux.cleanups,
+                    linux.message_tx.clone(),
+                    async_app.background_executor().clone(),
+                ),
+                message_rx,
+                &mut pending_updates,
+                |message| {
+                    process_listener_message(
+                        &mut state.borrow_mut(),
+                        message,
+                        &mut |_| None,
+                        &mut |_| Ok(()),
+                        &mut |token| on_hotkey(async_app, token),
+                    );
+                },
+            )
+            .await;
+            #[cfg(not(target_os = "linux"))]
+            let registration = register_native_hotkey(&request.hotkey);
+            registration
+        } else {
+            None
+        };
+        if message_rx.is_closed() {
+            break;
+        }
+        process_listener_message(
+            &mut state.borrow_mut(),
+            message,
+            &mut |_| candidate.take(),
+            &mut |hotkey| persist_hotkey(hotkey, async_app),
+            &mut |token| on_hotkey(async_app, token),
+        );
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -401,18 +463,6 @@ fn spawn_hotkey_event_forwarder(message_tx: async_channel::Sender<ListenerMessag
     });
 }
 
-fn spawn_hotkey_update_forwarder(
-    update_rx: async_channel::Receiver<HotkeyUpdate>,
-    message_tx: async_channel::Sender<ListenerMessage>,
-) {
-    super::utils::spawn_event_forwarder("hotkey-update-forwarder", message_tx, move |forward| {
-        while let Ok(hotkey) = update_rx.recv_blocking() {
-            if !forward(Some(ListenerMessage::UpdateHotkey(hotkey))) {
-                break;
-            }
-        }
-    });
-}
 fn register_hotkey(hotkey_str: &str) -> Option<GlobalHotKeyManager> {
     if hotkey_str.is_empty() {
         return None;
@@ -878,23 +928,6 @@ mod tests {
     }
 
     #[test]
-    fn test_hotkey_update_failed_persistence_preserves_old_registration() {
-        let mut state = HotkeyListenerState {
-            current_hotkey: "ctrl+shift+a".into(),
-            manager: Some("old"),
-        };
-        let result = update_hotkey(
-            &mut state,
-            "ctrl+shift+b",
-            &mut |_| Some("new"),
-            &mut |_| Err(HotkeyUpdateError::Persistence("fixture failure".into())),
-        );
-        assert_matches!(result, Err(HotkeyUpdateError::Persistence(_)));
-        assert_eq!(state.current_hotkey, "ctrl+shift+a");
-        assert_eq!(state.manager, Some("old"));
-    }
-
-    #[test]
     fn test_hotkey_update_persistence_failure_drops_candidate_and_retry_keeps_old_live_until_commit()
      {
         use std::rc::Rc;
@@ -950,23 +983,6 @@ mod tests {
             request_hotkey_update(&tx, "ctrl+shift+a".into()),
             Err(HotkeyUpdateError::Disconnected)
         );
-    }
-
-    #[test]
-    fn test_listener_message_registration_failure_preserves_previous_hotkey() {
-        let mut state = HotkeyListenerState {
-            current_hotkey: "ctrl+shift+a".to_string(),
-            manager: Some("old-manager"),
-        };
-        process_listener_message(
-            &mut state,
-            update_message("ctrl+shift+b"),
-            &mut |_| None,
-            &mut |_| Ok(()),
-            &mut |_| {},
-        );
-        assert_eq!(state.current_hotkey, "ctrl+shift+a");
-        assert_eq!(state.manager, Some("old-manager"));
     }
 
     #[test]

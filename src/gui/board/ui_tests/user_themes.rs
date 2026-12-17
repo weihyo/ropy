@@ -1,5 +1,42 @@
 use super::*;
 use crate::gui::theme::{ThemeCatalog, ThemeId};
+use gpui_kit::{App, MouseButton, Window, test::TestEventExt};
+
+fn open_themes_from_settings(window: &mut Window, cx: &mut App) {
+    window.click("theme-select", cx);
+    window.render_frame(cx);
+    window.click("customize-themes", cx);
+}
+
+fn trigger_themes_menu_item(window: &mut Window, label: &str, cx: &mut App) {
+    window.click("themes-more", cx);
+    window.render_frame(cx);
+    let item = window.find_by_label(label);
+    assert_eq!(item.role(), Some(gpui_kit::Role::MenuItem));
+    let center = item.bounds().center();
+    window.pointer_move(center, None, cx);
+    window.pointer_down(center, MouseButton::Left, cx);
+    window.pointer_up(center, MouseButton::Left, cx);
+}
+
+fn select_theme_by_keyboard(window: &mut Window, from_id: &str, target_id: &str, cx: &mut App) {
+    let ids: Vec<String> = ThemeCatalog::global(cx)
+        .definitions()
+        .map(|definition| definition.id().code().to_owned())
+        .collect();
+    let start = ids.iter().position(|id| id == from_id).unwrap();
+    let destination = ids.iter().position(|id| id == target_id).unwrap();
+    let (key, steps) = if destination >= start {
+        ("down", destination - start)
+    } else {
+        ("up", start - destination)
+    };
+    for _ in 0..steps {
+        window.press(key, cx);
+        window.render_frame(cx);
+    }
+    window.press("enter", cx);
+}
 
 #[gpui_kit::test]
 fn test_theme_workspace_new_draft_cancel_keeps_live_theme_and_disk(cx: &mut TestAppContext) {
@@ -14,9 +51,7 @@ fn test_theme_workspace_new_draft_cancel_keeps_live_theme_and_disk(cx: &mut Test
     cx.update_window(handle, |_, window, cx| {
         board.update(cx, |board, cx| board.open_settings_panel(window, cx));
         window.render_frame(cx);
-        window.click("theme-select", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        open_themes_from_settings(window, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -58,10 +93,8 @@ fn test_user_theme_selection_reload_and_failure_preserve_saved_choice(cx: &mut T
         window.click("theme-select", cx);
         window.render_frame(cx);
         assert_eq!(window.find("theme-select").expanded(), Some(true));
-        // The user namespace sorts after bundled IDs. Exercise the real Select keyboard path.
-        window.press("down", cx);
-        window.render_frame(cx);
-        window.press("enter", cx);
+        // Exercise the real Select keyboard path without coupling to bundled theme order.
+        select_theme_by_keyboard(window, "ropy-light", "user:midnight", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -84,19 +117,14 @@ fn test_user_theme_selection_reload_and_failure_preserve_saved_choice(cx: &mut T
         "user:midnight"
     );
     cx.update_window(handle, |_, window, cx| {
-        window.click("theme-select", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        open_themes_from_settings(window, cx);
     })
     .unwrap();
     cx.run_until_parked();
     std::fs::write(&path, source.replace("#2d2d2d", "#234567")).unwrap();
     cx.update_window(handle, |_, window, cx| {
-        window.click("themes-more", cx);
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        let reload_label = t!("themes_reload", locale = "en");
+        trigger_themes_menu_item(window, reload_label.as_ref(), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -107,11 +135,8 @@ fn test_user_theme_selection_reload_and_failure_preserve_saved_choice(cx: &mut T
             gpui_kit::rgb(0x0023_4567).into()
         );
         std::fs::write(&path, "invalid TOML").unwrap();
-        window.click("themes-more", cx);
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        let reload_label = t!("themes_reload", locale = "en");
+        trigger_themes_menu_item(window, reload_label.as_ref(), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -153,17 +178,13 @@ fn test_user_theme_export_writes_complete_template_without_changing_selection(
     cx.update_window(handle, |_, window, cx| {
         board.update(cx, |board, cx| board.open_settings_panel(window, cx));
         window.render_frame(cx);
-        window.click("theme-select", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        open_themes_from_settings(window, cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
-        window.click("themes-more", cx);
-        window.render_frame(cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        let export_label = t!("themes_export", locale = "en");
+        trigger_themes_menu_item(window, export_label.as_ref(), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -315,12 +336,14 @@ fn test_theme_save_while_reload_busy_preserves_draft_and_disk(cx: &mut TestAppCo
         ));
     });
     cx.update_window(handle, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.open_themes(window, cx);
-            board.new_theme_draft(true, window, cx);
-            board.theme_files.busy = true;
-            board.save_theme_draft(window, cx);
-        });
+        board.update(cx, |board, cx| board.open_themes(window, cx));
+        window.render_frame(cx);
+        window.click("theme-new", cx);
+        board.update(cx, RopyBoard::reload_themes);
+        window.render_frame(cx);
+        assert!(board.read(cx).theme_files.busy);
+        assert_eq!(window.find("theme-save").disabled(), Some(true));
+        window.click("theme-save", cx);
         assert!(
             board
                 .read(cx)
@@ -334,6 +357,169 @@ fn test_theme_save_while_reload_busy_preserves_draft_and_disk(cx: &mut TestAppCo
     .unwrap();
     assert!(!directory.path().join("config.toml").exists());
     assert!(!directory.path().join("themes").exists());
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!board.read(cx).theme_files.busy);
+        assert_ne!(window.find("theme-save").disabled(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_theme_workspace_dirty_draft_discard_dialog_preserves_or_discards_edits(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let (handle, board, _) = open_board(cx, vec![]);
+    cx.update(|cx| {
+        cx.set_global(GlobalSettings::at_path(
+            Settings::default(),
+            Some(directory.path().join("config.toml")),
+        ));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        board.update(cx, |board, cx| board.open_themes(window, cx));
+        window.render_frame(cx);
+        window.click("theme-new", cx);
+        let input = board
+            .read(cx)
+            .theme_workspace
+            .as_ref()
+            .unwrap()
+            .draft
+            .as_ref()
+            .unwrap()
+            .colors[0]
+            .editor
+            .read(cx)
+            .input
+            .clone();
+        input.update(cx, |input, cx| input.set_value("#123456", window, cx));
+        window.render_frame(cx);
+        window.click("theme-cancel", cx);
+        assert!(window.has_active_dialog(cx));
+        window.click("cancel", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
+        let draft = board
+            .read(cx)
+            .theme_workspace
+            .as_ref()
+            .unwrap()
+            .draft
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            draft.colors[0]
+                .editor
+                .read(cx)
+                .input
+                .read(cx)
+                .value()
+                .as_ref(),
+            "#123456"
+        );
+        window.click("themes-back", cx);
+        assert!(window.has_active_dialog(cx));
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
+        assert!(window.find("theme-new").visible());
+        assert!(
+            board
+                .read(cx)
+                .theme_workspace
+                .as_ref()
+                .unwrap()
+                .draft
+                .is_none()
+        );
+    })
+    .unwrap();
+    assert!(!directory.path().join("config.toml").exists());
+    assert!(!directory.path().join("themes").exists());
+}
+
+#[gpui_kit::test]
+fn test_user_theme_edit_updates_existing_file_in_place(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let themes = directory.path().join("themes");
+    std::fs::create_dir(&themes).unwrap();
+    let path = themes.join("midnight.toml");
+    let source = include_str!("../../../../assets/themes/ropy-dark.toml");
+    std::fs::write(&path, source.replace("#2d2d2d", "#123456")).unwrap();
+    cx.update(|cx| cx.set_global(ThemeCatalog::default().reload(&themes)));
+    let (handle, board, _) = open_board(cx, vec![]);
+    cx.update(|cx| {
+        cx.set_global(GlobalSettings::at_path(
+            Settings::default(),
+            Some(directory.path().join("config.toml")),
+        ));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        board.update(cx, |board, cx| board.open_themes(window, cx));
+        window.render_frame(cx);
+        window.click("theme-choice-user:midnight", cx);
+        window.render_frame(cx);
+        assert!(window.find("theme-edit").visible());
+        window.click("theme-edit", cx);
+        let (name_input, color_input) = {
+            let draft = board
+                .read(cx)
+                .theme_workspace
+                .as_ref()
+                .unwrap()
+                .draft
+                .as_ref()
+                .unwrap();
+            (
+                draft.name.clone(),
+                draft.colors[0].editor.read(cx).input.clone(),
+            )
+        };
+        name_input.update(cx, |input, cx| {
+            input.set_value("Midnight Edited", window, cx);
+        });
+        color_input.update(cx, |input, cx| input.set_value("#345678", window, cx));
+        window.render_frame(cx);
+        window.click("theme-save", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let entries: Vec<_> = std::fs::read_dir(&themes)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, vec!["midnight.toml"]);
+    let settings = Settings::load_from_dir(directory.path()).unwrap();
+    assert_eq!(settings.theme.code(), "user:midnight");
+    let catalog = ThemeCatalog::default().reload(&themes);
+    assert_eq!(catalog.diagnostics, Vec::<String>::new());
+    let edited = catalog.get(&ThemeId::new("user:midnight")).unwrap();
+    assert_eq!(edited.name(), "Midnight Edited");
+    assert_eq!(edited.palette().background, 0x0034_5678);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.find("theme-new").visible());
+        assert_eq!(
+            GlobalSettings::read(cx, |settings| settings.theme.code().to_owned()),
+            "user:midnight"
+        );
+        assert_eq!(
+            gpui_kit::component::Theme::global(cx).background,
+            gpui_kit::rgb(0x0034_5678).into()
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -350,7 +536,7 @@ fn test_theme_preview_identifies_current_follow_system_theme(cx: &mut TestAppCon
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             window.find("themes-preview-status").label(),
-            Some(rust_i18n::t!("themes_current").as_ref())
+            Some(rust_i18n::t!("themes_current", locale = "en").as_ref())
         );
     })
     .unwrap();

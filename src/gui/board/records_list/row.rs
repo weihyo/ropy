@@ -32,7 +32,8 @@ use super::{
     metrics::{
         GRID_COLOR_SWATCH_GAP, GRID_COLOR_SWATCH_HEIGHT, GRID_CONTENT_PREVIEW_LIMIT,
         GRID_CONTENT_PREVIEW_MAX_LINES, GRID_IMAGE_MAX_HEIGHT, LIST_CONTENT_PREVIEW_LIMIT,
-        LIST_CONTENT_PREVIEW_MAX_LINES, TruncateOptions, file_display_name, truncate,
+        LIST_CONTENT_PREVIEW_MAX_LINES, TruncateOptions, file_detail_preview, file_display_name,
+        truncate,
     },
 };
 use crate::{
@@ -134,16 +135,7 @@ fn render_file_record(
     } else {
         t!("record_file_count", count = count.unwrap_or(files.len())).into_owned()
     };
-    let detail = if files.len() == 1 {
-        files[0].clone()
-    } else {
-        files
-            .iter()
-            .take(if compact { 1 } else { 2 })
-            .map(|path| file_display_name(path))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let detail = file_detail_preview(&files, compact);
 
     v_flex()
         .gap_1()
@@ -232,6 +224,19 @@ pub(super) struct RecordsListState {
 impl RecordsListState {
     pub(super) fn from_board(board: &RopyBoard, context: &Context<'_, RopyBoard>) -> Self {
         let overlay_visible = board.ui_state.any_overlay_visible();
+        let (labels, hover_preview_setting) = GlobalSettings::read(context, |settings| {
+            let locale = settings.language.code();
+            (
+                RecordLabels {
+                    add_favorite: t!("record_add_favorite", locale = locale).into(),
+                    remove_favorite: t!("record_remove_favorite", locale = locale).into(),
+                    pin: t!("record_pin", locale = locale).into(),
+                    unpin: t!("record_unpin", locale = locale).into(),
+                    delete: t!("record_delete", locale = locale).into(),
+                },
+                settings.preview.hover_preview_enabled,
+            )
+        });
         Self {
             supplied_indices: board.supplied_indices.clone(),
             window_start: board.history.stored().then_some(board.history.cached.start),
@@ -239,17 +244,8 @@ impl RecordsListState {
             favorite_ids: board.favorite_ids.clone(),
             file_counts: board.history.file_counts.clone(),
             selected_index: board.selected_index,
-            labels: GlobalSettings::read(context, |settings| {
-                let locale = settings.language.code();
-                RecordLabels {
-                    add_favorite: t!("record_add_favorite", locale = locale).into(),
-                    remove_favorite: t!("record_remove_favorite", locale = locale).into(),
-                    pin: t!("record_pin", locale = locale).into(),
-                    unpin: t!("record_unpin", locale = locale).into(),
-                    delete: t!("record_delete", locale = locale).into(),
-                }
-            }),
-            hover_preview_enabled: board.settings_editor.panel_state.hover_preview_enabled
+            labels,
+            hover_preview_enabled: hover_preview_setting
                 && !overlay_visible
                 && !board.is_hold_preview_active(),
             overlay_visible,

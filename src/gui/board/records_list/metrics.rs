@@ -1,10 +1,7 @@
 use std::path::Path;
 
 use super::super::color::parse_clipboard_color;
-use crate::{
-    config::LayoutMode,
-    repository::{ClipboardRecord, ContentType, deserialize_file_paths},
-};
+use crate::repository::{ClipboardRecord, ContentType, deserialize_file_paths};
 
 pub(super) const GRID_COLUMN_COUNT: usize = 2;
 // Mirror constant in `f32` form so masonry layout math avoids per-call casts.
@@ -28,32 +25,6 @@ const GRID_ESTIMATED_FILE_DETAIL_LINE_HEIGHT: f32 = 0.9375;
 const GRID_ESTIMATED_TEXT_LINE_WIDTH_UNITS: f32 = 11.0;
 pub(super) const LIST_CONTENT_PREVIEW_LIMIT: usize = 80;
 pub(super) const LIST_CONTENT_PREVIEW_MAX_LINES: usize = 3;
-
-pub(in crate::gui::board) const fn visible_list_len(
-    record_count: usize,
-    layout_mode: LayoutMode,
-) -> usize {
-    match layout_mode {
-        LayoutMode::List => record_count,
-        LayoutMode::Grid => {
-            if record_count == 0 {
-                0
-            } else {
-                record_count.div_ceil(GRID_COLUMN_COUNT)
-            }
-        }
-    }
-}
-
-pub(in crate::gui::board) const fn list_row_for_selected_index(
-    selected_index: usize,
-    layout_mode: LayoutMode,
-) -> usize {
-    match layout_mode {
-        LayoutMode::List => selected_index,
-        LayoutMode::Grid => selected_index / GRID_COLUMN_COUNT,
-    }
-}
 
 /// Configuration for [`truncate`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -80,27 +51,27 @@ pub(super) fn truncate(content: &str, char_limit: usize, options: TruncateOption
     }
 
     let mut chars = content.chars().peekable();
-    let mut result = String::new();
+    let mut result = String::with_capacity(content.len().min(char_limit.saturating_add(3)));
     let mut char_count = 0;
     let mut line_count = 1;
     while let Some(mut ch) = chars.next() {
-        if let Some(max_lines) = options.max_lines {
+        if let Some(max_lines) = options.max_lines
+            && (ch == '\n' || (ch == '\r' && chars.peek() == Some(&'\n')))
+        {
             // Match str::lines().join("\n"): normalize CRLF and omit the
             // final line terminator, without copying or scanning a whole line.
-            if ch == '\r' && chars.peek() == Some(&'\n') {
+            if ch == '\r' {
                 chars.next();
                 ch = '\n';
             }
-            if ch == '\n' {
-                if chars.peek().is_none() {
-                    break;
-                }
-                if line_count == max_lines {
-                    result.push_str("...");
-                    break;
-                }
-                line_count += 1;
+            if chars.peek().is_none() {
+                break;
             }
+            if line_count == max_lines {
+                result.push_str("...");
+                break;
+            }
+            line_count += 1;
         }
         if char_count == char_limit {
             result.push_str("...");
@@ -140,7 +111,7 @@ fn estimated_wrapped_line_count(content: &str, max_lines: usize) -> usize {
                 #[expect(
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss,
-                    reason = ".max(1.0) keeps the value in [1.0, max_lines), well within usize"
+                    reason = "input is pre-truncated to GRID_CONTENT_PREVIEW_LIMIT chars and .max(1.0) ensures >= 1.0, fitting in usize"
                 )]
                 let lines = (estimated_text_units(line) / GRID_ESTIMATED_TEXT_LINE_WIDTH_UNITS)
                     .ceil()
@@ -153,7 +124,7 @@ fn estimated_wrapped_line_count(content: &str, max_lines: usize) -> usize {
     line_count.clamp(1, max_lines)
 }
 
-pub(super) fn estimated_grid_text_lines(content: &str) -> usize {
+fn estimated_grid_text_lines(content: &str) -> usize {
     estimated_wrapped_line_count(
         &truncate(
             content.trim_start(),
@@ -164,7 +135,7 @@ pub(super) fn estimated_grid_text_lines(content: &str) -> usize {
     )
 }
 
-pub(super) fn estimated_grid_color_body_height(content: &str) -> f32 {
+fn estimated_grid_color_body_height(content: &str) -> f32 {
     #[expect(
         clippy::cast_precision_loss,
         reason = "line count is bounded by GRID_CONTENT_PREVIEW_MAX_LINES (4)"
@@ -182,18 +153,24 @@ pub(super) fn file_display_name(path: &str) -> String {
         .map_or_else(|| path.to_string(), ToString::to_string)
 }
 
+pub(super) fn file_detail_preview(files: &[String], compact: bool) -> String {
+    match files {
+        [] => String::new(),
+        [single] => single.clone(),
+        [first, ..] if compact => file_display_name(first),
+        [first, second, ..] => {
+            format!(
+                "{}, {}",
+                file_display_name(first),
+                file_display_name(second)
+            )
+        }
+    }
+}
+
 fn estimated_grid_file_detail_lines(record_content: &str) -> usize {
     let files = deserialize_file_paths(record_content);
-    let detail = if files.len() <= 1 {
-        files.first().cloned().unwrap_or_default()
-    } else {
-        files
-            .iter()
-            .take(1)
-            .map(|path| file_display_name(path))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let detail = file_detail_preview(&files, true);
 
     estimated_wrapped_line_count(
         &truncate(
@@ -238,7 +215,7 @@ pub(in crate::gui::board) fn estimated_grid_card_height(record: &ClipboardRecord
 #[cfg(test)]
 #[expect(
     clippy::panic,
-    reason = "The fixed local time must exist for the date grouping fixture"
+    reason = "The fixed local time must exist for the grid card height fixture"
 )]
 mod tests {
     use chrono::{Local, TimeZone};
@@ -247,13 +224,9 @@ mod tests {
         GRID_CARD_MAX_HEIGHT, GRID_CARD_MIN_HEIGHT, GRID_COLOR_SWATCH_GAP,
         GRID_COLOR_SWATCH_HEIGHT, GRID_CONTENT_PREVIEW_MAX_LINES, GRID_ESTIMATED_TEXT_LINE_HEIGHT,
         TruncateOptions, estimated_grid_card_height, estimated_grid_color_body_height,
-        estimated_grid_text_lines, file_display_name, list_row_for_selected_index, truncate,
-        visible_list_len,
+        estimated_grid_text_lines, file_display_name, truncate,
     };
-    use crate::{
-        config::LayoutMode,
-        repository::{ClipboardRecord, ContentType},
-    };
+    use crate::repository::{ClipboardRecord, ContentType};
 
     fn test_record(content: &str, content_type: ContentType) -> ClipboardRecord {
         ClipboardRecord::new(
@@ -365,30 +338,5 @@ mod tests {
     #[test]
     fn test_file_display_name_when_path_has_filename_returns_filename() {
         assert_eq!(file_display_name("/tmp/archive.zip"), "archive.zip");
-    }
-
-    #[test]
-    fn test_visible_list_len_uses_record_count_for_list_mode() {
-        assert_eq!(visible_list_len(0, LayoutMode::List), 0);
-        assert_eq!(visible_list_len(3, LayoutMode::List), 3);
-    }
-
-    #[test]
-    fn test_visible_list_len_rounds_up_rows_for_grid_mode() {
-        assert_eq!(visible_list_len(0, LayoutMode::Grid), 0);
-        assert_eq!(visible_list_len(1, LayoutMode::Grid), 1);
-        assert_eq!(visible_list_len(2, LayoutMode::Grid), 1);
-        assert_eq!(visible_list_len(3, LayoutMode::Grid), 2);
-        assert_eq!(visible_list_len(5, LayoutMode::Grid), 3);
-    }
-
-    #[test]
-    fn test_list_row_for_selected_index_maps_grid_selection_to_row() {
-        assert_eq!(list_row_for_selected_index(0, LayoutMode::List), 0);
-        assert_eq!(list_row_for_selected_index(3, LayoutMode::List), 3);
-        assert_eq!(list_row_for_selected_index(0, LayoutMode::Grid), 0);
-        assert_eq!(list_row_for_selected_index(1, LayoutMode::Grid), 0);
-        assert_eq!(list_row_for_selected_index(2, LayoutMode::Grid), 1);
-        assert_eq!(list_row_for_selected_index(5, LayoutMode::Grid), 2);
     }
 }

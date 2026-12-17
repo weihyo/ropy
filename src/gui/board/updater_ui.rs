@@ -3,7 +3,10 @@ use gpui_kit::{AppContext as _, Context};
 use super::RopyBoard;
 use crate::{
     gui::settings::GlobalSettings,
-    updater::{errors::UpdateError, models::UpdateStatus},
+    updater::{
+        errors::{UpdateError, UpdateFailure},
+        models::UpdateStatus,
+    },
 };
 
 #[expect(
@@ -16,6 +19,8 @@ pub(crate) struct UpdateManager {
     pub(crate) release: Option<crate::updater::models::ReleaseInfo>,
     pub(crate) schedule: crate::updater::schedule::CheckSchedule,
     pub(crate) restart_child: Option<std::process::Child>,
+    #[cfg(test)]
+    pub(crate) restart_hook: Option<fn() -> Result<std::process::Child, UpdateError>>,
 }
 
 impl UpdateManager {
@@ -26,6 +31,8 @@ impl UpdateManager {
             release: None,
             schedule: crate::updater::schedule::CheckSchedule::default(),
             restart_child: None,
+            #[cfg(test)]
+            restart_hook: None,
         }
     }
 
@@ -39,7 +46,7 @@ impl UpdateManager {
                 | UpdateStatus::Staging
                 | UpdateStatus::Restarting
                 | UpdateStatus::ReadyToRestart
-                | UpdateStatus::Error(crate::updater::errors::UpdateFailure::Restart)
+                | UpdateStatus::Error(UpdateFailure::Restart)
         ) {
             return false;
         }
@@ -101,15 +108,21 @@ impl RopyBoard {
         if crate::demo::active(cx)
             || !matches!(
                 self.update_manager.status,
-                UpdateStatus::ReadyToRestart
-                    | UpdateStatus::Error(crate::updater::errors::UpdateFailure::Restart)
+                UpdateStatus::ReadyToRestart | UpdateStatus::Error(UpdateFailure::Restart)
             )
         {
             return;
         }
         self.update_manager.status = UpdateStatus::Restarting;
         cx.notify();
-        let task = cx.background_spawn(async { crate::updater::transaction::start_restart() });
+        #[cfg(test)]
+        let start_restart = self
+            .update_manager
+            .restart_hook
+            .unwrap_or(crate::updater::transaction::start_restart);
+        #[cfg(not(test))]
+        let start_restart = crate::updater::transaction::start_restart;
+        let task = cx.background_spawn(async move { start_restart() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |board, cx| match result {
@@ -121,9 +134,9 @@ impl RopyBoard {
                     tracing::error!(%error, "restart handoff failed");
                     board.update_manager.status =
                         UpdateStatus::Error(if matches!(error, UpdateError::StaleUpdate) {
-                            crate::updater::errors::UpdateFailure::Installation
+                            UpdateFailure::Installation
                         } else {
-                            crate::updater::errors::UpdateFailure::Restart
+                            UpdateFailure::Restart
                         });
                     cx.notify();
                 }
@@ -183,15 +196,14 @@ impl RopyBoard {
     }
 
     pub(crate) fn download_update(&mut self, cx: &mut Context<'_, Self>) {
-        if crate::demo::active(cx) {
+        if crate::demo::active(cx) || self.update_manager.managed {
             return;
         }
-        let release = match &self.update_manager.status {
-            UpdateStatus::Available(info) => info.clone(),
-            UpdateStatus::Error(_) => match &self.update_manager.release {
-                Some(info) => info.clone(),
-                None => return,
-            },
+        let release = match (&self.update_manager.status, &self.update_manager.release) {
+            (UpdateStatus::Available(info), _) => info.clone(),
+            (UpdateStatus::Error(failure), Some(info)) if *failure != UpdateFailure::Restart => {
+                info.clone()
+            }
             _ => return,
         };
         if !GlobalSettings::read(cx, |s| s.update.include_prerelease)

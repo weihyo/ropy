@@ -27,64 +27,45 @@ pub(in crate::gui::board) enum ConfirmFormat {
     PlainText,
 }
 
-pub(in crate::gui::board) fn build_copy_request(
-    content: &str,
-    content_type: &ContentType,
+pub(in crate::gui::board) fn build_copy_request_for_record(
+    record: &ClipboardRecord,
+    confirm_format: ConfirmFormat,
     completion: async_channel::Sender<ClipboardWriteResult>,
 ) -> Option<CopyRequest> {
-    match content_type {
+    match record.content_type {
         ContentType::Text => Some(CopyRequest::text_with_completion(
-            content.to_string(),
+            record.content.clone(),
             completion,
         )),
         ContentType::Image => Some(CopyRequest::image_with_completion(
-            content.to_string(),
+            record.content.clone(),
             completion,
         )),
         ContentType::FilePath => {
-            let paths = deserialize_file_paths(content);
+            let paths = deserialize_file_paths(&record.content);
             if paths.is_empty() {
                 None
             } else {
                 Some(CopyRequest::files_with_completion(paths, completion))
             }
         }
-        ContentType::RichText => Some(CopyRequest::rich_text_with_completion(
-            content.to_string(),
-            None,
-            None,
-            completion,
-        )),
+        ContentType::RichText if confirm_format == ConfirmFormat::PlainText => Some(
+            CopyRequest::text_with_completion(record.content.clone(), completion),
+        ),
+        ContentType::RichText => {
+            let (html, rtf) = record
+                .rich_text_meta
+                .as_ref()
+                .map_or_default(|meta| (load_rich_text_html(meta), load_rich_text_rtf(meta)));
+
+            Some(CopyRequest::rich_text_with_completion(
+                record.content.clone(),
+                html,
+                rtf,
+                completion,
+            ))
+        }
     }
-}
-
-pub(in crate::gui::board) fn build_copy_request_for_record(
-    record: &ClipboardRecord,
-    confirm_format: ConfirmFormat,
-    completion: async_channel::Sender<ClipboardWriteResult>,
-) -> Option<CopyRequest> {
-    if confirm_format == ConfirmFormat::PlainText && record.content_type == ContentType::RichText {
-        return Some(CopyRequest::text_with_completion(
-            record.content.clone(),
-            completion,
-        ));
-    }
-
-    if record.content_type != ContentType::RichText {
-        return build_copy_request(&record.content, &record.content_type, completion);
-    }
-
-    let (html, rtf) = record
-        .rich_text_meta
-        .as_ref()
-        .map_or_default(|meta| (load_rich_text_html(meta), load_rich_text_rtf(meta)));
-
-    Some(CopyRequest::rich_text_with_completion(
-        record.content.clone(),
-        html,
-        rtf,
-        completion,
-    ))
 }
 
 pub(in crate::gui::board) async fn wait_for_clipboard_write(
@@ -155,7 +136,10 @@ impl RopyBoard {
             ConfirmMode::CopyToClipboard => self.hide_history(window, cx, self.pinned),
             ConfirmMode::PasteImmediately => {
                 self.hide_history(window, cx, false);
-                cx.background_spawn(async {
+                let executor = cx.background_executor().clone();
+                cx.background_spawn(async move {
+                    // Give the previous application a brief moment to regain focus after the popup hides.
+                    executor.timer(paste::paste_delay()).await;
                     if let Err(error) = paste::trigger_paste() {
                         tracing::warn!(error = %error, "failed to trigger immediate paste");
                     }
@@ -206,6 +190,7 @@ impl RopyBoard {
                     || board.filtered_index_for_record_id(id).is_none()
                 {
                     board.invalidate_copy_confirmation();
+                    cx.notify();
                     return false;
                 }
                 let Ok((Some(_), completion)) = &prepared else {

@@ -8,6 +8,19 @@ use rust_i18n::t;
 use super::{ThemeAssets, ThemeDefinition, ThemeError, ThemeId, ThemeMode};
 use crate::config::Settings;
 
+fn is_valid_user_theme_stem(stem: &str) -> bool {
+    !stem.is_empty()
+        && stem
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+pub(super) fn validate_user_theme_stem(id: &ThemeId) -> Option<&str> {
+    id.code()
+        .strip_prefix("user:")
+        .filter(|stem| is_valid_user_theme_stem(stem))
+}
+
 #[derive(Clone)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -140,18 +153,15 @@ impl ThemeCatalog {
             if path.extension().is_none_or(|extension| extension != "toml") {
                 continue;
             }
-            let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if stem.is_empty()
-                || !stem
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            {
+            let Some(stem) = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .filter(|stem| is_valid_user_theme_stem(stem))
+            else {
                 self.diagnostics
                     .push(t!("themes_invalid_filename", file = path.display()).to_string());
                 continue;
-            }
+            };
             let id = ThemeId::new(format!("user:{stem}"));
             seen.insert(id.code().to_owned());
             let source = match std::fs::read_to_string(&path) {

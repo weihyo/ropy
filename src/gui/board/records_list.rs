@@ -12,9 +12,7 @@ use gpui_kit::{
 };
 pub(super) use masonry::MasonryState;
 use masonry::{GridMasonry, grid_available_width};
-pub(super) use metrics::{
-    estimated_grid_card_height, list_row_for_selected_index, visible_list_len,
-};
+pub(super) use metrics::estimated_grid_card_height;
 use row::RecordsListState;
 
 use super::RopyBoard;

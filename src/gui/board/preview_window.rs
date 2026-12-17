@@ -3,7 +3,7 @@
 
 mod image_viewport;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{ops::ControlFlow, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, AsKeystroke, Bounds, Context, Entity,
@@ -14,6 +14,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, IconName, Sizable, WindowExt,
         button::{Button, ButtonVariants},
+        notification::Notification,
         scroll::Scrollbar,
         spinner::Spinner,
         status_bar::StatusBar,
@@ -32,6 +33,7 @@ use rust_i18n::t;
 
 use super::{ActivePanel, RopyBoard, actions::PreviewSelection};
 use crate::{
+    gui::settings::GlobalSettings,
     repository::{ClipboardRecord, ContentType, deserialize_file_paths},
     utils::read_or_recover,
 };
@@ -113,12 +115,20 @@ fn preview_target_size(
             size(px(PREVIEW_FILE_WIDTH_PX), px(height))
         }
         ContentType::Text | ContentType::RichText => {
-            let estimated_lines: usize = record
-                .content
-                .lines()
-                .map(|line| (line.chars().count() / 45).max(1))
-                .sum::<usize>()
-                .clamp(1, 100);
+            const MAX_ESTIMATED_LINES: usize = 100;
+            const CHARS_PER_LINE: usize = 45;
+            let estimated_lines = match record.content.lines().try_fold(0usize, |acc, line| {
+                let remaining = MAX_ESTIMATED_LINES - acc;
+                let chars = line.chars().take(remaining * CHARS_PER_LINE).count();
+                let next = acc + (chars / CHARS_PER_LINE).max(1);
+                if next >= MAX_ESTIMATED_LINES {
+                    ControlFlow::Break(MAX_ESTIMATED_LINES)
+                } else {
+                    ControlFlow::Continue(next)
+                }
+            }) {
+                ControlFlow::Continue(lines) | ControlFlow::Break(lines) => lines.max(1),
+            };
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "capped line count fits UI geometry"
@@ -158,6 +168,7 @@ enum SidePreference {
     Left,
 }
 
+#[derive(Clone)]
 struct PreviewPlacement {
     bounds: Bounds<Pixels>,
     kind: WindowKind,
@@ -166,27 +177,32 @@ struct PreviewPlacement {
 impl PreviewSession {
     fn update_content(
         &mut self,
-        placement: PreviewPlacement,
+        placement: &PreviewPlacement,
         record_id: u64,
-        content: Content,
+        content: &mut Option<Content>,
         cx: &mut App,
-    ) {
+    ) -> bool {
         let previous_size = self.placement.bounds.size;
-        if self
+        let updated = self
             .handle
             .update(cx, |_, window, cx| {
                 if previous_size != placement.bounds.size {
                     window.resize(placement.bounds.size);
                 }
-                let _ = self
-                    .view
-                    .update(cx, |preview, cx| preview.set_content(content, cx));
+                self.view
+                    .update(cx, |preview, cx| {
+                        if let Some(content) = content.take() {
+                            preview.set_content(content, cx);
+                        }
+                    })
+                    .is_ok()
             })
-            .is_ok()
-        {
-            self.placement = placement;
+            .unwrap_or(false);
+        if updated {
+            self.placement = placement.clone();
             self.displayed_record_id = record_id;
         }
+        updated
     }
 }
 
@@ -301,39 +317,34 @@ fn preview_bounds(
     let right_space = (work_area.right() - parent_bounds.right() - gap).max(px(0.));
     let left_space = (parent_bounds.left() - work_area.left() - gap).max(px(0.));
 
-    let (x, width) = match side_preference {
-        SidePreference::Right => {
-            if right_space >= desired_w {
-                (parent_bounds.right() + gap, desired_w)
-            } else if left_space >= desired_w {
-                (parent_bounds.left() - gap - desired_w, desired_w)
-            } else if right_space >= left_space && right_space >= min_side_w {
-                (parent_bounds.right() + gap, right_space)
-            } else if left_space >= min_side_w {
-                (parent_bounds.left() - gap - left_space, left_space)
-            } else {
-                let ideal_x = parent_bounds.center().x - desired_w / 2.;
-                let min_x = work_area.left();
-                let max_x = (work_area.right() - desired_w).max(min_x);
-                (ideal_x.clamp(min_x, max_x), desired_w)
-            }
-        }
-        SidePreference::Left => {
-            if left_space >= desired_w {
-                (parent_bounds.left() - gap - desired_w, desired_w)
-            } else if right_space >= desired_w {
-                (parent_bounds.right() + gap, desired_w)
-            } else if left_space >= right_space && left_space >= min_side_w {
-                (parent_bounds.left() - gap - left_space, left_space)
-            } else if right_space >= min_side_w {
-                (parent_bounds.right() + gap, right_space)
-            } else {
-                let ideal_x = parent_bounds.center().x - desired_w / 2.;
-                let min_x = work_area.left();
-                let max_x = (work_area.right() - desired_w).max(min_x);
-                (ideal_x.clamp(min_x, max_x), desired_w)
-            }
-        }
+    let side_x = |side: SidePreference, width: Pixels| match side {
+        SidePreference::Right => parent_bounds.right() + gap,
+        SidePreference::Left => parent_bounds.left() - gap - width,
+    };
+    let ((primary, primary_space), (secondary, secondary_space)) = match side_preference {
+        SidePreference::Right => (
+            (SidePreference::Right, right_space),
+            (SidePreference::Left, left_space),
+        ),
+        SidePreference::Left => (
+            (SidePreference::Left, left_space),
+            (SidePreference::Right, right_space),
+        ),
+    };
+
+    let (x, width) = if primary_space >= desired_w {
+        (side_x(primary, desired_w), desired_w)
+    } else if secondary_space >= desired_w {
+        (side_x(secondary, desired_w), desired_w)
+    } else if primary_space >= secondary_space && primary_space >= min_side_w {
+        (side_x(primary, primary_space), primary_space)
+    } else if secondary_space >= min_side_w {
+        (side_x(secondary, secondary_space), secondary_space)
+    } else {
+        let ideal_x = parent_bounds.center().x - desired_w / 2.;
+        let min_x = work_area.left();
+        let max_x = (work_area.right() - desired_w).max(min_x);
+        (ideal_x.clamp(min_x, max_x), desired_w)
     };
 
     let min_y = work_area.top();
@@ -435,7 +446,7 @@ impl RopyBoard {
         cx: &mut Context<'_, Self>,
     ) {
         if hovered {
-            if !self.settings_editor.panel_state.hover_preview_enabled
+            if !GlobalSettings::read(cx, |s| s.preview.hover_preview_enabled)
                 || self.ui_state.any_overlay_visible()
                 || window.has_active_dialog(cx)
                 || self.active_panel != ActivePanel::ClipboardList
@@ -460,6 +471,9 @@ impl RopyBoard {
                             let _ = this.update_in(cx, |board, window, cx| {
                                 if board.hover_preview.hovered_record_id == Some(record_id)
                                     && board.is_hover_preview_active()
+                                    && board.active_panel == ActivePanel::ClipboardList
+                                    && !board.ui_state.any_overlay_visible()
+                                    && !window.has_active_dialog(cx)
                                 {
                                     board.update_hover_preview_record(record_id, window, cx);
                                 }
@@ -479,7 +493,7 @@ impl RopyBoard {
                 let _ = this.update_in(cx, |board, window, cx| {
                     if board.hover_preview.hovered_record_id != Some(record_id)
                         || board.preview_window.is_some()
-                        || !board.settings_editor.panel_state.hover_preview_enabled
+                        || !GlobalSettings::read(cx, |s| s.preview.hover_preview_enabled)
                         || board.ui_state.any_overlay_visible()
                         || window.has_active_dialog(cx)
                         || board.active_panel != ActivePanel::ClipboardList
@@ -604,7 +618,7 @@ impl RopyBoard {
         self.cancel_hover_preview(cx);
         if self.preview_key == PreviewKeyState::Held
             || self.preview_window.is_some()
-            || !self.settings_editor.panel_state.space_preview_enabled
+            || !GlobalSettings::read(cx, |s| s.preview.space_preview_enabled)
             || self.active_panel != ActivePanel::ClipboardList
             || window.has_active_dialog(cx)
             || !self.focus_handle.is_focused(window)
@@ -713,14 +727,18 @@ impl RopyBoard {
             parent,
             uses_wayland_popup(window),
         );
-        let content = PreviewWindow::build_content(record, dimensions);
+        let mut content = Some(PreviewWindow::build_content(record, dimensions));
         if let Some(session) = self.preview_window.as_mut() {
-            if !placement.requires_reopen(&session.placement) {
-                session.update_content(placement, record_id, content, cx);
+            if !placement.requires_reopen(&session.placement)
+                && session.update_content(&placement, record_id, &mut content, cx)
+            {
                 return;
             }
             self.remove_preview(false, cx);
         }
+        let Some(content) = content else {
+            return;
+        };
         if mode == PreviewMode::Hold {
             self.preview_key = PreviewKeyState::Held;
         }
@@ -767,7 +785,7 @@ impl RopyBoard {
                                     tracing::error!(%error, "failed to open preview");
                                     if mode == PreviewMode::Hold {
                                         window.push_notification(
-                                            t!("preview_open_failed").to_string(),
+                                            Notification::error(t!("preview_open_failed")),
                                             cx,
                                         );
                                     }
@@ -877,16 +895,8 @@ impl RopyBoard {
                 if preview_active || crate::gui::window::has_native_focus(window) {
                     return;
                 }
-                board.preview_key = PreviewKeyState::Released;
-                board.close_preview(cx);
-                board.cancel_shortcut_recording(cx);
-                if Self::should_auto_hide_on_focus_out(board.pinned)
-                    && !window.has_active_dialog(cx)
-                {
-                    board.invalidate_copy_confirmation();
-                    board.clear_search(window, cx);
-                    board.hide_history(window, cx, board.pinned);
-                }
+                board.dismiss_preview(cx);
+                board.handle_focus_lost(window, cx);
             });
         }));
     }
@@ -999,6 +1009,7 @@ impl PreviewWindow {
             let lines: Vec<SharedString> = text
                 .split('\n')
                 .map(|line| {
+                    let line = line.trim_suffix('\r');
                     if line.is_empty() {
                         SharedString::from(" ")
                     } else {
@@ -1293,14 +1304,21 @@ impl Render for PreviewWindow {
             .bg(cx.theme().popover)
             .text_color(cx.theme().popover_foreground)
             .track_focus(&self.focus)
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 let owner = this.owner.clone();
                 let parent = this.parent;
+                let handle = window.window_handle();
                 let hovered = *hovered;
                 cx.defer(move |cx| {
                     let _ = parent.update(cx, |_, window, cx| {
                         let _ = owner.update(cx, |board, cx| {
-                            board.on_preview_hover(hovered, window, cx);
+                            if board
+                                .preview_window
+                                .as_ref()
+                                .is_some_and(|session| session.handle == handle)
+                            {
+                                board.on_preview_hover(hovered, window, cx);
+                            }
                         });
                     });
                 });

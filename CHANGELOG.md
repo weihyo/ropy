@@ -7,6 +7,16 @@ All notable changes to this project will be documented in this file.
 ### Improvements
 
 - Check both stable and prerelease updates against static GitHub Pages manifests instead of the rate-limited GitHub API.
+- Raise built-in theme text contrast to meet WCAG AA, keep highlighted list and status text opaque at reduced window opacity, and refine Japanese tray and settings labels.
+
+### Bug fixes
+
+- Paste with a layout-independent `V` key on Windows and macOS so non-Latin keyboard layouts paste reliably, without blocking the main thread before paste.
+- Keep Hyprland global shortcuts active when window titles contain non-UTF-8 bytes, and avoid partial Lua binding state or UI blocking on teardown.
+- Restore left-click on the Linux system tray icon to show the popup, and refresh the X11 window handle if the popup reopens.
+- Fall back to plain text when clipboard file, HTML or RTF payloads are malformed, unsupported or too large instead of discarding the copy.
+- Cancel activation-hotkey recording on focus loss, dismiss hover previews when switching panels or opening confirmation dialogs, and close confirmation dialogs on Escape without hiding the board.
+- Guard user theme writes during settings recovery, ignore duplicate or default shortcut overrides during recording, and keep Wayland hotkey and theme saves synchronized across transient popups.
 
 ## [0.8.0-alpha] - 2026-12-17
 

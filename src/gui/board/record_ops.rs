@@ -141,18 +141,13 @@ impl RopyBoard {
         }
         // Injected, non-repository boards already contain their complete data set.
         let query = self.search_input.read(cx).value().to_string();
-        let previous_visible_len = self.visible_list_len(self.supplied_indices.len());
         let next_indices = self.get_supplied_indices(&query);
         let plan = plan_filtered_records_sync(
             self.supplied_indices.as_ref(),
             next_indices,
             self.selected_index,
-            self.ui_state.is_deleting_record(),
         );
-        let next_visible_len = self.visible_list_len(plan.indices.len());
-
-        let scroll_position = matches!(plan.list_update, FilteredRecordsUpdate::Splice)
-            .then(|| self.list_state.logical_scroll_top());
+        let next_len = plan.indices.len();
 
         self.supplied_indices = Arc::new(plan.indices);
         self.selected_index = plan.selected_index;
@@ -160,19 +155,8 @@ impl RopyBoard {
         match plan.list_update {
             FilteredRecordsUpdate::None => {}
             FilteredRecordsUpdate::Reset => {
-                self.list_state.reset(next_visible_len);
+                self.list_state.reset(next_len);
             }
-            FilteredRecordsUpdate::Splice => {
-                self.list_state
-                    .splice(0..previous_visible_len, next_visible_len);
-                if let Some(scroll_position) = scroll_position {
-                    self.list_state.scroll_to(scroll_position);
-                }
-            }
-        }
-
-        if plan.clear_deleting_record {
-            self.ui_state.deletion = crate::gui::board::DeletionState::Idle;
         }
 
         if reveal_selection {
@@ -258,12 +242,7 @@ impl RopyBoard {
             let result = task.await;
             let _ = board.update(cx, |board, cx| {
                 board.history_mutation = match result {
-                    Ok(()) => {
-                        if matches!(operation, HistoryMutation::Delete(_)) {
-                            board.ui_state.deletion = super::DeletionState::Deleting;
-                        }
-                        HistoryMutationState::Idle
-                    }
+                    Ok(()) => HistoryMutationState::Idle,
                     Err(error) => {
                         tracing::warn!(%error, ?operation, "history operation failed");
                         HistoryMutationState::Failed(operation)
@@ -296,6 +275,7 @@ impl RopyBoard {
         if self.is_history_mutation_running() {
             return;
         }
+        self.dismiss_preview(cx);
         self.clear_confirm_action = action;
         self.ui_state.clear_confirm = crate::gui::board::ClearConfirmState::Visible;
         super::clear_confirm::open(action, window, cx);
@@ -343,6 +323,7 @@ impl RopyBoard {
             return false;
         }
         if self.is_record_special(id) {
+            self.dismiss_preview(cx);
             self.pending_delete_id = Some(id);
             self.ui_state.delete_confirm = crate::gui::board::DeleteConfirmState::Visible;
             super::delete_confirm::open(window, cx);

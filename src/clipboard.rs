@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_channel::Sender as CompletionSender;
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 /// Pin the first successful probe for both workers. A failed connection at
@@ -61,31 +62,31 @@ pub(crate) enum ClipboardWriteError {
 pub(crate) enum CopyRequest {
     Text {
         text: String,
-        completion: Option<CompletionSender<ClipboardWriteResult>>,
+        completion: CompletionSender<ClipboardWriteResult>,
     },
     Image {
         path: String,
-        completion: Option<CompletionSender<ClipboardWriteResult>>,
+        completion: CompletionSender<ClipboardWriteResult>,
     },
     Files {
         paths: Vec<String>,
-        completion: Option<CompletionSender<ClipboardWriteResult>>,
+        completion: CompletionSender<ClipboardWriteResult>,
     },
     RichText {
         plain_text: String,
         html: Option<String>,
         rtf: Option<String>,
-        completion: Option<CompletionSender<ClipboardWriteResult>>,
+        completion: CompletionSender<ClipboardWriteResult>,
     },
 }
 
 impl CopyRequest {
-    const fn completion(&self) -> Option<&CompletionSender<ClipboardWriteResult>> {
+    const fn completion(&self) -> &CompletionSender<ClipboardWriteResult> {
         match self {
             Self::Text { completion, .. }
             | Self::Image { completion, .. }
             | Self::Files { completion, .. }
-            | Self::RichText { completion, .. } => completion.as_ref(),
+            | Self::RichText { completion, .. } => completion,
         }
     }
 
@@ -93,30 +94,21 @@ impl CopyRequest {
         text: String,
         completion: CompletionSender<ClipboardWriteResult>,
     ) -> Self {
-        Self::Text {
-            text,
-            completion: Some(completion),
-        }
+        Self::Text { text, completion }
     }
 
     pub(crate) const fn image_with_completion(
         path: String,
         completion: CompletionSender<ClipboardWriteResult>,
     ) -> Self {
-        Self::Image {
-            path,
-            completion: Some(completion),
-        }
+        Self::Image { path, completion }
     }
 
     pub(crate) const fn files_with_completion(
         paths: Vec<String>,
         completion: CompletionSender<ClipboardWriteResult>,
     ) -> Self {
-        Self::Files {
-            paths,
-            completion: Some(completion),
-        }
+        Self::Files { paths, completion }
     }
 
     pub(crate) const fn rich_text_with_completion(
@@ -129,116 +121,24 @@ impl CopyRequest {
             plain_text,
             html,
             rtf,
-            completion: Some(completion),
+            completion,
         }
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LastCopyState {
-    Text(String),
+    Text { len: usize, digest: [u8; 32] },
     RichText(u64),
     Image(u64),
     Files(u64),
 }
 
-#[cfg(test)]
-#[expect(
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "Each copy request must carry the expected payload and a working completion channel"
-)]
-mod tests {
-
-    use std::assert_matches;
-
-    use super::*;
-
-    #[test]
-    fn test_copy_request_text_with_completion_sends_signal() {
-        let (completion_tx, completion_rx) = async_channel::bounded(1);
-        let request = CopyRequest::text_with_completion("hello".to_string(), completion_tx);
-
-        match request {
-            CopyRequest::Text { text, completion } => {
-                assert_eq!(text, "hello");
-                completion.unwrap().try_send(Ok(())).unwrap();
-            }
-            CopyRequest::Image { .. }
-            | CopyRequest::Files { .. }
-            | CopyRequest::RichText { .. } => {
-                panic!("expected text copy request")
-            }
+impl LastCopyState {
+    pub(crate) fn text(text: &str) -> Self {
+        Self::Text {
+            len: text.len(),
+            digest: Sha256::digest(text.as_bytes()).into(),
         }
-
-        assert_matches!(completion_rx.try_recv(), Ok(Ok(())));
-    }
-
-    #[test]
-    fn test_copy_request_image_with_completion_sends_signal() {
-        let (completion_tx, completion_rx) = async_channel::bounded(1);
-        let request =
-            CopyRequest::image_with_completion("/tmp/example.png".to_string(), completion_tx);
-
-        match request {
-            CopyRequest::Image { path, completion } => {
-                assert_eq!(path, "/tmp/example.png");
-                completion.unwrap().try_send(Ok(())).unwrap();
-            }
-            CopyRequest::Text { .. } | CopyRequest::Files { .. } | CopyRequest::RichText { .. } => {
-                panic!("expected image copy request")
-            }
-        }
-
-        assert_matches!(completion_rx.try_recv(), Ok(Ok(())));
-    }
-
-    #[test]
-    fn test_copy_request_files_with_completion_sends_signal() {
-        let (completion_tx, completion_rx) = async_channel::bounded(1);
-        let request =
-            CopyRequest::files_with_completion(vec!["/tmp/example.txt".to_string()], completion_tx);
-
-        match request {
-            CopyRequest::Files { paths, completion } => {
-                assert_eq!(paths, vec!["/tmp/example.txt"]);
-                completion.unwrap().try_send(Ok(())).unwrap();
-            }
-            CopyRequest::Text { .. } | CopyRequest::Image { .. } | CopyRequest::RichText { .. } => {
-                panic!("expected files copy request")
-            }
-        }
-
-        assert_matches!(completion_rx.try_recv(), Ok(Ok(())));
-    }
-
-    #[test]
-    fn test_copy_request_rich_text_with_completion_sends_signal() {
-        let (completion_tx, completion_rx) = async_channel::bounded(1);
-        let request = CopyRequest::rich_text_with_completion(
-            "hello".to_string(),
-            Some("<p>hello</p>".to_string()),
-            Some("{\\rtf1 hello}".to_string()),
-            completion_tx,
-        );
-
-        match request {
-            CopyRequest::RichText {
-                plain_text,
-                html,
-                rtf,
-                completion,
-            } => {
-                assert_eq!(plain_text, "hello");
-                assert_eq!(html.as_deref(), Some("<p>hello</p>"));
-                assert_eq!(rtf.as_deref(), Some("{\\rtf1 hello}"));
-                completion.unwrap().try_send(Ok(())).unwrap();
-            }
-            CopyRequest::Text { .. } | CopyRequest::Image { .. } | CopyRequest::Files { .. } => {
-                panic!("expected rich text copy request")
-            }
-        }
-
-        assert_matches!(completion_rx.try_recv(), Ok(Ok(())));
     }
 }

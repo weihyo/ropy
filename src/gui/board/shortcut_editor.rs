@@ -1,5 +1,5 @@
 use gpui_kit::{
-    App, Context, FocusHandle, ScrollHandle, SharedString, Subscription, Window,
+    App, Context, FocusHandle, OperatingSystem, ScrollHandle, SharedString, Subscription, Window,
     component::{WindowExt, button::ButtonVariant, dialog::DialogButtonProps},
 };
 use rust_i18n::t;
@@ -26,6 +26,15 @@ pub(crate) struct ShortcutEditor {
     pub(crate) save_error: Option<SharedString>,
     pub(crate) recording: Option<Recording>,
     return_panel: ActivePanel,
+}
+
+fn normalize_key(key: &str, os: OperatingSystem) -> String {
+    gpui_kit::Keystroke::parse_with_os(key, os)
+        .map_or_else(|_| key.to_owned(), |stroke| stroke.unparse(os))
+}
+
+fn normalized_key_set(keys: &[String], os: OperatingSystem) -> std::collections::HashSet<String> {
+    keys.iter().map(|key| normalize_key(key, os)).collect()
 }
 
 impl ShortcutEditor {
@@ -67,14 +76,8 @@ impl ShortcutEditor {
 
     pub(crate) fn is_modified(&self, shortcut: &HistoryShortcut, cx: &App) -> bool {
         let os = cx.platform_info().os;
-        let normalize = |keys: Vec<String>| -> std::collections::HashSet<String> {
-            keys.into_iter()
-                .map(|key| {
-                    gpui_kit::Keystroke::parse_with_os(&key, os).map_or(key, |key| key.unparse(os))
-                })
-                .collect()
-        };
-        normalize(self.keys(shortcut, cx)) != normalize(shortcut.default_keys(os))
+        normalized_key_set(&self.keys(shortcut, cx), os)
+            != normalized_key_set(&shortcut.default_keys(os), os)
     }
 
     pub(crate) fn edit(&mut self, edit: impl FnOnce(&mut KeybindingSettings), cx: &App) {
@@ -164,20 +167,29 @@ impl RopyBoard {
                         .into_iter()
                         .find(|s| s.id == recording.action);
                     if let Some(shortcut) = shortcut {
+                        let os = cx.platform_info().os;
                         let mut keys = editor.keys(&shortcut, cx);
-                        let key = event.keystroke.unparse(cx.platform_info().os);
+                        let key = event.keystroke.unparse(os);
                         if let Some(index) = recording
                             .previous
                             .as_ref()
-                            .and_then(|old| keys.iter().position(|key| key == old))
+                            .and_then(|old| keys.iter().position(|k| k == old))
                         {
                             keys[index] = key;
                         } else {
                             keys.push(key);
                         }
+                        let mut seen = std::collections::HashSet::new();
+                        keys.retain(|k| seen.insert(normalize_key(k, os)));
+                        let matches_defaults =
+                            seen == normalized_key_set(&shortcut.default_keys(os), os);
                         editor.edit(
                             |draft| {
-                                draft.history.insert(recording.action, keys);
+                                if matches_defaults {
+                                    draft.history.remove(&recording.action);
+                                } else {
+                                    draft.history.insert(recording.action, keys);
+                                }
                             },
                             cx,
                         );

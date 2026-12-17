@@ -24,7 +24,7 @@ pub(crate) fn available_themes() -> Vec<ThemeId> {
     codes.into_iter().map(ThemeId::new).collect()
 }
 
-/// Appearance hint required by `gpui-component`'s theme runtime so it can
+/// Appearance hint required by `gpui-kit::component`'s theme runtime so it can
 /// pick the right base styles before our palette is layered on top.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,7 +79,7 @@ impl ThemeDefinition {
             }
         })?;
 
-        Self::try_from_raw(theme_id.clone(), raw)
+        Self::try_from_raw(theme_id.clone(), &raw)
     }
 
     pub(crate) fn load_or_default(theme_id: &ThemeId) -> Self {
@@ -113,8 +113,9 @@ impl ThemeDefinition {
         &self.palette
     }
 
-    fn try_from_raw(id: ThemeId, raw: ThemeDefinitionRaw) -> Result<Self, ThemeError> {
-        if raw.theme_name.trim().is_empty() {
+    fn try_from_raw(id: ThemeId, raw: &ThemeDefinitionRaw) -> Result<Self, ThemeError> {
+        let name = raw.theme_name.trim().to_owned();
+        if name.is_empty() {
             return Err(ThemeError::EmptyName);
         }
         let palette = ThemePalette {
@@ -149,7 +150,7 @@ impl ThemeDefinition {
 
         Ok(Self {
             id,
-            name: raw.theme_name,
+            name,
             mode: raw.mode,
             palette,
         })
@@ -171,11 +172,11 @@ impl ThemeDefinition {
                 muted: 0x00f5_f5f5,
                 muted_foreground: 0x0058_5858,
                 input: 0x00f0_f0f0,
-                primary: 0x0052_70c4,
+                primary: 0x003f_5eb3,
                 primary_foreground: 0x00ff_ffff,
-                primary_hover: 0x004e_70c2,
-                primary_active: 0x0042_60ab,
-                danger: 0x00c2_4848,
+                primary_hover: 0x0035_52a3,
+                primary_active: 0x002c_468f,
+                danger: 0x00b5_3838,
                 danger_foreground: 0x00ff_ffff,
                 popover: 0x00ff_ffff,
                 popover_foreground: 0x001a_1a1a,
@@ -189,7 +190,7 @@ impl ThemeDefinition {
     }
 }
 
-/// Palette values copied into `gpui-component::theme::Theme` at apply time.
+/// Palette values copied into `gpui_kit::component::theme::Theme` at apply time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ThemePalette {
     pub background: u32,
@@ -317,7 +318,7 @@ mod tests {
         let result = toml::from_str::<super::ThemeDefinitionRaw>(&content)
             .map_err(|_| ())
             .and_then(|raw| {
-                ThemeDefinition::try_from_raw(ThemeId::new("user:test"), raw).map_err(|_| ())
+                ThemeDefinition::try_from_raw(ThemeId::new("user:test"), &raw).map_err(|_| ())
             });
         assert!(result.is_err());
     }
@@ -406,6 +407,16 @@ mod tests {
     }
 
     #[test]
+    fn test_theme_definition_parse_trims_name_whitespace() {
+        let content = include_str!("../../assets/themes/ropy-dark.toml").replace(
+            "theme_name = \"Ropy Dark\"",
+            "theme_name = \"  Ropy Dark  \"",
+        );
+        let parsed = ThemeDefinition::parse(&ThemeId::new("user:trimmed"), &content).unwrap();
+        assert_eq!(parsed.name(), "Ropy Dark");
+    }
+
+    #[test]
     fn test_theme_definition_load_bundled_ropy_dark_returns_palette() {
         let theme = ThemeDefinition::load(&ThemeId::new("ropy-dark")).unwrap();
 
@@ -415,7 +426,7 @@ mod tests {
         assert_eq!(theme.palette().background, 0x002d_2d2d);
         assert_eq!(theme.palette().foreground, 0x00ff_ffff);
         assert_eq!(theme.palette().accent, 0x004d_4d4d);
-        assert_eq!(theme.palette().primary, 0x0052_6fd6);
+        assert_eq!(theme.palette().primary, 0x00ac_c3ff);
     }
 
     #[test]
@@ -427,7 +438,7 @@ mod tests {
         assert_eq!(theme.mode(), ThemeMode::Light);
         assert_eq!(theme.palette().background, 0x00ff_ffff);
         assert_eq!(theme.palette().accent, 0x00ad_d8e6);
-        assert_eq!(theme.palette().primary, 0x0052_70c4);
+        assert_eq!(theme.palette().primary, 0x003f_5eb3);
     }
 
     #[test]
@@ -449,7 +460,7 @@ mod tests {
         assert_eq!(theme.name, "Nord Light");
         assert_eq!(theme.mode(), ThemeMode::Light);
         assert_eq!(theme.palette().background, 0x00e3_e7ee);
-        assert_eq!(theme.palette().primary, 0x004d_6e97);
+        assert_eq!(theme.palette().primary, 0x0033_5073);
     }
 
     #[test]

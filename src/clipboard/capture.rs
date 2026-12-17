@@ -125,6 +125,11 @@ impl CopyAttempt {
         }
     }
 
+    #[cfg(test)]
+    pub(super) const fn set_captured_at(&mut self, captured_at: chrono::DateTime<chrono::Local>) {
+        self.captured_at = captured_at;
+    }
+
     /// The single image worker resolves in queue order. A later non-image
     /// capture must keep its identity even if this image finishes afterwards.
     pub(super) fn identify_image(&self, hash: u64) -> bool {

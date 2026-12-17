@@ -1,10 +1,10 @@
 //! Hyprland session detection, IPC transport and popup activation.
 
 use std::{
+    ffi::OsStr,
     io::{self, Read, Write},
     os::unix::net::UnixStream,
-    path::PathBuf,
-    thread,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -30,14 +30,19 @@ pub(crate) struct Connection {
 
 impl Connection {
     pub(crate) fn current() -> Option<Self> {
-        let signature = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
-        if signature.is_empty() {
-            return None;
-        }
+        Self::from_env(
+            std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").as_deref(),
+            std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        )
+    }
+
+    fn from_env(signature: Option<&OsStr>, runtime_dir: Option<&OsStr>) -> Option<Self> {
+        let signature = signature.filter(|value| !value.is_empty())?;
+        let runtime_dir = runtime_dir
+            .map(Path::new)
+            .filter(|path| path.is_absolute())?;
         Some(Self {
-            directory: PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?)
-                .join("hypr")
-                .join(signature),
+            directory: runtime_dir.join("hypr").join(signature),
         })
     }
 
@@ -102,7 +107,7 @@ impl Drop for PopupRules {
 /// Map requests are asynchronous. Wait briefly for our mapped window, then
 /// focus only this process in response to an explicit user activation. This
 /// also restores focus to a pinned window activated through the CLI or tray.
-pub(crate) fn focus_popup() {
+pub(crate) async fn focus_popup(executor: gpui_kit::BackgroundExecutor) {
     let Some(connection) = Connection::current() else {
         return;
     };
@@ -120,7 +125,7 @@ pub(crate) fn focus_popup() {
                 }
                 return;
             }
-            Ok(false) => thread::sleep(Duration::from_millis(20)),
+            Ok(false) => executor.timer(Duration::from_millis(20)).await,
             Err(error) => {
                 tracing::warn!(%error, "failed to locate Hyprland popup");
                 return;
@@ -192,5 +197,23 @@ mod tests {
         assert!(has_mapped_popup(clients, 20).expect("clients"));
         assert!(!has_mapped_popup(clients, 30).expect("clients"));
         assert!(has_mapped_popup("bad response", 20).is_err());
+    }
+
+    #[test]
+    fn test_connection_rejects_empty_or_relative_runtime_dir() {
+        let signature = Some(OsStr::new("instance-1"));
+        assert!(Connection::from_env(signature, None).is_none());
+        assert!(Connection::from_env(signature, Some(OsStr::new(""))).is_none());
+        assert!(Connection::from_env(signature, Some(OsStr::new("relative/run"))).is_none());
+        assert!(
+            Connection::from_env(Some(OsStr::new("")), Some(OsStr::new("/run/user/1000")))
+                .is_none()
+        );
+        let connection = Connection::from_env(signature, Some(OsStr::new("/run/user/1000")))
+            .expect("valid Hyprland runtime dir");
+        assert_eq!(
+            connection.directory,
+            PathBuf::from("/run/user/1000/hypr/instance-1")
+        );
     }
 }

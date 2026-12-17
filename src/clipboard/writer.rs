@@ -12,12 +12,12 @@ pub(crate) async fn write_clipboard(
 ) {
     let mut clipboard = None;
     while let Ok(request) = rx.recv().await {
-        let reply = request.completion().cloned();
-        if reply.as_ref().is_some_and(async_channel::Sender::is_closed) {
+        let reply = request.completion().clone();
+        if reply.is_closed() {
             continue;
         }
-        let result = write_request(request, &mut clipboard, &backend, reply.as_ref());
-        notify_completion(reply, result);
+        let result = write_request(request, &mut clipboard, &backend, &reply);
+        notify_completion(&reply, result);
     }
 }
 
@@ -25,15 +25,15 @@ fn write_request(
     request: CopyRequest,
     clipboard: &mut Option<Clipboard>,
     backend: &ClipboardBackend,
-    reply: Option<&async_channel::Sender<ClipboardWriteResult>>,
+    reply: &async_channel::Sender<ClipboardWriteResult>,
 ) -> ClipboardWriteResult {
     let mut write = |batch: &ClipboardBatch| {
         if clipboard.is_none() {
             *clipboard = Some(Clipboard::new_with_backend(backend.get()?)?);
         }
         let clipboard = clipboard.as_mut().ok_or(ClipboardError::Unavailable)?;
-        let reply = reply.cloned();
-        clipboard.write_if(batch, move || reply.is_none_or(|tx| !tx.is_closed()))
+        let reply = reply.clone();
+        clipboard.write_if(batch, move || !reply.is_closed())
     };
     match request {
         CopyRequest::Text { text, .. } => {
@@ -117,15 +117,13 @@ fn write_with_fallback(
 }
 
 fn notify_completion(
-    completion: Option<async_channel::Sender<ClipboardWriteResult>>,
+    completion: &async_channel::Sender<ClipboardWriteResult>,
     result: ClipboardWriteResult,
 ) {
     if let Err(error) = &result {
         tracing::warn!(error = %error, "failed to write clipboard content");
     }
-    if let Some(tx) = completion {
-        let _ = tx.try_send(result);
-    }
+    let _ = completion.try_send(result);
 }
 
 #[cfg(test)]
@@ -269,16 +267,11 @@ mod tests {
     fn test_notify_completion_when_sender_exists_sends_result() {
         let (completion_tx, completion_rx) = async_channel::bounded(1);
 
-        notify_completion(Some(completion_tx), Err(ClipboardWriteError::EmptyFileList));
+        notify_completion(&completion_tx, Err(ClipboardWriteError::EmptyFileList));
 
         assert_matches!(
             completion_rx.try_recv(),
             Ok(Err(ClipboardWriteError::EmptyFileList))
         );
-    }
-
-    #[test]
-    fn test_notify_completion_when_sender_missing_returns_without_panic() {
-        notify_completion(None, Ok(()));
     }
 }

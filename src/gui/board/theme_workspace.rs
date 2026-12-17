@@ -1,13 +1,16 @@
 //! Window-bound draft controls and application commands.
 mod color;
 use super::{ActivePanel, RopyBoard};
-use crate::gui::theme::{
-    document::{ColorRole, DocumentError, ThemeDocument},
-    storage::{ThemeWrite, ThemeWriteError},
-};
-use crate::gui::{
-    settings::GlobalSettings,
-    theme::{ThemeCatalog, ThemeDefinition, ThemeId, ThemeMode},
+use crate::{
+    config::Settings,
+    gui::{
+        settings::GlobalSettings,
+        theme::{
+            ThemeCatalog, ThemeDefinition, ThemeId, ThemeMode,
+            document::{ColorRole, DocumentError, ThemeDocument},
+            storage::{ThemeWrite, ThemeWriteError},
+        },
+    },
 };
 use color::ColorEditor;
 use gpui_kit::{
@@ -136,7 +139,11 @@ impl ThemeDraft {
 
 impl RopyBoard {
     pub(crate) fn open_themes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.theme_workspace.is_none() {
+        if self
+            .theme_workspace
+            .as_ref()
+            .is_none_or(|workspace| workspace.draft.is_none())
+        {
             let selected = GlobalSettings::read(cx, |settings| {
                 ThemeCatalog::global(cx).resolve(settings, window.appearance().into())
             });
@@ -223,6 +230,11 @@ impl RopyBoard {
         let Some(workspace) = &mut self.theme_workspace else {
             return;
         };
+        if GlobalSettings::read(cx, Settings::is_recovery_required) {
+            workspace.error = Some(t!("settings_recovery_required").to_string());
+            cx.notify();
+            return;
+        }
         let id = workspace.selected.clone();
         match GlobalSettings::persist(cx, |settings| {
             settings.theme = id;
@@ -251,6 +263,13 @@ impl RopyBoard {
         let Some(workspace) = &mut self.theme_workspace else {
             return;
         };
+        if GlobalSettings::read(cx, Settings::is_recovery_required) {
+            if workspace.draft.is_some() {
+                workspace.error = Some(t!("settings_recovery_required").to_string());
+                cx.notify();
+            }
+            return;
+        }
         let Some(draft) = &workspace.draft else {
             return;
         };
@@ -283,11 +302,6 @@ impl RopyBoard {
                 let mut catalog = ThemeCatalog::global(cx).clone();
                 catalog.insert(definition, source);
                 cx.set_global(catalog);
-                crate::gui::app::apply_current_theme(
-                    window,
-                    cx,
-                    self.settings_editor.window_opacity_percent,
-                );
                 window.focus(&self.focus_handle, cx);
             }
             Err(error) => workspace.error = Some(error),
@@ -304,7 +318,9 @@ fn theme_write_message(error: ThemeWriteError) -> String {
         ThemeWriteError::Restore { backup, .. } => {
             t!("themes_recovery_copy", path = backup.display()).to_string()
         }
-        _ => t!("themes_file_command_failed").to_string(),
+        ThemeWriteError::Document(DocumentError::Serialize(_))
+        | ThemeWriteError::InvalidId
+        | ThemeWriteError::Io(_) => t!("themes_file_command_failed").to_string(),
     }
 }
 

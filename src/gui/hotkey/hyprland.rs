@@ -2,12 +2,13 @@
 
 use std::{
     io::{self, BufRead, BufReader},
+    net::Shutdown,
     os::unix::net::UnixStream,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::Duration,
 };
 
@@ -110,7 +111,7 @@ struct Binding {
 fn install(connection: &Connection, chord: &Chord, token: &str) -> Result<(), Error> {
     let slot = format!("_ropy_hotkeys[{}]", chord.id);
     let own_arg = connection.request(&format!(
-        "/repl (_ropy_hotkeys and {slot} and {slot}.bind.arg) or ''"
+        "/repl (_ropy_hotkeys and {slot} and {slot}.bind and {slot}.bind.arg) or ''"
     ))?;
     let binds = connection.request("j/binds")?;
     if own_arg.trim().is_empty() {
@@ -121,20 +122,21 @@ fn install(connection: &Connection, chord: &Chord, token: &str) -> Result<(), Er
     // Only generated ASCII keysyms and numeric IDs enter this Lua program.
     // Keep the handle: unbind/remove also removes OTHER bindings on the same chord.
     connection.eval(&format!(
-            "assert(hl.get_current_submap() == '', 'active submap'); _ropy_hotkeys = _ropy_hotkeys or {{}}; \
-             local e = {slot}; if e and e.bind:is_enabled() ~= nil then \
-             e.token = '{token}'; e.bind:set_enabled(true); else \
-             e = {{token = '{token}'}}; {slot} = e; \
-             e.bind = hl.bind('{}', function() hl.dispatch(hl.dsp.event(e.token)) end); end",
-            chord.lua_keys
-        ))?;
+        "assert(hl.get_current_submap() == '', 'active submap'); _ropy_hotkeys = _ropy_hotkeys or {{}}; \
+         local e = {slot}; if e and e.bind and e.bind:is_enabled() ~= nil then \
+         e.token = '{token}'; e.bind:set_enabled(true); else \
+         e = {{token = '{token}'}}; \
+         e.bind = hl.bind('{}', function() hl.dispatch(hl.dsp.event(e.token)) end); \
+         {slot} = e; end",
+        chord.lua_keys
+    ))?;
     Ok(())
 }
 
 fn disable(connection: &Connection, id: u32, token: &str) {
     if let Err(error) = connection.eval(&format!(
         "local e = _ropy_hotkeys and _ropy_hotkeys[{id}]; \
-             if e and e.token == '{token}' then e.bind:set_enabled(false) end"
+         if e and e.bind and e.token == '{token}' then e.bind:set_enabled(false) end"
     )) {
         tracing::warn!(%error, "failed to disable Hyprland shortcut");
     }
@@ -146,11 +148,15 @@ enum Event {
     Reload,
 }
 
-fn event(line: &str, token: &str) -> Option<Event> {
-    let line = line.trim_end_matches(['\r', '\n']);
-    if line.strip_prefix("custom>>") == Some(token) {
+fn event(mut line: &[u8], token: &[u8]) -> Option<Event> {
+    while let Some((&last, rest)) = line.split_last()
+        && matches!(last, b'\r' | b'\n')
+    {
+        line = rest;
+    }
+    if line.strip_prefix(b"custom>>") == Some(token) {
         Some(Event::Activate)
-    } else if line == "configreloaded>>" {
+    } else if line == b"configreloaded>>" {
         Some(Event::Reload)
     } else {
         None
@@ -159,7 +165,7 @@ fn event(line: &str, token: &str) -> Option<Event> {
 
 pub(super) struct Registration {
     stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    socket: UnixStream,
 }
 
 impl Registration {
@@ -183,6 +189,7 @@ impl Registration {
         // Subscribe before installing, so activation/reload cannot be lost between them.
         let socket = connection.events()?;
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+        let shutdown_socket = socket.try_clone()?;
         let token = format!(
             "ropy:{}:{}",
             std::process::id(),
@@ -197,13 +204,18 @@ impl Registration {
         let worker = thread::Builder::new()
             .name("hyprland-hotkey".into())
             .spawn(move || {
-                listen(socket, &connection, &chord, &token, &sender, &worker_stop);
+                listen(socket, &chord, &token, &sender, &worker_stop, || {
+                    tracing::debug!(id = chord.id, "restoring Hyprland shortcut after reload");
+                    if let Err(error) = install(&connection, &chord, &token) {
+                        tracing::warn!(%error, "failed to restore Hyprland shortcut after reload");
+                    }
+                });
                 disable(&connection, chord.id, &token);
             });
         match worker {
-            Ok(worker) => Ok(Self {
+            Ok(_) => Ok(Self {
                 stop,
-                worker: Some(worker),
+                socket: shutdown_socket,
             }),
             Err(error) => {
                 disable(&cleanup, id, &cleanup_token);
@@ -216,27 +228,27 @@ impl Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        // Wake `read_until` immediately without blocking the UI thread on
+        // worker teardown or IPC disable timeouts.
+        let _ = self.socket.shutdown(Shutdown::Read);
     }
 }
 
 fn listen(
     socket: UnixStream,
-    connection: &Connection,
     chord: &Chord,
     token: &str,
     sender: &async_channel::Sender<ListenerMessage>,
     stop: &AtomicBool,
+    mut on_reload: impl FnMut(),
 ) {
     let mut reader = BufReader::new(socket);
-    let mut line = String::new();
+    let mut line = Vec::new();
     while !stop.load(Ordering::Acquire) {
-        match reader.read_line(&mut line) {
+        match reader.read_until(b'\n', &mut line) {
             Ok(0) => break,
             Ok(_) => {
-                match event(&line, token) {
+                match event(&line, token.as_bytes()) {
                     Some(Event::Activate) => {
                         tracing::debug!(id = chord.id, "Hyprland shortcut activated");
                         if sender
@@ -249,12 +261,7 @@ fn listen(
                             break;
                         }
                     }
-                    Some(Event::Reload) => {
-                        tracing::debug!(id = chord.id, "restoring Hyprland shortcut after reload");
-                        if let Err(error) = install(connection, chord, token) {
-                            tracing::warn!(%error, "failed to restore Hyprland shortcut after reload");
-                        }
-                    }
+                    Some(Event::Reload) => on_reload(),
                     None => {}
                 }
                 line.clear();
@@ -266,6 +273,7 @@ fn listen(
                         | io::ErrorKind::TimedOut
                         | io::ErrorKind::Interrupted
                 ) => {}
+            Err(_) if stop.load(Ordering::Acquire) => break,
             Err(error) => {
                 tracing::warn!(%error, "Hyprland shortcut event stream disconnected");
                 break;
@@ -345,13 +353,21 @@ mod tests {
             Ok(ListenerMessage::HotkeyEvent(_))
         ));
         drop(registration);
-        let enabled = connection
-            .request(&format!(
-                "/repl _ropy_hotkeys[{}].bind:is_enabled()",
-                chord.id
-            ))
-            .expect("enabled");
-        assert_eq!(enabled.trim(), "false");
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let enabled_request = format!("/repl _ropy_hotkeys[{}].bind:is_enabled()", chord.id);
+        loop {
+            if connection
+                .request(&enabled_request)
+                .is_ok_and(|value| value.trim() == "false")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "binding was not disabled on drop"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
         let (sender, _) = async_channel::unbounded();
         let registration = Registration::try_register("ctrl+shift+f12", sender)
             .expect("reuse disabled owned binding");
@@ -422,14 +438,36 @@ mod tests {
     #[test]
     fn test_event_only_exact_activation_token_matches() {
         assert_eq!(
-            event("custom>>ropy:123:456\n", "ropy:123:456"),
+            event(b"custom>>ropy:123:456\n", b"ropy:123:456"),
             Some(Event::Activate)
         );
-        assert_eq!(event("custom>>ropy:123:4567\n", "ropy:123:456"), None);
+        assert_eq!(event(b"custom>>ropy:123:4567\n", b"ropy:123:456"), None);
         assert_eq!(
-            event("configreloaded>>\n", "ropy:123:456"),
+            event(b"configreloaded>>\n", b"ropy:123:456"),
             Some(Event::Reload)
         );
-        assert_eq!(event("activewindow>>anything\n", "ropy:123:456"), None);
+        assert_eq!(event(b"activewindow>>anything\n", b"ropy:123:456"), None);
+    }
+
+    #[test]
+    fn test_listen_ignores_non_utf8_events_and_activates_on_token() {
+        use std::io::Write as _;
+
+        let (mut writer, reader) = UnixStream::pair().expect("unix stream pair");
+        writer
+            .write_all(b"activewindow>>title\xff\xfewith-bad-utf8\ncustom>>ropy:123:456\r\n")
+            .expect("write events");
+        drop(writer);
+
+        let chord = Chord::parse("ctrl+shift+d").expect("chord");
+        let (sender, receiver) = async_channel::unbounded();
+        let stop = AtomicBool::new(false);
+        listen(reader, &chord, "ropy:123:456", &sender, &stop, || {});
+
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(ListenerMessage::HotkeyEvent(event))
+                if event.id == chord.id && event.state == HotKeyState::Pressed
+        ));
     }
 }

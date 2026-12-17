@@ -244,7 +244,8 @@ pub(crate) fn set_app_theme(
         theme.slider_bar = theme.primary;
         theme.slider_thumb = surface(rgb(palette.primary_foreground).into());
         theme.colors.list = theme.background;
-        theme.colors.list_highlight_foreground = theme.primary;
+        // Highlighted match text is foreground, not a translucent window surface.
+        theme.colors.list_highlight_foreground = rgb(palette.primary).into();
         theme.scrollbar = theme.background;
         theme.scrollbar_thumb_hover = theme.scrollbar_thumb;
         theme.drag_border = theme.ring;
@@ -355,6 +356,9 @@ mod tests {
     #[case("icons/chevron-down.svg")]
     #[case("icons/sun.svg")]
     #[case("icons/moon.svg")]
+    #[case("icons/circle-check.svg")]
+    #[case("icons/circle-x.svg")]
+    #[case("icons/triangle-alert.svg")]
     fn test_settings_icons_load_from_application_assets(#[case] path: &str) {
         assert_matches!(Assets.load(path), Ok(Some(_)), "missing {path}");
         assert!(
@@ -398,6 +402,10 @@ mod tests {
                     (p.accent_foreground, p.accent),
                     (p.popover_foreground, p.popover),
                     (p.foreground, p.selection),
+                    (p.primary, p.background),
+                    (p.primary, p.secondary),
+                    (p.primary, p.list_active),
+                    (p.danger, p.secondary),
                     (p.button_primary_foreground, p.button_primary),
                     (p.button_primary_foreground, p.button_primary_hover),
                     (p.button_primary_foreground, p.button_primary_active),
@@ -545,6 +553,7 @@ mod tests {
                         component.button_danger_foreground,
                         palette.danger_foreground,
                     ),
+                    (component.colors.list_highlight_foreground, palette.primary),
                 ] {
                     assert_eq!(actual, rgb(color).into(), "text must remain opaque");
                 }

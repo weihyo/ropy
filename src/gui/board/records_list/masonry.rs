@@ -91,6 +91,8 @@ impl MasonryLayout {
 
 struct CachedLayout {
     indices: Arc<Vec<usize>>,
+    from_history: bool,
+    source_len: usize,
     width: Pixels,
     rem_size: Pixels,
     layout: Arc<MasonryLayout>,
@@ -122,26 +124,32 @@ impl MasonryState {
         let (width, rem_size) = self.geometry.get();
         // Keyboard navigation may ask for geometry before the first frame.
         let rem_size = if rem_size > px(0.) { rem_size } else { px(16.) };
+        let from_history = !rows.is_empty();
+        let count = if from_history {
+            rows.len()
+        } else {
+            indices.len()
+        };
         let mut cached = self.cached.borrow_mut();
         let existing = cached.as_mut().filter(|cache| {
-            Arc::ptr_eq(&cache.indices, indices)
+            cache.from_history == from_history
+                && cache.source_len <= count
+                && Arc::ptr_eq(&cache.indices, indices)
                 && cache.width == width
                 && cache.rem_size == rem_size
         });
-        let start = existing
-            .as_ref()
-            .map_or(0, |cache| cache.layout.bounds.len());
-        let count = if rows.is_empty() {
-            indices.len()
-        } else {
-            rows.len()
-        };
+        let start = existing.as_ref().map_or(0, |cache| cache.source_len);
         if let Some(cache) = &existing
             && start == count
         {
             return cache.layout.clone();
         }
-        let heights = if rows.is_empty() {
+        let heights = if from_history {
+            rows[start..]
+                .iter()
+                .map(|row| f32::from(rems(row.grid_height).to_pixels(rem_size)))
+                .collect::<Vec<_>>()
+        } else {
             let records = read_or_recover(records);
             indices[start..]
                 .iter()
@@ -149,11 +157,6 @@ impl MasonryState {
                 .map(|record| {
                     f32::from(rems(estimated_grid_card_height(record)).to_pixels(rem_size))
                 })
-                .collect::<Vec<_>>()
-        } else {
-            rows[start..]
-                .iter()
-                .map(|row| f32::from(rems(row.grid_height).to_pixels(rem_size)))
                 .collect()
         };
         let gap = GRID_GAP.to_pixels(rem_size);
@@ -165,6 +168,7 @@ impl MasonryState {
                 gap.into(),
                 gap.into(),
             );
+            cache.source_len = count;
             return cache.layout.clone();
         }
         let layout = Arc::new(build_masonry_layout(
@@ -176,6 +180,8 @@ impl MasonryState {
         ));
         *cached = Some(CachedLayout {
             indices: indices.clone(),
+            from_history,
+            source_len: count,
             width,
             rem_size,
             layout: layout.clone(),

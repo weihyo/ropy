@@ -4,11 +4,13 @@ use gpui_kit::{Context, Window};
 use rust_i18n::t;
 
 use super::RopyBoard;
-use crate::gui::settings::GlobalSettings;
+use crate::{
+    gui::settings::GlobalSettings,
+    updater::{errors::UpdateFailure, models::UpdateStatus},
+};
 
 impl RopyBoard {
     pub(crate) fn save_auto_check_enabled(
-        &mut self,
         enabled: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -25,7 +27,6 @@ impl RopyBoard {
             return;
         }
 
-        self.settings_editor.update_settings.auto_check_enabled = enabled;
         Self::notify_settings_success(window, cx, t!("settings_save_success"));
         cx.notify();
     }
@@ -48,15 +49,22 @@ impl RopyBoard {
             return;
         }
 
-        self.settings_editor
-            .update_settings
-            .include_prerelease_enabled = enabled;
-        if matches!(
-            self.update_manager.status,
-            crate::updater::models::UpdateStatus::Available(_)
-                | crate::updater::models::UpdateStatus::UpToDate
-        ) {
-            self.update_manager.status = crate::updater::models::UpdateStatus::Idle;
+        let reset_prerelease_error = !enabled
+            && matches!(
+                self.update_manager.status,
+                UpdateStatus::Error(failure) if failure != UpdateFailure::Restart
+            )
+            && self.update_manager.release.as_ref().is_some_and(|release| {
+                semver::Version::parse(&release.version)
+                    .is_ok_and(|version| !version.pre.is_empty())
+            });
+        if reset_prerelease_error
+            || matches!(
+                self.update_manager.status,
+                UpdateStatus::Available(_) | UpdateStatus::UpToDate
+            )
+        {
+            self.update_manager.status = UpdateStatus::Idle;
             self.update_manager.release = None;
         }
         Self::notify_settings_success(window, cx, t!("settings_save_success"));

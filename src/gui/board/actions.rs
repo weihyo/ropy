@@ -85,46 +85,33 @@ pub(super) fn horizontal_grid_target_index(
     }
 
     let selected_bounds = item_bounds.get(selected_index)?;
-    let selected_center_x = bounds_center_x(selected_bounds);
-    let selected_center_y = bounds_center_y(selected_bounds);
+    let selected_center = selected_bounds.center();
 
     item_bounds
         .iter()
         .enumerate()
         .filter(|(index, _)| *index != selected_index)
         .filter(|(_, bounds)| {
-            let center_x = bounds_center_x(bounds);
+            let center_x = bounds.center().x;
             if move_right {
-                center_x > selected_center_x
+                center_x > selected_center.x
             } else {
-                center_x < selected_center_x
+                center_x < selected_center.x
             }
         })
         .min_by(|(_, left_bounds), (_, right_bounds)| {
-            let left_dx = (bounds_center_x(left_bounds) - selected_center_x).abs();
-            let right_dx = (bounds_center_x(right_bounds) - selected_center_x).abs();
+            let left_center = left_bounds.center();
+            let right_center = right_bounds.center();
+            let left_dx = f32::from((left_center.x - selected_center.x).abs());
+            let right_dx = f32::from((right_center.x - selected_center.x).abs());
 
             left_dx.total_cmp(&right_dx).then_with(|| {
-                let left_vertical_distance =
-                    (bounds_center_y(left_bounds) - selected_center_y).abs();
-                let right_vertical_distance =
-                    (bounds_center_y(right_bounds) - selected_center_y).abs();
+                let left_vertical_distance = f32::from((left_center.y - selected_center.y).abs());
+                let right_vertical_distance = f32::from((right_center.y - selected_center.y).abs());
                 left_vertical_distance.total_cmp(&right_vertical_distance)
             })
         })
         .map(|(index, _)| index)
-}
-
-fn bounds_center_x(bounds: &Bounds<Pixels>) -> f32 {
-    let left: f32 = bounds.left().into();
-    let width: f32 = bounds.size.width.into();
-    left + width / 2.0
-}
-
-fn bounds_center_y(bounds: &Bounds<Pixels>) -> f32 {
-    let top: f32 = bounds.top().into();
-    let height: f32 = bounds.size.height.into();
-    top + height / 2.0
 }
 
 fn fallback_horizontal_grid_target_index(
@@ -311,7 +298,10 @@ impl RopyBoard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.active_panel == ActivePanel::Settings && self.settings_editor.hotkey.recording {
+        if self.activated
+            && self.active_panel == ActivePanel::Settings
+            && self.settings_editor.hotkey.recording
+        {
             return;
         }
 
@@ -341,6 +331,7 @@ impl RopyBoard {
         }
         self.cancel_shortcut_recording(cx);
         self.ui_state.clear_confirm = crate::gui::board::ClearConfirmState::Hidden;
+        self.cancel_pending_delete(cx);
         self.activate_popup(window, cx);
     }
 
@@ -384,11 +375,17 @@ impl RopyBoard {
         }
 
         if self.ui_state.delete_confirm_visible() {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
             self.cancel_pending_delete(cx);
             return;
         }
 
         if self.ui_state.clear_confirm_visible() {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
             self.ui_state.clear_confirm = crate::gui::board::ClearConfirmState::Hidden;
             cx.notify();
             return;

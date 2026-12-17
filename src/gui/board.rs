@@ -98,13 +98,6 @@ pub(crate) struct FilterState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum DeletionState {
-    #[default]
-    Idle,
-    Deleting,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ClearConfirmState {
     #[default]
     Hidden,
@@ -120,16 +113,11 @@ pub(crate) enum DeleteConfirmState {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct UiState {
-    pub(crate) deletion: DeletionState,
     pub(crate) clear_confirm: ClearConfirmState,
     pub(crate) delete_confirm: DeleteConfirmState,
 }
 
 impl UiState {
-    pub(crate) const fn is_deleting_record(self) -> bool {
-        matches!(self.deletion, DeletionState::Deleting)
-    }
-
     pub(crate) const fn clear_confirm_visible(self) -> bool {
         matches!(self.clear_confirm, ClearConfirmState::Visible)
     }
@@ -214,14 +202,6 @@ impl RopyBoard {
         Self::window_pin_available(self.confirm_mode)
     }
 
-    pub(crate) const fn visible_list_len(&self, record_count: usize) -> usize {
-        records_list::visible_list_len(record_count, self.layout_mode)
-    }
-
-    pub(crate) const fn selected_list_index(&self) -> usize {
-        records_list::list_row_for_selected_index(self.selected_index, self.layout_mode)
-    }
-
     fn reveal_selected_grid_item(&self) {
         let viewport = self.grid_scroll_handle.bounds();
         if viewport.size.width <= gpui_kit::px(0.0) || viewport.size.height <= gpui_kit::px(0.0) {
@@ -252,7 +232,7 @@ impl RopyBoard {
 
         match self.layout_mode {
             LayoutMode::List => {
-                let ix = self.selected_list_index();
+                let ix = self.selected_index;
                 if self.list_state.bounds_for_item(ix).is_none() {
                     self.list_state.scroll_to(gpui_kit::ListOffset {
                         item_ix: ix,
@@ -273,6 +253,7 @@ impl RopyBoard {
         cx: &mut Context<'_, Self>,
     ) {
         if self.active_panel == ActivePanel::ClipboardList && panel != ActivePanel::ClipboardList {
+            self.dismiss_preview(cx);
             // The field leaves the render tree, but the board retains its input state.
             self.search_input.update(cx, |input, cx| {
                 if input.is_composing() {
@@ -334,7 +315,7 @@ impl RopyBoard {
     pub(crate) fn set_window_pinned(&mut self, window: &Window, pinned: bool) {
         self.pinned = Self::resolve_window_pin_state(self.confirm_mode, pinned);
         #[cfg(not(target_os = "macos"))]
-        crate::gui::utils::set_always_on_top(window, self.pinned);
+        crate::gui::window::set_always_on_top(window, self.pinned);
     }
 
     pub(crate) fn toggle_window_pin(&mut self, window: &Window) {
@@ -412,6 +393,21 @@ impl RopyBoard {
         window.focus(&self.focus_handle, cx);
     }
 
+    pub(super) fn handle_focus_lost(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.cancel_hover_preview(cx);
+        self.preview_key = preview_window::PreviewKeyState::Released;
+        self.cancel_shortcut_recording(cx);
+        if self.settings_editor.hotkey.recording {
+            self.cancel_hotkey_recording(window, cx);
+        }
+        // When the window loses focus, hide the window (unless pinned).
+        if Self::should_auto_hide_on_focus_out(self.pinned) && !window.has_active_dialog(cx) {
+            self.invalidate_copy_confirmation();
+            self.clear_search(window, cx);
+            self.hide_history(window, cx, self.pinned);
+        }
+    }
+
     fn observe_activation(window: &mut Window, cx: &Context<'_, Self>) -> Subscription {
         // Hide when the OS deactivates the window, not when an inner control
         // changes focus while the popup is being restored.
@@ -431,16 +427,7 @@ impl RopyBoard {
                     this.defer_preview_focus_check(window, cx);
                     return;
                 }
-                this.cancel_hover_preview(cx);
-                this.preview_key = preview_window::PreviewKeyState::Released;
-                this.cancel_shortcut_recording(cx);
-                // When the window loses focus, hide the window (unless pinned).
-                if Self::should_auto_hide_on_focus_out(this.pinned) && !window.has_active_dialog(cx)
-                {
-                    this.invalidate_copy_confirmation();
-                    this.clear_search(window, cx);
-                    this.hide_history(window, cx, this.pinned);
-                }
+                this.handle_focus_lost(window, cx);
             }
         })
     }
@@ -526,7 +513,7 @@ impl RopyBoard {
         // Render a bit beyond the viewport to reduce scroll-time pop-in while
         // keeping GPUI's lazy list measurement behavior.
         let list_state = ListState::new(
-            records_list::visible_list_len(supplied_indices.len(), layout_mode),
+            supplied_indices.len(),
             ListAlignment::Top,
             gpui_kit::px(160.),
         );

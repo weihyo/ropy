@@ -18,16 +18,74 @@ fn open_board(
     result
 }
 
+fn open_board_with_preview_settings(
+    cx: &mut TestAppContext,
+    records: Vec<ClipboardRecord>,
+    settings: Settings,
+) -> (
+    AnyWindowHandle,
+    Entity<RopyBoard>,
+    async_channel::Receiver<CopyRequest>,
+) {
+    let result = open_board_with_settings(cx, records, settings);
+    cx.update_window(result.0, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    result
+}
+
+fn open_board_at_bounds(
+    cx: &mut TestAppContext,
+    records: Vec<ClipboardRecord>,
+    settings: Settings,
+    main_bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+) -> (AnyWindowHandle, Entity<RopyBoard>) {
+    let (tx, _rx) = async_channel::unbounded();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(GlobalSettings::new(settings));
+        cx.set_global(GlobalRepository::new(None));
+        crate::gui::board::bind_application_keys(cx);
+    });
+    let (main, board) = crate::gui::app::wait_for_test_window(cx, |cx| {
+        gpui_kit::open_window(
+            gpui_kit::WindowOptions {
+                window_bounds: Some(gpui_kit::WindowBounds::Windowed(main_bounds)),
+                ..Default::default()
+            },
+            cx,
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut board = RopyBoard::new(
+                        Arc::new(RwLock::new(records)),
+                        Arc::new(Mutex::new(CopyTracker::default())),
+                        tx,
+                        window,
+                        cx,
+                    );
+                    board.activated = true;
+                    board.pinned = true;
+                    board
+                })
+            },
+        )
+    })
+    .expect("open main board");
+    cx.update_window(main, |_, window, _| window.activate_window())
+        .unwrap();
+    (main, board)
+}
+
 #[gpui_kit::test]
 fn test_record_pointer_selection_drives_space_preview(cx: &mut TestAppContext) {
-    let (main, board, _) = open_board(cx, vec![record(1), record(2), record(3)]);
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    settings.preview.hover_preview_enabled = false;
+    let (main, board, _) =
+        open_board_with_preview_settings(cx, vec![record(1), record(2), record(3)], settings);
     cx.simulate_window_resize(main, size(px(400.), px(550.)));
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
-            board.settings_editor.panel_state.hover_preview_enabled = false;
-            cx.notify();
-        });
         window.render_frame(cx);
         window.hover(("record-content", 2_u64), cx);
         window.key_down("space", false, cx);
@@ -63,14 +121,13 @@ fn test_record_pointer_selection_drives_space_preview(cx: &mut TestAppContext) {
 fn test_preview_hold_opens_bounded_window_and_release_in_either_window_closes_it(
     cx: &mut TestAppContext,
 ) {
-    let (main, board, copies) = open_board(cx, vec![record(1)]);
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    settings.preview.hover_preview_enabled = false;
+    let (main, _, copies) = open_board_with_preview_settings(cx, vec![record(1)], settings);
     cx.simulate_window_resize(main, size(px(400.), px(550.)));
     for release_in_preview in [false, true] {
         cx.update_window(main, |_, window, cx| {
-            board.update(cx, |board, _| {
-                board.settings_editor.panel_state.space_preview_enabled = true;
-                board.settings_editor.panel_state.hover_preview_enabled = false;
-            });
             window.key_down("space", false, cx);
             window.key_down("space", true, cx);
         })
@@ -116,11 +173,10 @@ fn test_preview_hold_opens_bounded_window_and_release_in_either_window_closes_it
 
 #[gpui_kit::test]
 fn test_text_preview_released_during_window_open_stays_closed(cx: &mut TestAppContext) {
-    let (main, board, _) = open_board(cx, vec![record(1)]);
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    let (main, board, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, _| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
-        });
         window.key_down("space", false, cx);
         assert!(board.read(cx).preview_open_request.is_some());
         window.key_up("space", cx);
@@ -144,11 +200,10 @@ fn test_image_preview_released_during_preparation_stays_closed(cx: &mut TestAppC
         chrono::Local::now(),
         crate::repository::ContentType::Image,
     );
-    let (main, board, _) = open_board(cx, vec![record]);
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    let (main, board, _) = open_board_with_preview_settings(cx, vec![record], settings);
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, _| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
-        });
         window.key_down("space", false, cx);
         assert!(board.read(cx).hold_preview_load.is_some());
         assert!(board.read(cx).preview_window.is_none());
@@ -161,18 +216,60 @@ fn test_image_preview_released_during_preparation_stays_closed(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn test_preview_escape_closes_only_preview_and_repeat_does_not_reopen(cx: &mut TestAppContext) {
-    let (main, board, _) = open_board(cx, vec![record(1)]);
-    cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, _| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
+    for escape_in_preview in [false, true] {
+        let mut settings = Settings::default();
+        settings.preview.space_preview_enabled = true;
+        settings.preview.hover_preview_enabled = false;
+        let (main, board, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
+        cx.update_window(main, |_, window, cx| {
+            board.update(cx, |board, _| board.pinned = false);
+            window.key_down("space", false, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let preview = cx.update(|cx| {
+            assert_eq!(
+                cx.windows().len(),
+                2,
+                "preview must open before Escape (escape_in_preview={escape_in_preview})"
+            );
+            assert!(board.read(cx).preview_window.is_some());
+            cx.windows()
+                .into_iter()
+                .find(|handle| *handle != main)
+                .unwrap()
         });
-        window.key_down("space", false, cx);
-        window.press("escape", cx);
-        window.key_down("space", true, cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update(|cx| assert_eq!(cx.windows(), vec![main]));
+        cx.update_window(
+            if escape_in_preview { preview } else { main },
+            |_, window, cx| {
+                window.render_frame(cx);
+                window.press("escape", cx);
+            },
+        )
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(main, |_, window, cx| {
+            window.key_down("space", true, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(cx.windows(), vec![main]);
+            let view = board.read(cx);
+            assert!(view.preview_window.is_none());
+            assert!(
+                view.activated,
+                "Escape on preview must not dismiss the unpinned main board"
+            );
+            assert!(!view.pinned);
+        });
+        cx.update_window(main, |_, window, cx| {
+            window.key_up("space", cx);
+            window.remove_window();
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
 }
 
 #[expect(
@@ -337,14 +434,58 @@ async fn test_preview_scale_refreshes_after_canvas_resize(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn test_preview_unreadable_image_disables_zoom_controls_and_shows_unavailable(
+    cx: &mut TestAppContext,
+) {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("corrupt.png");
+    std::fs::write(&path, b"not a valid png").unwrap();
+    let image = ClipboardRecord::new(
+        1,
+        path.to_string_lossy().into_owned(),
+        chrono::Local::now(),
+        crate::repository::ContentType::Image,
+    );
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    settings.preview.hover_preview_enabled = false;
+    let (main, _, _) = open_board_with_preview_settings(cx, vec![image], settings);
+    cx.simulate_window_resize(main, size(px(400.), px(550.)));
+    cx.update_window(main, |_, window, cx| {
+        window.key_down("space", false, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let preview = cx.update(|cx| {
+        assert_eq!(cx.windows().len(), 2);
+        cx.windows()
+            .into_iter()
+            .find(|handle| *handle != main)
+            .unwrap()
+    });
+    cx.update_window(preview, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("preview-canvas").visible());
+        assert!(window.try_find("preview-image").is_none());
+        assert!(window.try_find("preview-scale").is_none());
+        assert_eq!(window.find("preview-details").label(), Some(""));
+        assert_eq!(window.find("preview-fit").disabled(), Some(true));
+        assert_eq!(window.find("preview-original").disabled(), Some(true));
+        window.key_up("space", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(cx.windows(), vec![main]));
+}
+
+#[gpui_kit::test]
 fn test_preview_parent_close_removes_child_and_empty_or_disabled_history_does_not_open(
     cx: &mut TestAppContext,
 ) {
-    let (main, board, _) = open_board(cx, vec![]);
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    let (main, board, _) = open_board_with_preview_settings(cx, vec![], settings);
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, _| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
-        });
         window.key_down("space", false, cx);
         assert!(board.read(cx).preview_window.is_none());
     })
@@ -355,15 +496,11 @@ fn test_preview_parent_close_removes_child_and_empty_or_disabled_history_does_no
 
     let (main, board, _) = open_board(cx, vec![record(1)]);
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, _| {
-            board.settings_editor.panel_state.space_preview_enabled = false;
-        });
+        GlobalSettings::update(cx, |s| s.preview.space_preview_enabled = false);
         window.key_down("space", false, cx);
         assert!(board.read(cx).preview_window.is_none());
         window.key_up("space", cx);
-        board.update(cx, |board, _| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
-        });
+        GlobalSettings::update(cx, |s| s.preview.space_preview_enabled = true);
         window.key_down("space", false, cx);
     })
     .unwrap();
@@ -385,12 +522,10 @@ fn test_preview_parent_close_removes_child_and_empty_or_disabled_history_does_no
 fn test_preview_focus_transfer_survives_main_deactivation_then_external_focus_closes(
     cx: &mut TestAppContext,
 ) {
-    let (main, board, _) = open_board(cx, vec![record(1)]);
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    let (main, board, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
     cx.update_window(main, |_, window, cx| {
-        window.activate_window();
-        board.update(cx, |board, _| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
-        });
         window.key_down("space", false, cx);
     })
     .unwrap();
@@ -432,12 +567,11 @@ fn test_preview_long_text_scrolls_to_untruncated_tail(cx: &mut TestAppContext) {
         .collect::<Vec<_>>()
         .join("\n");
     let expected_tail = text.content.lines().last().unwrap().to_owned();
-    let (main, board, _) = open_board(cx, vec![text]);
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    let (main, _, _) = open_board_with_preview_settings(cx, vec![text], settings);
     cx.simulate_window_resize(main, size(px(400.), px(550.)));
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, _| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
-        });
         window.key_down("space", false, cx);
     })
     .unwrap();
@@ -479,45 +613,14 @@ fn test_preview_long_text_scrolls_to_untruncated_tail(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn test_preview_follows_main_window_origin(cx: &mut TestAppContext) {
-    let (tx, _rx) = async_channel::unbounded();
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        cx.set_reduce_motion(true);
-        cx.set_global(GlobalSettings::new(Settings::default()));
-        cx.set_global(GlobalRepository::new(None));
-        crate::gui::board::bind_application_keys(cx);
-    });
     for (main_origin, expect_right_side) in [
         (point(px(40.), px(60.)), true),
         (point(px(1480.), px(60.)), false),
     ] {
+        let mut settings = Settings::default();
+        settings.preview.space_preview_enabled = true;
         let main_bounds = gpui_kit::Bounds::new(main_origin, size(px(400.), px(550.)));
-        let (main, board) = crate::gui::app::wait_for_test_window(cx, |cx| {
-            let tx = tx.clone();
-            gpui_kit::open_window(
-                gpui_kit::WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(main_bounds)),
-                    ..Default::default()
-                },
-                cx,
-                move |window, cx| {
-                    cx.new(|cx| {
-                        let mut board = RopyBoard::new(
-                            Arc::new(RwLock::new(vec![record(1)])),
-                            Arc::new(Mutex::new(CopyTracker::default())),
-                            tx,
-                            window,
-                            cx,
-                        );
-                        board.activated = true;
-                        board.pinned = true;
-                        board.settings_editor.panel_state.space_preview_enabled = true;
-                        board
-                    })
-                },
-            )
-        })
-        .expect("open main board");
+        let (main, board) = open_board_at_bounds(cx, vec![record(1)], settings, main_bounds);
         cx.update_window(main, |_, window, cx| {
             window.key_down("space", false, cx);
         })
@@ -616,13 +719,13 @@ async fn test_hover_preview_toolbar_click_preserves_escape_dismissal(cx: &mut Te
 fn test_hover_preview_opens_side_window_after_delay_without_stealing_focus_and_updates_on_row_switch(
     cx: &mut TestAppContext,
 ) {
-    let (main, board, _) = open_board(cx, vec![record(1), record(2)]);
+    let mut settings = Settings::default();
+    settings.preview.hover_preview_enabled = true;
+    let (main, _, _) = open_board_with_preview_settings(cx, vec![record(1), record(2)], settings);
     cx.simulate_window_resize(main, size(px(400.), px(550.)));
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.settings_editor.panel_state.hover_preview_enabled = true;
-            board.on_record_hover(1, true, window, cx);
-        });
+        window.render_frame(cx);
+        window.hover(("record-content", 1_u64), cx);
     })
     .unwrap();
     cx.executor().advance_clock(Duration::from_millis(200));
@@ -660,16 +763,19 @@ fn test_hover_preview_opens_side_window_after_delay_without_stealing_focus_and_u
     })
     .unwrap();
 
-    // Switching to another row updates the existing hover preview in-place.
+    // Switching to another row updates the hover preview to the newly hovered record.
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.on_record_hover(1, false, window, cx);
-            board.on_record_hover(2, true, window, cx);
-        });
+        window.hover(("record-content", 2_u64), cx);
     })
     .unwrap();
     cx.run_until_parked();
-    cx.update(|cx| assert_eq!(cx.windows().len(), 2));
+    let preview = cx.update(|cx| {
+        assert_eq!(cx.windows().len(), 2);
+        cx.windows()
+            .into_iter()
+            .find(|handle| *handle != main)
+            .unwrap()
+    });
     cx.update_window(preview, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
@@ -682,10 +788,7 @@ fn test_hover_preview_opens_side_window_after_delay_without_stealing_focus_and_u
     // Leaving the row closes the hover preview after the grace period
     // once the pointer is not inside the preview window either.
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.on_record_hover(2, false, window, cx);
-            board.on_preview_hover(false, window, cx);
-        });
+        window.hover("settings-button", cx);
     })
     .unwrap();
     cx.executor().advance_clock(Duration::from_millis(250));
@@ -695,53 +798,13 @@ fn test_hover_preview_opens_side_window_after_delay_without_stealing_focus_and_u
 
 #[gpui_kit::test]
 fn test_hover_preview_stays_open_when_pointer_moves_into_preview_window(cx: &mut TestAppContext) {
-    let (main, board, _) = open_board(cx, vec![record(1)]);
+    let mut settings = Settings::default();
+    settings.preview.hover_preview_enabled = true;
+    let (main, _, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
     cx.simulate_window_resize(main, size(px(400.), px(550.)));
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.settings_editor.panel_state.hover_preview_enabled = true;
-            board.on_record_hover(1, true, window, cx);
-        });
-    })
-    .unwrap();
-    cx.executor().advance_clock(Duration::from_millis(400));
-    cx.run_until_parked();
-    cx.update(|cx| assert_eq!(cx.windows().len(), 2));
-
-    // Leaving the row and entering the preview window cancels the close timer.
-    cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.on_record_hover(1, false, window, cx);
-            board.on_preview_hover(true, window, cx);
-        });
-    })
-    .unwrap();
-    cx.executor().advance_clock(Duration::from_millis(300));
-    cx.run_until_parked();
-    cx.update(|cx| assert_eq!(cx.windows().len(), 2));
-
-    // Leaving the preview window closes it after the grace period.
-    cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.on_preview_hover(false, window, cx);
-        });
-    })
-    .unwrap();
-    cx.executor().advance_clock(Duration::from_millis(250));
-    cx.run_until_parked();
-    cx.update(|cx| assert_eq!(cx.windows(), vec![main]));
-}
-
-#[gpui_kit::test]
-fn test_grid_hover_preview_ignores_brief_cross_over_and_switches_on_dwell(cx: &mut TestAppContext) {
-    let (main, board, _) = open_board(cx, vec![record(1), record(2)]);
-    cx.simulate_window_resize(main, size(px(400.), px(550.)));
-    cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.layout_mode = crate::config::LayoutMode::Grid;
-            board.settings_editor.panel_state.hover_preview_enabled = true;
-            board.on_record_hover(1, true, window, cx);
-        });
+        window.render_frame(cx);
+        window.hover(("record-content", 1_u64), cx);
     })
     .unwrap();
     cx.executor().advance_clock(Duration::from_millis(400));
@@ -754,23 +817,86 @@ fn test_grid_hover_preview_ignores_brief_cross_over_and_switches_on_dwell(cx: &m
             .unwrap()
     });
 
-    // Crossing an adjacent grid card briefly on the way to the preview window keeps record 1.
-    cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.on_record_hover(1, false, window, cx);
-            board.on_record_hover(2, true, window, cx);
-        });
+    // The pointer starts over the main window, outside the newly opened preview.
+    cx.update_window(preview, |_, window, cx| {
+        window.render_frame(cx);
+        window.pointer_move(point(px(-10.), px(-10.)), None, cx);
     })
     .unwrap();
+    cx.run_until_parked();
+
+    // Leaving the row and entering the preview window cancels the close timer.
+    cx.update_window(main, |_, window, cx| {
+        window.hover("settings-button", cx);
+    })
+    .unwrap();
+    cx.update_window(preview, |_, window, cx| {
+        window.hover("preview-root", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(cx.windows().len(), 2));
+
+    // Leaving the preview window closes it after the grace period.
+    cx.update_window(preview, |_, window, cx| {
+        window.pointer_move(point(px(-10.), px(-10.)), None, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(cx.windows(), vec![main]));
+}
+
+#[gpui_kit::test]
+fn test_grid_hover_preview_ignores_brief_cross_over_and_switches_on_dwell(cx: &mut TestAppContext) {
+    let mut settings = Settings::default();
+    settings.layout.mode = crate::config::LayoutMode::Grid;
+    settings.preview.hover_preview_enabled = true;
+    let (main, _, _) = open_board_with_preview_settings(cx, vec![record(1), record(2)], settings);
+    cx.simulate_window_resize(main, size(px(400.), px(550.)));
+    cx.update_window(main, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover(("record-content", 1_u64), cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    let preview = cx.update(|cx| {
+        assert_eq!(cx.windows().len(), 2);
+        cx.windows()
+            .into_iter()
+            .find(|handle| *handle != main)
+            .unwrap()
+    });
+
+    // The pointer starts over the main window, outside the newly opened preview.
+    cx.update_window(preview, |_, window, cx| {
+        window.render_frame(cx);
+        window.pointer_move(point(px(-10.), px(-10.)), None, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Crossing an adjacent grid card briefly on the way to the preview window keeps record 1.
+    cx.update_window(main, |_, window, cx| {
+        window.hover(("record-content", 2_u64), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(120));
     cx.run_until_parked();
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.on_record_hover(2, false, window, cx);
-            board.on_preview_hover(true, window, cx);
-        });
+        window.hover("settings-button", cx);
     })
     .unwrap();
+    cx.update_window(preview, |_, window, cx| {
+        window.hover("preview-root", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
     cx.update_window(preview, |_, window, cx| {
@@ -783,13 +909,15 @@ fn test_grid_hover_preview_ignores_brief_cross_over_and_switches_on_dwell(cx: &m
     .unwrap();
 
     // Dwelling on another grid card switches the preview after the grid switch delay.
-    cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.on_preview_hover(false, window, cx);
-            board.on_record_hover(2, true, window, cx);
-        });
+    cx.update_window(preview, |_, window, cx| {
+        window.pointer_move(point(px(-10.), px(-10.)), None, cx);
     })
     .unwrap();
+    cx.update_window(main, |_, window, cx| {
+        window.hover(("record-content", 2_u64), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
     let preview = cx.update(|cx| {
@@ -811,19 +939,27 @@ fn test_grid_hover_preview_ignores_brief_cross_over_and_switches_on_dwell(cx: &m
 
 #[gpui_kit::test]
 fn test_hover_preview_aligns_vertically_with_hovered_item(cx: &mut TestAppContext) {
-    let (main, board, _) = open_board(cx, vec![record(1)]);
+    let mut settings = Settings::default();
+    settings.preview.hover_preview_enabled = true;
+    let (main, _, _) = open_board_with_preview_settings(
+        cx,
+        vec![record(1), record(2), record(3), record(4), record(5)],
+        settings,
+    );
     cx.simulate_window_resize(main, size(px(400.), px(550.)));
-    let main_top = cx
-        .update_window(main, |_, window, _| window.bounds().top())
+    let (main_top, expected_top) = cx
+        .update_window(main, |_, window, cx| {
+            window.render_frame(cx);
+            let main_top = window.bounds().top();
+            let row_center_y = window.find(("record-content", 3_u64)).bounds().center().y;
+            window.hover(("record-content", 3_u64), cx);
+            (main_top, (main_top + row_center_y - px(20.)).max(main_top))
+        })
         .unwrap();
-    cx.update_window(main, |_, window, cx| {
-        window.simulate_mouse_move(point(px(100.), px(380.)), cx);
-        board.update(cx, |board, cx| {
-            board.settings_editor.panel_state.hover_preview_enabled = true;
-            board.on_record_hover(1, true, window, cx);
-        });
-    })
-    .unwrap();
+    assert!(
+        expected_top > main_top,
+        "hovered lower row should anchor strictly below main_top"
+    );
     cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
     let preview = cx.update(|cx| {
@@ -834,16 +970,19 @@ fn test_hover_preview_aligns_vertically_with_hovered_item(cx: &mut TestAppContex
             .unwrap()
     });
     cx.update_window(preview, |_, window, _| {
-        assert_eq!(window.bounds().top(), main_top + px(360.));
+        assert_eq!(window.bounds().top(), expected_top);
     })
     .unwrap();
 }
 
 #[gpui_kit::test]
 fn test_space_preview_aligns_vertically_with_selected_item_in_list_mode(cx: &mut TestAppContext) {
-    let (main, board, _) = open_board(
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    let (main, board, _) = open_board_with_preview_settings(
         cx,
         vec![record(1), record(2), record(3), record(4), record(5)],
+        settings,
     );
     cx.simulate_window_resize(main, size(px(400.), px(550.)));
     let expected_top = cx
@@ -855,7 +994,6 @@ fn test_space_preview_aligns_vertically_with_selected_item_in_list_mode(cx: &mut
 
     cx.update_window(main, |_, window, cx| {
         board.update(cx, |board, cx| {
-            board.settings_editor.panel_state.space_preview_enabled = true;
             board.selected_index = 3;
             cx.notify();
         });
@@ -885,120 +1023,107 @@ fn test_space_preview_aligns_vertically_with_selected_item_in_list_mode(cx: &mut
 
 #[gpui_kit::test]
 fn test_grid_space_preview_docks_next_to_selected_column_and_row(cx: &mut TestAppContext) {
-    let (tx, _rx) = async_channel::unbounded();
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        cx.set_reduce_motion(true);
-        cx.set_global(GlobalSettings::new(Settings::default()));
-        cx.set_global(GlobalRepository::new(None));
-        crate::gui::board::bind_application_keys(cx);
-    });
+    let mut settings = Settings::default();
+    settings.layout.mode = crate::config::LayoutMode::Grid;
+    settings.preview.space_preview_enabled = true;
     let main_bounds = gpui_kit::Bounds::new(point(px(760.), px(265.)), size(px(400.), px(550.)));
-    let (main, board) = crate::gui::app::wait_for_test_window(cx, |cx| {
-        gpui_kit::open_window(
-            gpui_kit::WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(main_bounds)),
-                ..Default::default()
-            },
-            cx,
-            move |window, cx| {
-                cx.new(|cx| {
-                    let mut board = RopyBoard::new(
-                        Arc::new(RwLock::new(vec![
-                            record(1),
-                            record(2),
-                            record(3),
-                            record(4),
-                        ])),
-                        Arc::new(Mutex::new(CopyTracker::default())),
-                        tx,
-                        window,
-                        cx,
-                    );
-                    board.activated = true;
-                    board.pinned = true;
-                    board.layout_mode = crate::config::LayoutMode::Grid;
-                    board.settings_editor.panel_state.space_preview_enabled = true;
-                    board.selected_index = 0;
-                    board
-                })
-            },
-        )
-    })
-    .expect("open main board");
-    cx.update_window(main, |_, window, cx| {
-        window.render_frame(cx);
-        window.key_down("space", false, cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+    let (main, board) = open_board_at_bounds(
+        cx,
+        vec![record(1), record(2), record(3), record(4)],
+        settings,
+        main_bounds,
+    );
+    let mut row0_top = None;
+    for (selected_index, expect_left, is_second_row) in [
+        (0, true, false),
+        (1, false, false),
+        (2, true, true),
+        (3, false, true),
+    ] {
+        let expected_top = cx
+            .update_window(main, |_, window, cx| {
+                board.update(cx, |board, cx| {
+                    board.selected_index = selected_index;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                let view = board.read(cx);
+                let bounds = window.bounds();
+                let viewport = view.grid_scroll_handle.bounds();
+                let card = view.grid_item_layout().bounds[selected_index];
+                let offset = view.grid_scroll_handle.offset();
+                let expected_top = (bounds.top() + viewport.top() + card.top() + offset.y)
+                    .clamp(bounds.top(), bounds.bottom());
+                window.key_down("space", false, cx);
+                expected_top
+            })
+            .unwrap();
+        cx.run_until_parked();
 
-    let preview_left = cx.update(|cx| {
-        assert_eq!(cx.windows().len(), 2);
-        cx.windows()
-            .into_iter()
-            .find(|handle| *handle != main)
-            .unwrap()
-    });
-    cx.update_window(preview_left, |_, window, _| {
-        assert!(window.bounds().right() < main_bounds.left());
-    })
-    .unwrap();
-
-    cx.update_window(main, |_, window, cx| {
-        window.key_up("space", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-
-    cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.selected_index = 1;
-            cx.notify();
+        let preview = cx.update(|cx| {
+            assert_eq!(cx.windows().len(), 2);
+            cx.windows()
+                .into_iter()
+                .find(|handle| *handle != main)
+                .unwrap()
         });
-        window.render_frame(cx);
-        window.key_down("space", false, cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+        let preview_top = cx
+            .update_window(preview, |_, window, _| {
+                let bounds = window.bounds();
+                if expect_left {
+                    assert!(bounds.right() < main_bounds.left());
+                } else {
+                    assert!(bounds.left() > main_bounds.right());
+                }
+                assert_eq!(
+                    bounds.top(),
+                    expected_top,
+                    "grid preview vertical alignment for card {selected_index}"
+                );
+                bounds.top()
+            })
+            .unwrap();
+        if selected_index == 0 {
+            row0_top = Some(preview_top);
+        }
+        if is_second_row {
+            assert!(
+                preview_top > row0_top.unwrap(),
+                "second-row preview {preview_top:?} must sit below row 0 {:?}",
+                row0_top.unwrap()
+            );
+        }
 
-    let preview_right = cx.update(|cx| {
-        assert_eq!(cx.windows().len(), 2);
-        cx.windows()
-            .into_iter()
-            .find(|handle| *handle != main)
-            .unwrap()
-    });
-    cx.update_window(preview_right, |_, window, _| {
-        assert!(window.bounds().left() > main_bounds.right());
-    })
-    .unwrap();
-
-    cx.update_window(main, |_, window, cx| {
-        window.key_up("space", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+        cx.update_window(main, |_, window, cx| {
+            window.key_up("space", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
 }
 
 #[gpui_kit::test]
 fn test_hover_preview_is_replaced_by_hold_preview(cx: &mut TestAppContext) {
-    let (main, board, _) = open_board(cx, vec![record(1), record(2)]);
+    let mut settings = Settings::default();
+    settings.preview.hover_preview_enabled = true;
+    settings.preview.space_preview_enabled = true;
+    let (main, board, _) =
+        open_board_with_preview_settings(cx, vec![record(1), record(2)], settings);
     cx.simulate_window_resize(main, size(px(400.), px(550.)));
-    cx.run_until_parked();
     cx.update_window(main, |_, window, cx| {
-        board.update(cx, |board, cx| {
-            board.settings_editor.panel_state.hover_preview_enabled = true;
-            board.settings_editor.panel_state.space_preview_enabled = true;
-            board.on_record_hover(1, true, window, cx);
-        });
+        window.render_frame(cx);
+        window.hover(("record-content", 1_u64), cx);
     })
     .unwrap();
     cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
-    cx.update(|cx| assert_eq!(cx.windows().len(), 2));
+    cx.update(|cx| {
+        assert_eq!(cx.windows().len(), 2);
+        assert!(board.read(cx).is_hover_preview_active());
+        assert!(!board.read(cx).is_hold_preview_active());
+    });
 
-    // Pressing Space replaces the hover preview with a hold preview for the selected row (2).
+    // Pressing Space replaces the hover preview with a hold preview for the hovered/selected row.
     cx.update_window(main, |_, window, cx| {
         assert!(
             board.read(cx).focus_handle.is_focused(window),
@@ -1013,6 +1138,7 @@ fn test_hover_preview_is_replaced_by_hold_preview(cx: &mut TestAppContext) {
             board.read(cx).is_hold_preview_active(),
             "space should replace hover preview with hold preview"
         );
+        assert!(!board.read(cx).is_hover_preview_active());
     });
     let preview = cx.update(|cx| {
         assert_eq!(cx.windows().len(), 2);
@@ -1025,11 +1151,176 @@ fn test_hover_preview_is_replaced_by_hold_preview(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(
             window.find(("preview-line", 0_usize)).label(),
-            Some("record 2")
+            Some("record 1")
         );
         window.key_up("space", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update(|cx| assert_eq!(cx.windows(), vec![main]));
+}
+
+#[gpui_kit::test]
+fn test_board_space_preview_release_after_search_focus_hides_preview(cx: &mut TestAppContext) {
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    let (main, board, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
+    cx.update_window(main, |_, window, cx| {
+        window.render_frame(cx);
+        window.key_down("space", false, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(main, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(board.read(cx).preview_window.is_some());
+        window.press("/", cx);
+        assert!(
+            board
+                .read(cx)
+                .search_input
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+        window.key_up("space", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(cx.windows(), vec![main]);
+        assert!(board.read(cx).preview_window.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn test_board_preview_release_follows_configured_binding(cx: &mut TestAppContext) {
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    settings
+        .keybindings
+        .history
+        .insert("preview_selection".into(), vec!["v".into()]);
+    let (main, board, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
+    cx.update_window(main, |_, window, cx| {
+        window.render_frame(cx);
+        window.key_down("v", false, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(main, |_, window, cx| {
+        assert!(board.read(cx).preview_window.is_some());
+        window.focus(&board.read(cx).search_input.focus_handle(cx), cx);
+        window.render_frame(cx);
+        window.key_up("space", cx);
+        assert!(board.read(cx).preview_window.is_some());
+        window.key_up("shift-v", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(cx.windows(), vec![main]);
+        assert!(board.read(cx).preview_window.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn test_board_space_preview_deactivation_hides_preview_in_pinned_window(cx: &mut TestAppContext) {
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    let (main, board, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
+    cx.update_window(main, |_, window, cx| {
+        window.render_frame(cx);
+        window.key_down("space", false, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert!(board.read(cx).preview_window.is_some()));
+    gpui_kit::VisualTestContext::from_window(main, cx).deactivate_window();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(cx.windows(), vec![main]);
+        assert!(board.read(cx).preview_window.is_none());
+        assert!(board.read(cx).pinned);
+    });
+}
+
+#[gpui_kit::test]
+fn test_confirm_dialogs_dismiss_hover_preview_and_escape_keeps_board_active(
+    cx: &mut TestAppContext,
+) {
+    let mut settings = Settings::default();
+    settings.preview.hover_preview_enabled = true;
+    let (main, board, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
+    cx.simulate_window_resize(main, size(px(400.), px(550.)));
+    cx.update_window(main, |_, window, cx| {
+        board.update(cx, |board, _| board.pinned = false);
+        window.render_frame(cx);
+        window.hover(("record-content", 1_u64), cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(cx.windows().len(), 2));
+
+    // Opening delete confirmation dismisses the hover preview; Escape closes only the dialog.
+    cx.update_window(main, |_, window, cx| {
+        window.press("d", cx);
+        assert!(board.read(cx).ui_state.delete_confirm_visible());
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(cx.windows(), vec![main]);
+        assert!(board.read(cx).preview_window.is_none());
+    });
+    cx.update_window(main, |_, window, cx| {
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    cx.update_window(main, |_, window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        assert!(!board.read(cx).ui_state.delete_confirm_visible());
+        assert!(board.read(cx).activated);
+        window.hover("settings-button", cx);
+        window.hover(("record-content", 1_u64), cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(cx.windows().len(), 2));
+
+    // Opening clear confirmation also dismisses the hover preview; Escape keeps the board active.
+    cx.update_window(main, |_, window, cx| {
+        board.update(cx, |board, cx| {
+            board.open_clear_confirm(ClearConfirmAction::AllHistory, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(board.read(cx).ui_state.clear_confirm_visible());
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(cx.windows(), vec![main]);
+        assert!(board.read(cx).preview_window.is_none());
+    });
+    cx.update_window(main, |_, window, cx| {
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    cx.update_window(main, |_, window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        assert!(!board.read(cx).ui_state.clear_confirm_visible());
+        assert!(board.read(cx).activated);
+    })
+    .unwrap();
 }

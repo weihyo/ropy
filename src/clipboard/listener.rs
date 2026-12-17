@@ -94,30 +94,90 @@ fn preferred_format(
     }
 }
 
+fn ignore_format_error<T>(
+    result: Result<Option<T>, ClipboardError>,
+) -> Result<Option<T>, ClipboardError> {
+    match result {
+        Err(
+            ClipboardError::InvalidData | ClipboardError::TooLarge | ClipboardError::Unsupported,
+        ) => Ok(None),
+        other => other,
+    }
+}
+
+trait ClipboardReader {
+    fn has_format(&self, format: StandardFormat) -> bool;
+    fn files(&mut self) -> Result<Option<Vec<PathBuf>>, ClipboardError>;
+    fn text(&mut self) -> Result<Option<String>, ClipboardError>;
+    fn html(&mut self) -> Result<Option<String>, ClipboardError>;
+    fn rtf(&mut self) -> Result<Option<String>, ClipboardError>;
+    fn image_with_fallback(&mut self) -> Result<Option<ClipboardImage>, ClipboardError>;
+}
+
+impl ClipboardReader for ClipboardAccess<'_> {
+    fn has_format(&self, format: StandardFormat) -> bool {
+        self.has(format)
+    }
+
+    fn files(&mut self) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        self.read_files()
+    }
+
+    fn text(&mut self) -> Result<Option<String>, ClipboardError> {
+        self.read_text()
+    }
+
+    fn html(&mut self) -> Result<Option<String>, ClipboardError> {
+        self.read_html()
+    }
+
+    fn rtf(&mut self) -> Result<Option<String>, ClipboardError> {
+        self.read_rtf()
+    }
+
+    fn image_with_fallback(&mut self) -> Result<Option<ClipboardImage>, ClipboardError> {
+        self.read_image_with_fallback()
+    }
+}
+
 fn detect_clipboard_payload(
     access: &mut ClipboardAccess<'_>,
 ) -> Result<Option<ClipboardPayload>, ClipboardError> {
+    detect_clipboard_payload_from(access)
+}
+
+fn detect_clipboard_payload_from(
+    access: &mut impl ClipboardReader,
+) -> Result<Option<ClipboardPayload>, ClipboardError> {
     // Native paths have already crossed the URI boundary. Preserve literal
     // percent escapes and skip paths the history format cannot represent.
-    let files: Vec<_> = access
-        .read_files()?
+    let files: Vec<_> = ignore_format_error(access.files())?
         .unwrap_or_default()
         .into_iter()
         .filter_map(|path| path.into_os_string().into_string().ok())
         .filter(|path| !path.trim().is_empty())
         .collect();
     Ok(
-        match preferred_format(!files.is_empty(), |format| access.has(format)) {
+        match preferred_format(!files.is_empty(), |format| access.has_format(format)) {
             Some(ClipboardPayloadKind::Files) => Some(ClipboardPayload::Files(files)),
-            Some(ClipboardPayloadKind::RichText) => Some(ClipboardPayload::RichText {
-                plain_text: access.read_text()?.ok_or(ClipboardError::InvalidData)?,
-                html: access.read_html()?,
-                rtf: access.read_rtf()?,
-            }),
-            Some(ClipboardPayloadKind::Image) => access
-                .read_image_with_fallback()?
-                .map(ClipboardPayload::Image),
-            Some(ClipboardPayloadKind::Text) => access.read_text()?.map(ClipboardPayload::Text),
+            Some(ClipboardPayloadKind::RichText) => {
+                let plain_text = access.text()?.ok_or(ClipboardError::InvalidData)?;
+                let html = ignore_format_error(access.html())?;
+                let rtf = ignore_format_error(access.rtf())?;
+                if html.is_none() && rtf.is_none() {
+                    Some(ClipboardPayload::Text(plain_text))
+                } else {
+                    Some(ClipboardPayload::RichText {
+                        plain_text,
+                        html,
+                        rtf,
+                    })
+                }
+            }
+            Some(ClipboardPayloadKind::Image) => {
+                access.image_with_fallback()?.map(ClipboardPayload::Image)
+            }
+            Some(ClipboardPayloadKind::Text) => access.text()?.map(ClipboardPayload::Text),
             None => None,
         },
     )
@@ -180,7 +240,7 @@ fn dispatch_payload(
         }
         ClipboardPayload::Text(text) => {
             let id = content_hash(&text, &ContentType::Text);
-            let identity = LastCopyState::Text(text.clone());
+            let identity = LastCopyState::text(&text);
             (ClipboardEvent::Text(text), identity, id)
         }
         ClipboardPayload::Files(files) => {
@@ -416,18 +476,18 @@ mod tests {
     #[test]
     fn test_delayed_image_persistence_preserves_capture_order() {
         let fixture = CaptureFixture::new();
+        let captured_at = chrono::Local::now();
+        let image_captured_at = captured_at - chrono::TimeDelta::milliseconds(10);
         fixture.dispatch(encoded_image(1));
-        let pending = fixture.image_rx.try_recv().expect("image capture");
-        std::thread::sleep(Duration::from_millis(2));
+        let mut pending = fixture.image_rx.try_recv().expect("image capture");
+        pending.attempt.set_captured_at(image_captured_at);
         fixture.text("copied after image");
-        let text = fixture
-            .rx
-            .try_recv()
-            .expect("text capture")
+        let mut text_capture = fixture.rx.try_recv().expect("text capture");
+        text_capture.attempt.set_captured_at(captured_at);
+        let text = text_capture
             .persist(&fixture.repo)
             .expect("persist text")
             .expect("text");
-        std::thread::sleep(Duration::from_millis(2));
         let image = pending
             .decode()
             .expect("decode")
@@ -920,5 +980,125 @@ mod tests {
         assert!(queued.decode().is_err());
         fixture.dispatch(encoded_image(1));
         assert!(fixture.decode().is_some());
+    }
+
+    struct FakeReader {
+        formats: Vec<StandardFormat>,
+        files: Result<Option<Vec<PathBuf>>, ClipboardError>,
+        text: Result<Option<String>, ClipboardError>,
+        html: Result<Option<String>, ClipboardError>,
+        rtf: Result<Option<String>, ClipboardError>,
+    }
+
+    impl FakeReader {
+        fn plain_text(text: &str) -> Self {
+            Self {
+                formats: vec![StandardFormat::Text],
+                files: Ok(None),
+                text: Ok(Some(text.to_owned())),
+                html: Ok(None),
+                rtf: Ok(None),
+            }
+        }
+    }
+
+    impl ClipboardReader for FakeReader {
+        fn has_format(&self, format: StandardFormat) -> bool {
+            self.formats.contains(&format)
+        }
+
+        fn files(&mut self) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            self.files.clone()
+        }
+
+        fn text(&mut self) -> Result<Option<String>, ClipboardError> {
+            self.text.clone()
+        }
+
+        fn html(&mut self) -> Result<Option<String>, ClipboardError> {
+            self.html.clone()
+        }
+
+        fn rtf(&mut self) -> Result<Option<String>, ClipboardError> {
+            self.rtf.clone()
+        }
+
+        fn image_with_fallback(&mut self) -> Result<Option<ClipboardImage>, ClipboardError> {
+            Ok(None)
+        }
+    }
+
+    #[rstest]
+    #[case(ClipboardError::InvalidData)]
+    #[case(ClipboardError::TooLarge)]
+    #[case(ClipboardError::Unsupported)]
+    fn test_detect_payload_degrades_malformed_secondary_formats_to_plain_text(
+        #[case] error: ClipboardError,
+    ) {
+        let mut bad_files = FakeReader::plain_text("fallback text");
+        bad_files.formats.push(StandardFormat::Files);
+        bad_files.files = Err(error);
+        assert!(matches!(
+            detect_clipboard_payload_from(&mut bad_files),
+            Ok(Some(ClipboardPayload::Text(text))) if text == "fallback text"
+        ));
+
+        let mut bad_html = FakeReader::plain_text("html fallback");
+        bad_html.formats.push(StandardFormat::Html);
+        bad_html.html = Err(error);
+        assert!(matches!(
+            detect_clipboard_payload_from(&mut bad_html),
+            Ok(Some(ClipboardPayload::Text(text))) if text == "html fallback"
+        ));
+
+        let mut bad_rtf = FakeReader::plain_text("rtf fallback");
+        bad_rtf.formats.push(StandardFormat::Rtf);
+        bad_rtf.rtf = Err(error);
+        assert!(matches!(
+            detect_clipboard_payload_from(&mut bad_rtf),
+            Ok(Some(ClipboardPayload::Text(text))) if text == "rtf fallback"
+        ));
+
+        let mut bad_html_valid_rtf = FakeReader::plain_text("mixed");
+        bad_html_valid_rtf
+            .formats
+            .extend([StandardFormat::Html, StandardFormat::Rtf]);
+        bad_html_valid_rtf.html = Err(error);
+        bad_html_valid_rtf.rtf = Ok(Some("{\\rtf1 mixed}".into()));
+        assert!(matches!(
+            detect_clipboard_payload_from(&mut bad_html_valid_rtf),
+            Ok(Some(ClipboardPayload::RichText {
+                plain_text,
+                html: None,
+                rtf: Some(rtf),
+            })) if plain_text == "mixed" && rtf == "{\\rtf1 mixed}"
+        ));
+    }
+
+    #[test]
+    fn test_detect_payload_propagates_selection_change_during_read() {
+        let mut files_changed = FakeReader::plain_text("text");
+        files_changed.formats.push(StandardFormat::Files);
+        files_changed.files = Err(ClipboardError::ChangedDuringRead);
+        assert!(matches!(
+            detect_clipboard_payload_from(&mut files_changed),
+            Err(ClipboardError::ChangedDuringRead)
+        ));
+
+        let mut html_changed = FakeReader::plain_text("text");
+        html_changed.formats.push(StandardFormat::Html);
+        html_changed.html = Err(ClipboardError::ChangedDuringRead);
+        assert!(matches!(
+            detect_clipboard_payload_from(&mut html_changed),
+            Err(ClipboardError::ChangedDuringRead)
+        ));
+
+        let mut rtf_changed = FakeReader::plain_text("text");
+        rtf_changed.formats.push(StandardFormat::Rtf);
+        rtf_changed.rtf = Err(ClipboardError::ChangedDuringRead);
+        assert!(matches!(
+            detect_clipboard_payload_from(&mut rtf_changed),
+            Err(ClipboardError::ChangedDuringRead)
+        ));
     }
 }
