@@ -1,6 +1,6 @@
 # Ropy documentation
 
-Start with the [English README](../README.md) or [中文 README](../README.zh-CN.md) to install Ropy and use clipboard history. This index covers documentation maintained with the source; a pre-built release may not include every source change. Check the [changelog](../CHANGELOG.md) for shipped changes.
+Start with the [English README](../README.md) or [Chinese README](../README.zh-CN.md) to install Ropy and use clipboard history. This index covers documentation maintained with the source; a pre-built release may not include every source change. Check the [changelog](../CHANGELOG.md) for shipped changes.
 
 ## Use and customize Ropy
 
@@ -17,8 +17,11 @@ Start with the [English README](../README.md) or [中文 README](../README.zh-CN
 | Task | Guide |
 | --- | --- |
 | Set up a checkout and run development commands | [Development](development.md) |
-| Contribute code, themes, translations or documentation, and follow the Issue, branch, commit and PR procedure | [Contributing](../CONTRIBUTING.md) / [中文贡献指南](../CONTRIBUTING.zh-CN.md) |
+| Contribute code, themes, translations or documentation, and follow the Issue, branch, commit and PR procedure | [Contributing](../CONTRIBUTING.md) / [Contributing in Chinese](../CONTRIBUTING.zh-CN.md) |
 | Understand package boundaries, persistence and background tasks | [Architecture](architecture.md) |
+| Evaluate search snippets, storage controls and paste failure handling | [Clipboard history proposal](history-improvements.md) |
+| Review automatic history paging, full-history search and migration to a single retention limit | [History pagination design](history-pagination.md) |
+| Trace a copy from native capture to history and back | [Ropy and `clipkit`](clipkit.md) |
 | Evaluate the native preview window on Wayland | [Native preview popup on Wayland](wayland-preview-window.md) |
 | Choose tests, reproduce CI, or collect native regression evidence | [Testing](testing.md) |
 | Capture isolated promotional screenshots on macOS | [Promotional screenshots](promo-screenshots.md) |

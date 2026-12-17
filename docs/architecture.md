@@ -78,6 +78,8 @@ Keep the single-path file-list decoder until every supported database has migrat
 
 The workers share the first successful backend choice, not native handles. A failed probe does not prevent a later attempt. The writer opens its backend on demand. The writer does not depend on the repository or watcher starting. The watcher reads a single change in a short closure. Only a successful outer read can enter the pipeline. If an image offers multiple encodings, copy the alternatives from that same selection within the aggregate read budget. File lists already contain local paths; do not decode percent escapes again.
 
+For examples of where to diagnose capture, storage and paste failures, see [Ropy and clipkit](clipkit.md).
+
 The pipeline and channel policies are:
 
 1. Prefer a nonempty local file list, then plain text with HTML or RTF, then an image, then plain text. A failed read discards that change, not the event stream. Start a tracked copy attempt only for usable data.
@@ -90,6 +92,10 @@ The pipeline and channel policies are:
 The 64 MiB clipboard read budget applies to the incoming selection, not to the PNG stored on disk. Converting a JPEG to PNG can expand it beyond that budget. The writer limits the local file to 528 MiB to accommodate up to 256 MiB of pixels, a filter byte per scanline and framing. PNG validation still enforces the 256 MiB pixel limit. A successful write of more than 64 MiB does not imply that the watcher will recapture it.
 
 Native watcher and clipboard writer tasks retain their application-lifetime ownership and executor placement. Background history work does not introduce a new shutdown protocol. A shutdown redesign must account for the blocking native watcher and in-flight writes separately.
+
+### History paging and retention
+
+For the design trade-offs and migration examples, see [history pagination](history-pagination.md).
 
 The [repository history query](../crates/ropy-core/src/repository/history.rs) builds an in-memory directory from the existing time index and favorite IDs once per data version. No table, encoding or database version changes. Pinned records come first. Within each group, full capture time and then ID sort descending. Unpinned favorites stay in time order. The query resolves millisecond ties before splitting a page and carries any remaining ordered IDs in the cursor.
 
