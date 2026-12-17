@@ -10,3 +10,5 @@ pub mod config;
 pub mod repository;
 /// Literal history search and independent content/favorite filters.
 pub mod search;
+
+pub use atomic_write::write_atomic;

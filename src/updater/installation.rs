@@ -1,6 +1,9 @@
 //! Installation ownership and update artifact selection.
 
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Installation {
@@ -19,7 +22,28 @@ impl Installation {
     }
 
     pub(crate) fn detect(exe: &Path) -> Self {
-        Self::detect_with_caskrooms(exe, &Self::default_caskroom_roots())
+        Self::detect_for_executable(
+            exe,
+            &Self::default_caskroom_roots(),
+            cfg!(target_os = "macos"),
+        )
+    }
+
+    fn detect_for_executable(
+        exe: &Path,
+        caskroom_roots: &[PathBuf],
+        detect_macos_bundles: bool,
+    ) -> Self {
+        let raw = Self::detect_with_options(exe, caskroom_roots, detect_macos_bundles);
+        if raw == Self::Managed {
+            return Self::Managed;
+        }
+        if let Ok(canonical) = std::fs::canonicalize(exe)
+            && canonical != exe
+        {
+            return Self::detect_with_options(&canonical, caskroom_roots, detect_macos_bundles);
+        }
+        raw
     }
 
     #[cfg(target_os = "macos")]
@@ -42,7 +66,11 @@ impl Installation {
         Vec::new()
     }
 
-    fn detect_with_caskrooms(exe: &Path, caskroom_roots: &[PathBuf]) -> Self {
+    fn detect_with_options(
+        exe: &Path,
+        caskroom_roots: &[PathBuf],
+        detect_macos_bundles: bool,
+    ) -> Self {
         if exe
             .parent()
             .is_some_and(|parent| parent.join(".ropy-managed").exists())
@@ -64,10 +92,7 @@ impl Installation {
         {
             return Self::Managed;
         }
-        if let Some(bundle) = exe
-            .ancestors()
-            .find(|path| path.extension().is_some_and(|ext| ext == "app"))
-        {
+        if detect_macos_bundles && let Some(bundle) = macos_bundle_root(exe) {
             // Package publishers can opt out when their bundle lives outside
             // the package manager's own installation prefix.
             if bundle.join("Contents/.ropy-managed").exists()
@@ -100,7 +125,9 @@ impl Installation {
                 for entry in entries.flatten() {
                     let path = entry.path();
                     let is_app_link = entry.file_type().is_ok_and(|ft| ft.is_symlink())
-                        && path.extension().is_some_and(|ext| ext == "app");
+                        && path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"));
                     if is_app_link
                         && std::fs::canonicalize(&path)
                             .is_ok_and(|target| target == canonical_bundle)
@@ -125,9 +152,26 @@ impl Installation {
     }
 }
 
+fn macos_bundle_root(exe: &Path) -> Option<&Path> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name() != Some(OsStr::new("MacOS")) {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name() != Some(OsStr::new("Contents")) {
+        return None;
+    }
+    let bundle = contents_dir.parent()?;
+    bundle
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        .then_some(bundle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[rstest::rstest]
     #[case("C:\\Users\\me\\scoop\\apps\\ropy\\0.5.6\\ropy.exe")]
     #[case("/opt/homebrew/Cellar/ropy/0.5.6/bin/ropy")]
@@ -135,6 +179,7 @@ mod tests {
     fn test_installation_managed_path_rejects_replacement(#[case] path: &str) {
         assert!(Installation::detect(Path::new(path)).target().is_err());
     }
+
     #[test]
     fn test_installation_external_marker_blocks_custom_prefix() -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -150,7 +195,8 @@ mod tests {
         let contents = dir.path().join("Ropy.app/Contents");
         std::fs::create_dir_all(contents.join("MacOS"))?;
         std::fs::write(contents.join(".ropy-managed"), b"")?;
-        let installation = Installation::detect(&contents.join("MacOS/ropy"));
+        let installation =
+            Installation::detect_with_options(&contents.join("MacOS/ropy"), &[], true);
         assert_eq!(installation, Installation::Managed);
         assert!(installation.target().is_err());
         Ok(())
@@ -161,8 +207,78 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let bundle = dir.path().join("Ropy.app");
         assert_eq!(
-            Installation::detect(&bundle.join("Contents/MacOS/ropy")),
+            Installation::detect_with_options(&bundle.join("Contents/MacOS/ropy"), &[], true),
             Installation::Bundle(bundle)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_installation_macos_case_insensitive_app_bundle_targets_whole_app() -> std::io::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let bundle = dir.path().join("Ropy.APP");
+        assert_eq!(
+            Installation::detect_with_options(&bundle.join("Contents/MacOS/ropy"), &[], true),
+            Installation::Bundle(bundle)
+        );
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    #[case("work.app/bin/ropy")]
+    #[case("work.app/ropy")]
+    #[case("Ropy.app/Contents/MacOS/sub/ropy")]
+    fn test_installation_macos_non_bundle_app_ancestor_stays_standalone(
+        #[case] relative: &str,
+    ) -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join(relative);
+        assert_eq!(
+            Installation::detect_with_options(&exe, &[], true),
+            Installation::Standalone(exe)
+        );
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    #[case("work.app/ropy")]
+    #[case("Ropy.app/Contents/MacOS/ropy")]
+    fn test_installation_non_macos_app_directory_stays_standalone(
+        #[case] relative: &str,
+    ) -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join(relative);
+        assert_eq!(
+            Installation::detect_with_options(&exe, &[], false),
+            Installation::Standalone(exe)
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[rstest::rstest]
+    #[case("Cellar/ropy/0.8.0/bin/ropy")]
+    #[case("nix/store/012345-ropy/bin/ropy")]
+    fn test_installation_symlinked_managed_binary_resolves_to_managed(
+        #[case] managed_relative: &str,
+    ) -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let real_exe = dir.path().join(managed_relative);
+        let Some(real_parent) = real_exe.parent() else {
+            return Err(std::io::Error::other("missing test parent"));
+        };
+        std::fs::create_dir_all(real_parent)?;
+        std::fs::write(&real_exe, b"")?;
+
+        let bin_dir = dir.path().join("local/bin");
+        std::fs::create_dir_all(&bin_dir)?;
+        let link = bin_dir.join("ropy");
+        std::os::unix::fs::symlink(&real_exe, &link)?;
+
+        assert_eq!(
+            Installation::detect_for_executable(&link, &[], false),
+            Installation::Managed
         );
         Ok(())
     }
@@ -181,7 +297,7 @@ mod tests {
         std::fs::create_dir_all(&version_dir)?;
         std::os::unix::fs::symlink(&bundle, version_dir.join("Ropy.app"))?;
 
-        let installation = Installation::detect_with_caskrooms(&exe, &[caskroom]);
+        let installation = Installation::detect_with_options(&exe, &[caskroom], true);
         assert_eq!(installation, Installation::Managed);
         assert!(installation.target().is_err());
         Ok(())
@@ -205,7 +321,7 @@ mod tests {
         std::os::unix::fs::symlink(&managed_bundle, version_dir.join("Ropy.app"))?;
 
         assert_eq!(
-            Installation::detect_with_caskrooms(&standalone_exe, &[caskroom]),
+            Installation::detect_with_options(&standalone_exe, &[caskroom], true),
             Installation::Bundle(standalone_bundle)
         );
         Ok(())

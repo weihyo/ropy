@@ -312,15 +312,19 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         query: &HistoryQuery,
         id: u64,
     ) -> Result<bool, RepositoryError> {
-        let version = self.history_version();
-        if query.favorites_only && !self.history_directory()?.favorites.contains(&id) {
+        let key = id.to_be_bytes();
+        let bytes = {
+            let _operation = self.lock_operation();
+            if query.favorites_only && self.favorites.get(&key)?.is_none() {
+                return Ok(false);
+            }
+            self.records.get(&key)?
+        };
+        let Some(record) = bytes.and_then(|bytes| Self::decode_record(id, &bytes)) else {
             return Ok(false);
-        }
+        };
         let matcher = Matcher::new(&query.text, query.filter, query.options);
-        Ok(self
-            .read_batch(version, std::iter::once(id))?
-            .first()
-            .is_some_and(|record| matcher.matches(record)))
+        Ok(matcher.matches(&record))
     }
 
     /// Reuse a page of offscreen matches from the same query after insertions.

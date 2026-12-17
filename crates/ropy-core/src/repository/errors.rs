@@ -5,7 +5,7 @@
 pub enum RepositoryError {
     /// An image or rich-text payload file could not be persisted.
     #[error("Payload sidecar write failed: {0}")]
-    Sidecar(#[from] std::io::Error),
+    Sidecar(#[source] std::io::Error),
     /// The platform has no usable application data directory.
     #[error("Data directory not found")]
     DataDirNotFound,

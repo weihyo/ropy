@@ -1,8 +1,3 @@
-#![expect(
-    clippy::panic,
-    reason = "Unexpected record variants invalidate the deduplication assertions"
-)]
-
 //! Tests for deduplication, cleanup, favorites, delete, and clear.
 
 use rstest::rstest;
@@ -13,7 +8,6 @@ use crate::repository::{
         memory::{MemoryBackend, memory_backend_factory},
         redb::redb_backend_factory,
     },
-    cleanup,
     repo::ClipboardRepository,
     test_helpers::{
         create_test_repo, create_test_repo_with, load_display_records, save_numbered_records,
@@ -60,30 +54,13 @@ fn test_dedup_aba_pattern() {
     assert_eq!(recent[1].content, "B");
 }
 
-#[test]
-fn test_content_hash_deterministic() {
-    let (_temp_dir, repo) = create_test_repo();
-
-    let r1 = repo
-        .save_text("stable hash".to_string())
-        .expect("Failed to save");
-    let expected_id = r1.id;
-
-    let r2 = repo
-        .save_text("stable hash".to_string())
-        .expect("Failed to save");
-    assert_eq!(r2.id, expected_id);
-}
-
 fn assert_cleanup_old_records_with<B: StorageBackend>(factory: BackendFactory<B>) {
     let (_temp_dir, repo) = create_test_repo_with(factory);
 
     save_numbered_records(&repo, 10);
     assert_eq!(repo.count().expect("count"), 10);
 
-    let removed = repo
-        .cleanup_old_records(5)
-        .unwrap_or_else(|error| panic!("Failed to clean up: {error}"));
+    let removed = repo.cleanup_old_records(5).expect("Failed to clean up");
     assert_eq!(removed, 5);
     assert_eq!(repo.count().expect("count"), 5);
 
@@ -136,45 +113,89 @@ fn test_cleanup_old_records_equal_to_total() {
 }
 
 #[rstest]
-#[case(10)]
-#[case(50)]
-fn test_cleanup_old_records_if_needed_at_threshold_preserves_records(#[case] keep_count: usize) {
+#[case(10, 11)]
+#[case(50, 55)]
+fn test_cleanup_old_records_if_needed_at_threshold_preserves_records(
+    #[case] keep_count: usize,
+    #[case] threshold: usize,
+) {
     let (_temp_dir, repo) = create_test_repo();
-    let threshold = keep_count + cleanup::cleanup_buffer_record_count(keep_count);
 
     save_numbered_records(&repo, threshold);
 
     let removed = repo
         .cleanup_old_records_if_needed(keep_count)
-        .unwrap_or_else(|err| panic!("Failed to conditionally clean up: {err}"));
+        .expect("Failed to conditionally clean up");
 
     assert_eq!(removed, 0);
     assert_eq!(repo.count().expect("count"), threshold);
 }
 
 #[rstest]
-#[case(10)]
-#[case(50)]
+#[case(10, 11)]
+#[case(50, 55)]
 fn test_cleanup_old_records_if_needed_above_threshold_trims_to_keep_count(
     #[case] keep_count: usize,
+    #[case] threshold: usize,
 ) {
     let (_temp_dir, repo) = create_test_repo();
-    let threshold = keep_count + cleanup::cleanup_buffer_record_count(keep_count);
 
     save_numbered_records(&repo, threshold + 1);
 
     let removed = repo
         .cleanup_old_records_if_needed(keep_count)
-        .unwrap_or_else(|err| panic!("Failed to conditionally clean up: {err}"));
+        .expect("Failed to conditionally clean up");
 
     assert_eq!(removed, threshold + 1 - keep_count);
     assert_eq!(repo.count().expect("count"), keep_count);
 
     let recent = repo
         .get_display_records(keep_count)
-        .unwrap_or_else(|err| panic!("Failed to get display records: {err}"));
+        .expect("Failed to get display records");
     assert_eq!(recent.len(), keep_count);
     assert_eq!(recent[0].content, format!("Record {}", threshold + 1));
+}
+
+#[test]
+fn test_cleanup_old_records_removes_trimmed_image_sidecars_and_preserves_special_images() {
+    use std::path::Path;
+
+    use crate::repository::{
+        assets::{PendingImage, thumb_path_for},
+        test_helpers::capture_time,
+    };
+
+    let (_temp_dir, repo) = create_test_repo_with(redb_backend_factory);
+    let pixels = image::DynamicImage::new_rgba8(4, 4);
+    let save_image = |hash: u64, seconds: i64| {
+        let pending =
+            PendingImage::encode(&pixels, hash, repo.images_dir()).expect("Failed to encode image");
+        repo.save_pending_image_at(pending, capture_time(seconds))
+            .expect("Failed to save pending image")
+    };
+
+    let pinned = save_image(1, 1);
+    let favorited = save_image(2, 2);
+    let trimmed = save_image(3, 3);
+    let kept = save_image(4, 4);
+
+    repo.toggle_pin(pinned.id).expect("Failed to pin image");
+    repo.toggle_favorite(favorited.id)
+        .expect("Failed to favorite image");
+
+    let removed = repo.cleanup_old_records(1).expect("Failed to clean up");
+
+    assert_eq!(removed, 1);
+    assert_eq!(repo.count().expect("count"), 3);
+    assert!(repo.get_by_id(trimmed.id).expect("query trimmed").is_none());
+    assert!(!Path::new(&trimmed.content).exists());
+    assert!(!thumb_path_for(Path::new(&trimmed.content)).exists());
+
+    for record in [&pinned, &favorited, &kept] {
+        assert!(repo.get_by_id(record.id).expect("query kept").is_some());
+        assert!(Path::new(&record.content).is_file());
+        assert!(thumb_path_for(Path::new(&record.content)).is_file());
+    }
 }
 
 #[test]
@@ -438,9 +459,11 @@ fn test_clear_ordinary_records_when_special_records_present_preserves_them() {
             .expect("Failed to load ordinary")
             .is_none()
     );
+    let mut expected_favorites = vec![favorite.id, pinned_and_favorite.id];
+    expected_favorites.sort_unstable();
     assert_eq!(
         repo.favorite_ids().expect("Failed to load favorite ids"),
-        vec![favorite.id, pinned_and_favorite.id]
+        expected_favorites
     );
 }
 

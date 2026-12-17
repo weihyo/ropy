@@ -77,12 +77,6 @@ pub fn deserialize_file_paths(content: &str) -> Vec<String> {
     )
 }
 
-/// Hash the normalized JSON file list for capture deduplication.
-#[must_use]
-pub fn hash_file_paths(paths: &[String]) -> u64 {
-    serialize_file_paths(paths).map_or_default(|serialized| seahash::hash(serialized.as_bytes()))
-}
-
 #[cfg(test)]
 #[expect(
     clippy::panic,
@@ -194,13 +188,5 @@ mod tests {
         let deserialized = deserialize_file_paths("/tmp/legacy.txt");
 
         assert_eq!(deserialized, vec!["/tmp/legacy.txt"]);
-    }
-
-    #[test]
-    fn test_hash_file_paths_is_stable_for_equivalent_normalized_inputs() {
-        let hash_a = hash_file_paths(&["file:///tmp/demo%20file.txt".to_string()]);
-        let hash_b = hash_file_paths(&["/tmp/demo file.txt".to_string()]);
-
-        assert_eq!(hash_a, hash_b);
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! Provides JSON logging with daily rolling files.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tracing_subscriber::fmt;
 
@@ -13,10 +13,7 @@ pub(crate) struct LoggingGuard {
 }
 
 fn default_log_dir() -> PathBuf {
-    let base = Settings::config_dir()
-        .ok()
-        .or_else(|| dirs::config_dir().map(|dir| dir.join("ropy")))
-        .unwrap_or_else(|| std::env::temp_dir().join("ropy"));
+    let base = Settings::config_dir().unwrap_or_else(|_| std::env::temp_dir().join("ropy"));
 
     base.join("logs")
 }
@@ -45,6 +42,13 @@ pub(crate) fn with_stderr_logging<R>(operation: impl FnOnce() -> R) -> R {
     tracing::subscriber::with_default(build_file_subscriber(std::io::stderr), operation)
 }
 
+fn install_stdout_fallback(err: &dyn std::fmt::Display, log_dir: &Path, message: &str) {
+    let subscriber = build_file_subscriber(std::io::stdout);
+    if tracing::subscriber::set_global_default(subscriber).is_ok() {
+        tracing::warn!(%err, path = %log_dir.display(), "{message}");
+    }
+}
+
 /// Initialize JSON logging.
 ///
 /// - Enabled by default
@@ -59,10 +63,11 @@ pub(crate) fn init() -> Option<LoggingGuard> {
 
     let log_dir = default_log_dir();
     if let Err(err) = std::fs::create_dir_all(&log_dir) {
-        let subscriber = build_file_subscriber(std::io::stdout);
-        if tracing::subscriber::set_global_default(subscriber).is_ok() {
-            tracing::warn!(%err, path = %log_dir.display(), "failed to create log directory; falling back to stdout");
-        }
+        install_stdout_fallback(
+            &err,
+            &log_dir,
+            "failed to create log directory; falling back to stdout",
+        );
         return None;
     }
 
@@ -75,10 +80,11 @@ pub(crate) fn init() -> Option<LoggingGuard> {
     {
         Ok(appender) => appender,
         Err(err) => {
-            let subscriber = build_file_subscriber(std::io::stdout);
-            if tracing::subscriber::set_global_default(subscriber).is_ok() {
-                tracing::warn!(%err, path = %log_dir.display(), "failed to create rolling file appender; falling back to stdout");
-            }
+            install_stdout_fallback(
+                &err,
+                &log_dir,
+                "failed to create rolling file appender; falling back to stdout",
+            );
             return None;
         }
     };
@@ -139,6 +145,12 @@ mod tests {
     #[test]
     fn test_default_log_dir_is_stable() {
         let dir = default_log_dir();
+        assert_eq!(dir, default_log_dir());
         assert!(dir.ends_with("logs"));
+        let expected = Settings::config_dir().ok().map_or_else(
+            || std::env::temp_dir().join("ropy").join("logs"),
+            |config_dir| config_dir.join("logs"),
+        );
+        assert_eq!(dir, expected);
     }
 }

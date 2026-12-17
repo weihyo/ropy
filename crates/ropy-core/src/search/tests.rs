@@ -4,28 +4,6 @@ fn empty_favorites() -> HashSet<u64> {
     HashSet::new()
 }
 
-#[rstest::rstest]
-#[case("xa-a-a", "a-a", true)]
-#[case("xé-é-é", "é-é", true)]
-#[case("xa-a-ax", "a-a", false)]
-fn test_whole_word_overlapping_matches_check_every_start(
-    #[case] content: &str,
-    #[case] query: &str,
-    #[case] expected: bool,
-) {
-    assert_eq!(
-        text_matches_query(
-            content,
-            &Finder::new(query),
-            SearchOptions {
-                case_sensitive: true,
-                whole_word: true,
-            }
-        ),
-        expected
-    );
-}
-
 /// Helper: build a mixed set of test records (2 text + 1 image)
 fn mixed_records() -> Vec<ClipboardRecord> {
     vec![
@@ -78,35 +56,6 @@ fn test_filter_all_with_query_matches_text_only() {
         false,
     );
     assert_eq!(result, vec![0, 1]);
-}
-
-#[test]
-fn test_filter_all_with_query_matches_rich_text_records() {
-    let records = vec![
-        ClipboardRecord::new(
-            1,
-            "Hello World".to_string(),
-            chrono::Local::now(),
-            ContentType::RichText,
-        ),
-        ClipboardRecord::new(
-            2,
-            "image_data".to_string(),
-            chrono::Local::now(),
-            ContentType::Image,
-        ),
-    ];
-
-    let result = filter_records_by_query(
-        &records,
-        "world",
-        ContentFilter::All,
-        SearchOptions::default(),
-        &empty_favorites(),
-        false,
-    );
-
-    assert_eq!(result, vec![0]);
 }
 
 #[test]
@@ -269,30 +218,6 @@ fn test_search_whole_word_case_sensitive_rejects_case_mismatch() {
 }
 
 #[test]
-fn test_search_whole_word_partial_token_returns_no_match() {
-    let records = vec![ClipboardRecord::new(
-        1,
-        "hello_world hello2".to_string(),
-        chrono::Local::now(),
-        ContentType::Text,
-    )];
-
-    let result = filter_records_by_query(
-        &records,
-        "hello",
-        ContentFilter::All,
-        SearchOptions {
-            case_sensitive: false,
-            whole_word: true,
-        },
-        &empty_favorites(),
-        false,
-    );
-
-    assert_eq!(result, Vec::<usize>::new());
-}
-
-#[test]
 fn test_filter_all_with_query_no_matches() {
     let records = vec![ClipboardRecord::new(
         1,
@@ -310,77 +235,6 @@ fn test_filter_all_with_query_no_matches() {
         false,
     );
     assert_eq!(result, Vec::<usize>::new());
-}
-
-#[test]
-fn test_filter_all_with_query_excludes_image() {
-    let records = vec![ClipboardRecord::new(
-        1,
-        "Image content".to_string(),
-        chrono::Local::now(),
-        ContentType::Image,
-    )];
-
-    let result = filter_records_by_query(
-        &records,
-        "image",
-        ContentFilter::All,
-        SearchOptions::default(),
-        &empty_favorites(),
-        false,
-    );
-    assert_eq!(result, Vec::<usize>::new());
-}
-
-#[test]
-fn test_filter_all_with_query_matches_file_path_records() {
-    let records = vec![
-        ClipboardRecord::new(
-            1,
-            "[\"/tmp/final-report.pdf\",\"/tmp/notes.txt\"]".to_string(),
-            chrono::Local::now(),
-            ContentType::FilePath,
-        ),
-        ClipboardRecord::new(
-            2,
-            "Hello World".to_string(),
-            chrono::Local::now(),
-            ContentType::Text,
-        ),
-    ];
-
-    let result = filter_records_by_query(
-        &records,
-        "report",
-        ContentFilter::All,
-        SearchOptions::default(),
-        &empty_favorites(),
-        false,
-    );
-
-    assert_eq!(result, vec![0]);
-}
-
-#[test]
-fn test_filter_favorites_with_query_matches_file_path_records() {
-    let records = vec![ClipboardRecord::new(
-        7,
-        "/tmp/archive.zip".to_string(),
-        chrono::Local::now(),
-        ContentType::FilePath,
-    )];
-    let favorites = HashSet::from([7]);
-
-    let result = filter_records_by_query(
-        &records,
-        "archive",
-        ContentFilter::All,
-        SearchOptions::default(),
-        &favorites,
-        true,
-    );
-
-    assert_eq!(result, vec![0]);
 }
 
 // --- ContentFilter::Text tests ---

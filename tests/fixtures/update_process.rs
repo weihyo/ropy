@@ -17,9 +17,18 @@ fn main() {
             assert!(child.try_wait().unwrap().is_none(), "helper exited before ready");
             if fs::read_to_string(root.join("ready")).is_ok_and(|pid| pid == child.id().to_string()) {
                 fs::write(root.join("parent-ready"), "ready").unwrap();
-                while !root.join("exit-parent").exists() && Instant::now() < deadline {
+                let exit_deadline = Instant::now() + Duration::from_secs(15);
+                while !root.join("exit-parent").exists() && Instant::now() < exit_deadline {
                     thread::sleep(Duration::from_millis(20));
                 }
+                if !root.join("exit-parent").exists() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                assert!(
+                    root.join("exit-parent").exists(),
+                    "timed out waiting for exit-parent"
+                );
                 // Keep the pipe alive until exit; the helper must wait for this process.
                 std::process::exit(0);
             }

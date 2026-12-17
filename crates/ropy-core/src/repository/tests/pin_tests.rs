@@ -114,3 +114,32 @@ fn test_toggle_pin_repeatedly_updates_persisted_state() {
         .expect("Should exist");
     assert!(pinned_again.pinned);
 }
+
+#[test]
+fn test_unpin_restores_chronological_order_and_cleanup_eligibility() {
+    let (_temp_dir, repo) = create_test_repo();
+
+    let oldest = save_text_at(&repo, "Oldest", 1);
+    let middle = save_text_at(&repo, "Middle", 2);
+    let newest = save_text_at(&repo, "Newest", 3);
+
+    repo.toggle_pin(oldest.id).expect("Failed to pin oldest");
+    let pinned_order: Vec<u64> = load_display_records(&repo, 10)
+        .into_iter()
+        .map(|record| record.id)
+        .collect();
+    assert_eq!(pinned_order, vec![oldest.id, newest.id, middle.id]);
+
+    repo.toggle_pin(oldest.id).expect("Failed to unpin oldest");
+    let unpinned_order: Vec<u64> = load_display_records(&repo, 10)
+        .into_iter()
+        .map(|record| record.id)
+        .collect();
+    assert_eq!(unpinned_order, vec![newest.id, middle.id, oldest.id]);
+
+    let removed = repo.cleanup_old_records(2).expect("Failed to clean up");
+    assert_eq!(removed, 1);
+    assert!(repo.get_by_id(oldest.id).expect("query oldest").is_none());
+    assert!(repo.get_by_id(middle.id).expect("query middle").is_some());
+    assert!(repo.get_by_id(newest.id).expect("query newest").is_some());
+}

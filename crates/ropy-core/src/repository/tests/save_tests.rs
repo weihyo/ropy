@@ -1,8 +1,3 @@
-#![expect(
-    clippy::panic,
-    reason = "Unexpected payload variants must fail the save round trip"
-)]
-
 //! Tests for `save*` paths: text, files, images, rich-text, and serialization
 //! round-trips.
 
@@ -57,6 +52,26 @@ fn test_pending_image_partial_install_failure_removes_new_payload() {
     assert_eq!(std::fs::read_dir(repo.images_dir()).unwrap().count(), 0);
 }
 
+#[test]
+fn test_pending_image_new_record_failed_commit_removes_installed_image_and_thumbnail() {
+    let (_dir, repo) = create_test_repo_with(memory_backend_factory);
+    let pending =
+        PendingImage::encode(&image::DynamicImage::new_rgba8(2, 3), 99, repo.images_dir())
+            .expect("encode pending image");
+    repo.backend.fail_next_batch();
+
+    assert!(repo.save_pending_image(pending).is_err());
+    assert_eq!(repo.count().expect("count"), 0);
+    assert!(!repo.images_dir().join("99.png").exists());
+    assert!(!repo.images_dir().join("99_thumb.png").exists());
+    assert_eq!(
+        std::fs::read_dir(repo.images_dir())
+            .expect("list images dir")
+            .count(),
+        0
+    );
+}
+
 #[rstest::rstest]
 #[case(false)]
 #[case(true)]
@@ -104,14 +119,14 @@ fn assert_save_and_get_text_with<B: StorageBackend>(factory: BackendFactory<B>) 
 
     let record = repo
         .save_text("Hello, World!".to_string())
-        .unwrap_or_else(|error| panic!("Failed to save: {error}"));
+        .expect("Failed to save");
     assert_eq!(record.content, "Hello, World!");
     assert_eq!(record.content_type, ContentType::Text);
 
     let retrieved = repo
         .get_by_id(record.id)
-        .unwrap_or_else(|error| panic!("Failed to get by id: {error}"))
-        .unwrap_or_else(|| panic!("Record not found"));
+        .expect("Failed to get by id")
+        .expect("Record not found");
     assert_eq!(retrieved.content, "Hello, World!");
 }
 
@@ -263,6 +278,18 @@ fn test_repository_save_files_when_equivalent_inputs_reuses_existing_record() {
     assert_eq!(repo.count().expect("count"), 1);
 }
 
+#[rstest::rstest]
+#[case(&[])]
+#[case(&["", "   ", "\t"])]
+#[case(&["file://server/share/report.txt", "file://localhost"])]
+fn test_repository_save_files_rejects_empty_or_unusable_inputs(#[case] inputs: &[&str]) {
+    let (_temp_dir, repo) = create_test_repo();
+    let paths: Vec<String> = inputs.iter().copied().map(str::to_owned).collect();
+
+    assert!(repo.save_files(&paths).is_err());
+    assert_eq!(repo.count().expect("count"), 0);
+}
+
 #[test]
 fn test_save_image_from_path_basic() {
     let (_temp_dir, repo) = create_test_repo();
@@ -284,18 +311,16 @@ fn test_save_image_from_path_basic() {
     assert_eq!(record.id, hash);
 }
 
-#[rstest::rstest]
-#[case(1, 2)]
-#[case(2, 1)]
-fn test_save_image_from_path_dedup_keeps_latest_timestamp(
-    #[case] first_time: i64,
-    #[case] second_time: i64,
+fn assert_save_image_from_path_dedup_keeps_latest_timestamp<B: StorageBackend>(
+    factory: BackendFactory<B>,
+    first_time: i64,
+    second_time: i64,
 ) {
-    let (_temp_dir, repo) = create_test_repo();
-    let images = tempfile::tempdir().expect("Failed to create image fixtures");
+    let (_temp_dir, repo) = create_test_repo_with(factory);
+    std::fs::create_dir_all(repo.images_dir()).expect("Failed to create images dir");
 
-    let path1 = images.path().join("image1.png");
-    let path2 = images.path().join("image2.png");
+    let path1 = repo.images_dir().join("image1.png");
+    let path2 = repo.images_dir().join("image2.png");
     let thumb1 = thumb_path_for(&path1);
     let thumb2 = thumb_path_for(&path2);
     for path in [&path1, &path2, &thumb1, &thumb2] {
@@ -337,6 +362,68 @@ fn test_save_image_from_path_dedup_keeps_latest_timestamp(
     assert!(!thumb2.exists());
 }
 
+#[rstest::rstest]
+#[case(1, 2)]
+#[case(2, 1)]
+fn test_save_image_from_path_dedup_keeps_latest_timestamp_memory(
+    #[case] first_time: i64,
+    #[case] second_time: i64,
+) {
+    assert_save_image_from_path_dedup_keeps_latest_timestamp(
+        memory_backend_factory,
+        first_time,
+        second_time,
+    );
+}
+
+#[rstest::rstest]
+#[case(1, 2)]
+#[case(2, 1)]
+fn test_save_image_from_path_dedup_keeps_latest_timestamp_redb(
+    #[case] first_time: i64,
+    #[case] second_time: i64,
+) {
+    assert_save_image_from_path_dedup_keeps_latest_timestamp(
+        redb_backend_factory,
+        first_time,
+        second_time,
+    );
+}
+
+#[test]
+fn test_save_image_from_path_redb_dedup_preserves_unowned_external_duplicate() {
+    let (_temp_dir, repo) = create_test_repo_with(redb_backend_factory);
+    let external_dir = tempfile::tempdir().expect("Failed to create external dir");
+
+    let owned = repo.images_dir().join("owned.png");
+    let owned_thumb = thumb_path_for(&owned);
+    let external = external_dir.path().join("external.png");
+    let external_thumb = thumb_path_for(&external);
+    for path in [&owned, &owned_thumb, &external, &external_thumb] {
+        std::fs::write(path, b"image fixture").expect("Failed to write image fixture");
+    }
+    let hash = 54321_u64;
+
+    let first = repo
+        .save_image_from_path_with_clock(owned.to_string_lossy().into_owned(), hash, || {
+            capture_time(1)
+        })
+        .expect("Failed to save owned image");
+    let second = repo
+        .save_image_from_path_with_clock(external.to_string_lossy().into_owned(), hash, || {
+            capture_time(2)
+        })
+        .expect("Failed to deduplicate against external image");
+
+    assert_eq!(second.id, first.id);
+    assert_eq!(second.content, first.content);
+    assert_eq!(second.created_at, capture_time(2));
+    assert!(owned.exists());
+    assert!(owned_thumb.exists());
+    assert!(external.exists());
+    assert!(external_thumb.exists());
+}
+
 #[test]
 fn test_save_after_clear() {
     let (_temp_dir, repo) = create_test_repo();
@@ -353,30 +440,78 @@ fn test_save_after_clear() {
 }
 
 #[test]
-fn test_binary_serialization_round_trip() {
-    use crate::repository::{backend::KvTree, test_helpers::load_display_records};
+fn test_binary_serialization_frozen_wire_format_deserializes() {
+    use crate::repository::{
+        backend::KvTree, models::RichTextMeta, test_helpers::load_display_records,
+    };
 
     let (_temp_dir, repo) = create_test_repo();
-    let now = capture_time(0);
-    let record = ClipboardRecord {
-        id: 1000_u64,
-        content: "binary record".to_string(),
-        created_at: now,
-        content_type: ContentType::Text,
-        pinned: false,
-        rich_text_meta: None,
-    };
-    let key = 1000_u64.to_be_bytes();
-    let value = postcard::to_allocvec(&record).expect("failed to serialize");
-    repo.records.insert(&key, &value).expect("failed to insert");
+    let expected_time = capture_time(0);
+    // Frozen postcard v1 bytes:
+    // id = 1000 (LEB128 0xe8, 0x07), content = "binary record" (len 13),
+    // created_at = "2023-11-14T22:13:20Z" (len 20), content_type = Text (0),
+    // pinned = false (0), rich_text_meta = None (0).
+    let frozen = [
+        [0xe8_u8, 0x07, 13].as_slice(),
+        b"binary record",
+        &[20],
+        b"2023-11-14T22:13:20Z",
+        &[0, 0, 0],
+    ]
+    .concat();
 
-    repo.time_index
-        .insert_raw(now.timestamp_millis(), 1000, false, &ContentType::Text);
+    repo.records
+        .insert(&1000_u64.to_be_bytes(), &frozen)
+        .expect("failed to insert");
+    repo.time_index.insert_raw(
+        expected_time.timestamp_millis(),
+        1000,
+        false,
+        &ContentType::Text,
+    );
 
     let records = load_display_records(&repo, 10);
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].content, "binary record");
-    assert!(!records[0].pinned);
+    assert_eq!(
+        records,
+        [ClipboardRecord {
+            id: 1000,
+            content: "binary record".to_string(),
+            created_at: expected_time,
+            content_type: ContentType::Text,
+            pinned: false,
+            rich_text_meta: None,
+        }]
+    );
+
+    // Also verify pinned + RichText + Some(RichTextMeta) wire layout.
+    let rich_frozen = [
+        [42_u8, 2].as_slice(),
+        b"hi",
+        &[20],
+        b"2023-11-14T22:13:20Z",
+        &[3, 1, 1, 1, 7],
+        b"/a.html",
+        &[0],
+    ]
+    .concat();
+
+    repo.records
+        .insert(&42_u64.to_be_bytes(), &rich_frozen)
+        .expect("failed to insert rich record");
+    assert_eq!(
+        repo.get_by_id(42).expect("read frozen rich record"),
+        Some(ClipboardRecord {
+            id: 42,
+            content: "hi".to_string(),
+            created_at: expected_time,
+            content_type: ContentType::RichText,
+            pinned: true,
+            rich_text_meta: Some(RichTextMeta {
+                html_path: Some("/a.html".to_string()),
+                rtf_path: None,
+            }),
+        })
+    );
 }
 
 #[test]

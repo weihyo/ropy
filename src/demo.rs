@@ -113,9 +113,11 @@ fn launch(
     Err(LaunchError::DriverRequest.into())
 }
 
-pub(crate) fn try_run(args: &[OsString]) -> Result<bool, Box<dyn std::error::Error>> {
-    let transport = std::env::var_os("GPUI_KIT_DRIVER");
-    match launch(args, transport.as_deref())? {
+fn run_with_transport(
+    args: &[OsString],
+    transport: Option<&OsStr>,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    match launch(args, transport)? {
         Launch::Other => return Ok(false),
         Launch::PromoPreview(command) => {
             command.run()?;
@@ -131,6 +133,11 @@ pub(crate) fn try_run(args: &[OsString]) -> Result<bool, Box<dyn std::error::Err
     }
     #[cfg(not(all(feature = "demo", debug_assertions)))]
     Err(LaunchError::DemoUnavailable.into())
+}
+
+pub(crate) fn try_run(args: &[OsString]) -> Result<bool, Box<dyn std::error::Error>> {
+    let transport = std::env::var_os("GPUI_KIT_DRIVER");
+    run_with_transport(args, transport.as_deref())
 }
 
 pub(crate) fn init_fixture(cx: &mut App) {
@@ -170,6 +177,7 @@ mod tests {
                 "grid.png",
             ],
             &["--promo-preview", "invalid", "en", "ready"],
+            &["--compose-promo", "--hero", "out", "list", "grid"],
             &["--compose-promo", "out", "a", "b", "c", "d"],
             &["--demo", "--smoke"],
         ] {
@@ -213,9 +221,14 @@ mod tests {
             vec!["--show".into(), "--demo".into()],
             vec!["--demo".into(), "--bench-memory".into()],
         ] {
-            assert!(try_run(&args).is_err());
+            assert!(matches!(launch(&args, None), Ok(Launch::Demo)), "{args:?}");
+            assert!(run_with_transport(&args, None).is_err(), "{args:?}");
         }
         #[cfg(not(all(feature = "demo", debug_assertions)))]
-        assert!(try_run(&["--demo".into()]).is_err());
+        {
+            let demo = [OsString::from("--demo")];
+            assert!(matches!(launch(&demo, None), Ok(Launch::Demo)));
+            assert!(run_with_transport(&demo, None).is_err());
+        }
     }
 }

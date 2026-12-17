@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - Check both stable and prerelease updates against static GitHub Pages manifests instead of the rate-limited GitHub API.
 - Raise built-in theme text contrast to meet WCAG AA, keep highlighted list and status text opaque at reduced window opacity, and refine Japanese tray and settings labels.
+- Run clipboard watching on a dedicated background thread and flush buffered log entries on shutdown and startup failures.
 
 ### Bug fixes
 
@@ -17,6 +18,9 @@ All notable changes to this project will be documented in this file.
 - Fall back to plain text when clipboard file, HTML or RTF payloads are malformed, unsupported or too large instead of discarding the copy.
 - Cancel activation-hotkey recording on focus loss, dismiss hover previews when switching panels or opening confirmation dialogs, and close confirmation dialogs on Escape without hiding the board.
 - Guard user theme writes during settings recovery, ignore duplicate or default shortcut overrides during recording, and keep Wayland hotkey and theme saves synchronized across transient popups.
+- Self-updates now create a fresh helper executable for repeat installs, handle read-only update files and acknowledged backups cleanly, avoid flashing a console window on Windows, and report HTTP 429 rate limits and download failures accurately.
+- Package-managed update detection now resolves symlinked macOS binaries and restricts `.app` bundle detection to real macOS application bundles.
+- Linux `ropy --show` activation now recovers from interrupted socket reads and keeps the newest activation token when requests arrive back-to-back.
 
 ## [0.8.0-alpha] - 2026-12-17
 

@@ -6,6 +6,7 @@
 use std::assert_matches;
 
 use gpui_kit::{ReadGlobal, TestAppContext, test::TestWindowExt};
+use image::Rgba;
 use rstest::rstest;
 
 use super::*;
@@ -22,6 +23,7 @@ use crate::gui::board::ActivePanel;
 #[case(&["--promo-preview", "--screenshot", "ropy-light", "en", "frame.png"])]
 #[case(&["--compose-promo", "--hero", "out.png", "one.png"])]
 #[case(&["--compose-promo", "out.png", "one.png"])]
+#[case(&["--compose-promo", "out.png", "a.png", "b.png", "c.png", "d.png"])]
 fn test_promo_arguments_invalid_rejected(#[case] args: &[&str]) {
     let args = args.iter().map(OsString::from).collect::<Vec<_>>();
     assert!(PromoCommand::parse(&args).is_err());
@@ -263,69 +265,16 @@ fn test_record_action_labels_follow_state_and_locale(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn test_compose_transparent_canvas_decorates_each_screenshot() {
-    let temp = tempfile::tempdir().unwrap();
-    let inputs = std::array::from_fn(|ix| temp.path().join(format!("{ix}.png")));
-    for (path, value) in inputs.iter().zip([40, 80, 120, 160]) {
-        let mut image = RgbaImage::from_pixel(40, 50, Rgba([value, 0, 0, 255]));
-        image.put_pixel(1, 1, Rgba([0, value, 0, 255]));
-        // A transparent corner must not acquire a rectangular frame.
-        for y in 0..8 {
-            for x in 0..8 {
-                image.put_pixel(x, y, Rgba([0, 0, 0, 0]));
-            }
-        }
-        image.save(path).unwrap();
-    }
-    let output = temp.path().join("output.png");
-    compose(&output, &inputs).unwrap();
-    let result = image::open(output).unwrap().into_rgba8();
-    assert_eq!(result.dimensions(), (180, 200));
-    for (path, (x, y)) in inputs
-        .iter()
-        .zip([(28, 28), (112, 28), (28, 122), (112, 122)])
-    {
-        let original = image::open(path).unwrap().into_rgba8();
-        for (px, py, pixel) in original.enumerate_pixels() {
-            if pixel[3] == 255 {
-                assert_eq!(result.get_pixel(x + px, y + py), pixel);
-            }
-        }
-        let border = result.get_pixel(x - 1, y + 25);
-        assert!(border[3] >= 180);
-        assert!(border[0] > 80 && border[2] > border[0]);
-        let shadow = result.get_pixel(x + 20, y + 54);
-        assert_eq!(&shadow.0[..3], &[0, 0, 0]);
-        assert!(shadow[3] > 0 && shadow[3] < 80);
-        assert!(result.get_pixel(x, y)[3] < 180);
-    }
-    for (x, y) in [(0, 0), (90, 0), (179, 199)] {
-        assert_eq!(result.get_pixel(x, y)[3], 0);
-    }
-}
-
-#[test]
-fn test_compose_mismatched_or_blank_images_rejected() {
-    let temp = tempfile::tempdir().unwrap();
-    let inputs = std::array::from_fn(|ix| temp.path().join(format!("{ix}.png")));
-    for path in &inputs {
-        RgbaImage::new(2, 2).save(path).unwrap();
-    }
-    let output = temp.path().join("output.png");
-    assert_matches!(
-        compose(&output, &inputs),
-        Err(PromoError::InvalidScreenshots)
-    );
-    for (path, width) in inputs.iter().zip([3, 2, 2, 2]) {
-        let mut image = RgbaImage::new(width, 3);
-        image.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
-        image.save(path).unwrap();
-    }
-    assert_matches!(
-        compose(&output, &inputs),
-        Err(PromoError::InvalidScreenshots)
-    );
-    assert!(!output.exists());
+fn test_is_blank_handles_empty_uniform_and_nonuniform_images() {
+    assert!(is_blank(&RgbaImage::new(0, 0)));
+    assert!(is_blank(&RgbaImage::from_pixel(
+        2,
+        2,
+        Rgba([10, 20, 30, 255])
+    )));
+    let mut image = RgbaImage::from_pixel(2, 2, Rgba([10, 20, 30, 255]));
+    image.put_pixel(1, 1, Rgba([10, 20, 31, 255]));
+    assert!(!is_blank(&image));
 }
 
 #[rstest]

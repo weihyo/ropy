@@ -7,6 +7,7 @@
 
 use std::{
     fs,
+    io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -18,14 +19,48 @@ use super::{
     repo::ClipboardRepository,
 };
 
+/// Resolve the canonical path of `directory`, falling back to canonicalizing its
+/// parent when the leaf directory has not been created yet.
+pub(super) fn canonicalize_directory(directory: &Path) -> Option<PathBuf> {
+    directory.canonicalize().ok().or_else(|| {
+        let name = directory.file_name()?;
+        let parent = directory
+            .parent()
+            .filter(|parent| !parent.is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        Some(parent.canonicalize().ok()?.join(name))
+    })
+}
+
+/// Check whether `parent` refers to `directory` either lexically or via its
+/// cached canonical location.
+pub(super) fn directory_matches(
+    parent: &Path,
+    directory: &Path,
+    canonical_directory: Option<&Path>,
+) -> bool {
+    if parent == directory {
+        return true;
+    }
+    let Some(canonical_directory) = canonical_directory else {
+        return false;
+    };
+    if parent == canonical_directory {
+        return true;
+    }
+    parent
+        .canonicalize()
+        .is_ok_and(|canonical_parent| canonical_parent == canonical_directory)
+}
+
 /// Publish the complete ownership marker atomically, including on a racing first open.
 pub(super) fn claim_image_directory(
     directory: &Path,
     database: &Path,
-) -> Result<(), RepositoryError> {
-    use std::io::{ErrorKind, Write as _};
-    fs::create_dir_all(directory)?;
-    let directory = directory.canonicalize()?;
+) -> Result<PathBuf, RepositoryError> {
+    let open_error = |error: std::io::Error| RepositoryError::DatabaseOpen(error.to_string());
+    fs::create_dir_all(directory).map_err(open_error)?;
+    let directory = directory.canonicalize().map_err(open_error)?;
     let marker = directory.join(".ropy-database");
     // Keep a database and its sibling image directory relocatable together.
     let owner = directory
@@ -35,28 +70,90 @@ pub(super) fn claim_image_directory(
         .as_os_str()
         .as_encoded_bytes();
     match fs::read(&marker) {
-        Ok(bytes) if bytes == owner => return Ok(()),
+        Ok(bytes) if bytes == owner => return Ok(directory),
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            let mut staged = tempfile::NamedTempFile::new_in(&directory)?;
-            staged.write_all(owner)?;
-            staged.as_file().sync_all()?;
+            let mut staged = tempfile::NamedTempFile::new_in(&directory).map_err(open_error)?;
+            staged.write_all(owner).map_err(open_error)?;
+            staged.as_file().sync_all().map_err(open_error)?;
             match staged.persist_noclobber(&marker) {
-                Ok(_) => return Ok(()),
+                Ok(_) => return Ok(directory),
                 Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
-                    if fs::read(&marker)? == owner {
-                        return Ok(());
+                    if fs::read(&marker).map_err(open_error)? == owner {
+                        return Ok(directory);
                     }
                 }
-                Err(error) => return Err(error.error.into()),
+                Err(error) => return Err(open_error(error.error)),
             }
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(open_error(error)),
     }
     Err(RepositoryError::DatabaseOpen(format!(
         "image directory {} belongs to another database",
         directory.display()
     )))
+}
+
+/// Best-effort cleanup of orphaned `.capture-*` staging directories left in an
+/// owned image directory after a process crash.
+pub(super) fn sweep_stale_capture_dirs(images_dir: &Path) {
+    let entries = match fs::read_dir(images_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                path = %images_dir.display(),
+                "failed to list image directory for stale capture sweep"
+            );
+            return;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %images_dir.display(),
+                    "failed to read image directory entry during stale capture sweep"
+                );
+                continue;
+            }
+        };
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b".capture-")
+        {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %path.display(),
+                    "failed to inspect stale capture entry"
+                );
+                continue;
+            }
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        if let Err(error) = fs::remove_dir_all(&path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            tracing::warn!(
+                %error,
+                path = %path.display(),
+                "failed to remove stale capture directory"
+            );
+        }
+    }
 }
 
 /// A sibling directory is not evidence of ownership: a copied database can
@@ -68,7 +165,10 @@ pub(super) fn legacy_rich_text_directory(
     images: &Path,
 ) -> Result<Option<PathBuf>, RepositoryError> {
     let directory = images.with_file_name("rich_text");
-    let absolute = images.canonicalize()?.with_file_name("rich_text");
+    let absolute = images
+        .canonicalize()
+        .map_err(|error| RepositoryError::DatabaseOpen(error.to_string()))?
+        .with_file_name("rich_text");
     let key = [
         b"rich-text-owner:".as_slice(),
         absolute.as_os_str().as_encoded_bytes(),
@@ -86,21 +186,28 @@ pub(super) fn legacy_rich_text_directory(
     Ok(None)
 }
 
+fn remove_file_best_effort(path: &Path, kind: &str) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != ErrorKind::NotFound
+    {
+        tracing::warn!(%error, path = %path.display(), "failed to remove {kind}");
+    }
+}
+
 /// Remove an image file together with its generated thumbnail.
 ///
 /// Both removals are best-effort: missing files are ignored because callers
 /// (delete / dedup) treat sidecar cleanup as advisory.
 pub(super) fn remove_image_files(path: &str) {
-    let _ = fs::remove_file(path);
-    let thumb_path = thumb_path_for(Path::new(path));
-    let _ = fs::remove_file(thumb_path);
+    let path = Path::new(path);
+    remove_file_best_effort(path, "image sidecar");
+    let thumb_path = thumb_path_for(path);
+    remove_file_best_effort(&thumb_path, "image thumbnail");
 }
 
 impl<B: StorageBackend> ClipboardRepository<B> {
     pub(super) fn remove_owned_image(&self, path: &str) {
-        if self.backend.database_path().is_none()
-            || Path::new(path).parent() == Some(self.images_dir())
-        {
+        if self.backend.database_path().is_none() || self.owns_image_file(path) {
             remove_image_files(path);
         }
     }
@@ -129,7 +236,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
                     meta.html_path.as_ref() == Some(path) || meta.rtf_path.as_ref() == Some(path)
                 })
             {
-                let _ = fs::remove_file(path);
+                remove_file_best_effort(Path::new(path), "rich-text sidecar");
             }
         }
     }

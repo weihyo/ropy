@@ -13,7 +13,7 @@ pub(crate) enum UpdateError {
     #[error("network request failed: {0}")]
     Network(String),
 
-    #[error("GitHub API rate limit exceeded; please try again later")]
+    #[error("update service rate limit exceeded; please try again later")]
     RateLimited,
 
     #[error("failed to parse release info: {0}")]

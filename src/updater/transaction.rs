@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, File},
-    io::Read as _,
+    io::{self, Read as _},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -66,9 +66,13 @@ impl Transaction {
         fs::create_dir_all(transaction.root())?;
         let _lock = transaction.lock()?;
         if transaction.backup().exists() {
-            return Err(UpdateError::Replace(
-                "a previous update requires recovery".into(),
-            ));
+            if transaction.root().join("healthy").exists() {
+                remove_if_exists(&transaction.backup())?;
+            } else {
+                return Err(UpdateError::Replace(
+                    "a previous update requires recovery".into(),
+                ));
+            }
         }
         transaction.origin = Some(UpdateOrigin {
             installed_version: env!("CARGO_PKG_VERSION").into(),
@@ -153,9 +157,34 @@ impl Transaction {
     }
 
     fn rollback(&self) -> Result<(), UpdateError> {
-        if self.backup().exists() {
-            remove_if_exists(&self.target)?;
-            fs::rename(self.backup(), &self.target)?;
+        self.rollback_with(|from, to| fs::rename(from, to))
+    }
+
+    fn rollback_with(
+        &self,
+        restore_backup: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), UpdateError> {
+        if !self.backup().exists() {
+            return Ok(());
+        }
+        let displaced = match fs::symlink_metadata(&self.target) {
+            Ok(_) => {
+                let displaced = self.root().join("rollback-target");
+                remove_if_exists(&displaced)?;
+                fs::rename(&self.target, &displaced)?;
+                Some(displaced)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if let Err(error) = restore_backup(&self.backup(), &self.target) {
+            if let Some(displaced) = displaced {
+                let _ = fs::rename(displaced, &self.target);
+            }
+            return Err(error.into());
+        }
+        if let Some(displaced) = displaced {
+            let _ = remove_if_exists(&displaced);
         }
         Ok(())
     }
@@ -167,13 +196,83 @@ fn transaction_root(target: &Path) -> PathBuf {
 }
 
 fn remove_if_exists(path: &Path) -> Result<(), UpdateError> {
-    if path.is_dir() {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() {
+        remove_symlink(path, &metadata)?;
+    } else if file_type.is_dir() {
+        clear_readonly_tree(path);
         fs::remove_dir_all(path)?;
-    } else if path.exists() {
+    } else {
+        clear_readonly(path, &metadata);
         fs::remove_file(path)?;
     }
     Ok(())
 }
+
+#[cfg(windows)]
+fn remove_symlink(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    if metadata.is_dir() {
+        fs::remove_dir(path).or_else(|_| fs::remove_file(path))
+    } else {
+        fs::remove_file(path).or_else(|_| fs::remove_dir(path))
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_symlink(path: &Path, _metadata: &fs::Metadata) -> io::Result<()> {
+    fs::remove_file(path)
+}
+
+#[cfg(windows)]
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "Windows-only path clearing FILE_ATTRIBUTE_READONLY before removal"
+)]
+fn clear_readonly(path: &Path, metadata: &fs::Metadata) {
+    let mut permissions = metadata.permissions();
+    if permissions.readonly() {
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(path, permissions);
+    }
+}
+
+#[cfg(not(windows))]
+const fn clear_readonly(_path: &Path, _metadata: &fs::Metadata) {}
+
+#[cfg(windows)]
+fn clear_readonly_tree(dir: &Path) {
+    if let Ok(metadata) = fs::symlink_metadata(dir) {
+        if metadata.file_type().is_symlink() {
+            return;
+        }
+        clear_readonly(dir, &metadata);
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            clear_readonly_tree(&path);
+        } else {
+            clear_readonly(&path, &metadata);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+const fn clear_readonly_tree(_dir: &Path) {}
 
 fn copy_tree(source: &Path, target: &Path) -> Result<(), UpdateError> {
     let metadata = fs::symlink_metadata(source)?;
@@ -191,8 +290,10 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), UpdateError> {
             copy_tree(&entry.path(), &target.join(entry.file_name()))?;
         }
     } else {
-        fs::copy(source, target)?;
-        File::options().write(true).open(target)?.sync_all()?;
+        let mut src = File::open(source)?;
+        let mut dst = File::create(target)?;
+        io::copy(&mut src, &mut dst)?;
+        dst.sync_all()?;
     }
     fs::set_permissions(target, metadata.permissions())?;
     Ok(())
@@ -213,18 +314,36 @@ pub(crate) fn start_restart() -> Result<Child, UpdateError> {
     start_helper(&transaction_root(installation.target()?))
 }
 
+fn install_helper_binary(source: &Path, root: &Path) -> Result<PathBuf, UpdateError> {
+    let helper = root.join(if cfg!(windows) {
+        "helper.exe"
+    } else {
+        "helper"
+    });
+    let mut src = File::open(source)?;
+    let permissions = src.metadata()?.permissions();
+    let mut temp = tempfile::Builder::new()
+        .prefix(".helper-")
+        .tempfile_in(root)?;
+    io::copy(&mut src, temp.as_file_mut())?;
+    temp.as_file().sync_all()?;
+    #[cfg(unix)]
+    temp.as_file().set_permissions(permissions)?;
+    #[cfg(not(unix))]
+    remove_if_exists(&helper)?;
+    temp.persist(&helper).map_err(|error| error.error)?;
+    #[cfg(not(unix))]
+    fs::set_permissions(&helper, permissions)?;
+    Ok(helper)
+}
+
 fn start_helper(root: &Path) -> Result<Child, UpdateError> {
     let transaction = Transaction::load(root)?;
     let lock = transaction.lock()?;
     if !transaction.backup().exists() {
         transaction.validate_origin()?;
     }
-    let helper = root.join(if cfg!(windows) {
-        "helper.exe"
-    } else {
-        "helper"
-    });
-    fs::copy(std::env::current_exe()?, &helper)?;
+    let helper = install_helper_binary(&std::env::current_exe()?, root)?;
     remove_if_exists(&root.join("ready"))?;
     drop(lock);
     let mut child = Command::new(helper)
@@ -280,14 +399,14 @@ pub(crate) fn handle_startup() -> Result<bool, UpdateError> {
     let root = transaction_root(target);
     // A live helper already owns recovery. An interrupted transaction
     // is resumed by a helper outside the installation being replaced.
-    recover_interrupted_transaction(&root)
+    Ok(recover_interrupted_transaction(&root))
 }
 
 /// Resume an interrupted replacement, or discard metadata this version cannot
 /// read. Returns `true` when a helper now owns recovery and this process exits.
-fn recover_interrupted_transaction(root: &Path) -> Result<bool, UpdateError> {
+fn recover_interrupted_transaction(root: &Path) -> bool {
     if !root.join("backup").exists() {
-        return Ok(false);
+        return false;
     }
     let transaction = match Transaction::load(root) {
         Ok(transaction) => transaction,
@@ -297,12 +416,12 @@ fn recover_interrupted_transaction(root: &Path) -> Result<bool, UpdateError> {
             // startup has no UI that could explain or repair it.
             tracing::warn!(%error, path = %root.display(), "setting unreadable update transaction aside");
             discard_transaction(root);
-            return Ok(false);
+            return false;
         }
     };
     let Ok(lock) = transaction.lock() else {
         // A live helper already owns this transaction.
-        return Ok(false);
+        return false;
     };
     if root.join("healthy").exists() {
         // A failed backup cleanup must not roll back an acknowledged
@@ -310,11 +429,16 @@ fn recover_interrupted_transaction(root: &Path) -> Result<bool, UpdateError> {
         if let Err(error) = remove_if_exists(&transaction.backup()) {
             tracing::warn!(%error, "could not remove acknowledged update backup");
         }
-        return Ok(false);
+        return false;
     }
     drop(lock);
-    let _child = start_helper(root)?;
-    Ok(true)
+    match start_helper(root) {
+        Ok(_child) => true,
+        Err(error) => {
+            tracing::warn!(%error, "could not start update recovery helper");
+            false
+        }
+    }
 }
 
 fn discard_transaction(root: &Path) {
@@ -337,7 +461,7 @@ fn run_helper(root: &Path, pid: u32) -> Result<(), UpdateError> {
     // The parent retains the pipe until it exits. This avoids launching the new
     // process while the old Windows instance still owns its mutex.
     let mut input = Vec::new();
-    std::io::stdin().read_to_end(&mut input)?;
+    io::stdin().read_to_end(&mut input)?;
     parent.wait()?;
     if transaction.backup().exists() {
         return restore_and_launch(&transaction);
@@ -361,6 +485,9 @@ fn run_helper(root: &Path, pid: u32) -> Result<(), UpdateError> {
     let launch = Command::new(transaction.executable())
         .arg(CONFIRM_ARG)
         .arg(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn();
     if let Ok(mut child) = launch {
         let deadline = Instant::now() + Duration::from_secs(45);
@@ -388,7 +515,11 @@ fn restore_and_launch(transaction: &Transaction) -> Result<(), UpdateError> {
     transaction.rollback()?;
     remove_if_exists(&transaction.staged())?;
     fs::write(transaction.root().join("rolled-back"), b"update failed")?;
-    Command::new(transaction.executable()).spawn()?;
+    Command::new(transaction.executable())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     Ok(())
 }
 
@@ -439,7 +570,7 @@ mod tests {
             b"{ not a transaction",
         )?;
 
-        assert!(!recover_interrupted_transaction(&transaction.root())?);
+        assert!(!recover_interrupted_transaction(&transaction.root()));
         assert!(
             !transaction.root().exists(),
             "unreadable metadata must not block startup"
@@ -466,7 +597,7 @@ mod tests {
         fs::write(transaction.root().join("transaction.json"), metadata)?;
         fs::write(transaction.root().join("healthy"), b"healthy")?;
 
-        assert!(!recover_interrupted_transaction(&transaction.root())?);
+        assert!(!recover_interrupted_transaction(&transaction.root()));
         assert!(!transaction.backup().exists());
         assert_eq!(fs::read_to_string(&target)?, "new");
         Ok(())
@@ -590,6 +721,166 @@ mod tests {
             fs::read_to_string(target.join("Contents/Info.plist"))?,
             "old"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_copy_tree_readonly_source_preserves_contents_and_permissions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("source");
+        let target = dir.path().join("target");
+        fs::write(&source, b"readonly payload")?;
+        let mut permissions = fs::metadata(&source)?.permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&source, permissions)?;
+
+        copy_tree(&source, &target)?;
+
+        assert_eq!(fs::read(&target)?, b"readonly payload");
+        assert!(fs::metadata(&target)?.permissions().readonly());
+        remove_if_exists(&source)?;
+        remove_if_exists(&target)?;
+        Ok(())
+    }
+
+    #[test]
+    fn test_transaction_stage_cleans_acknowledged_backup_and_rejects_unacknowledged_backup()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("ropy");
+        let source = dir.path().join("new");
+        fs::write(&target, "installed")?;
+        fs::write(&source, "next")?;
+
+        let root = transaction_root(&target);
+        fs::create_dir_all(&root)?;
+        fs::write(root.join("backup"), "stale backup")?;
+        assert!(Transaction::stage(&target, &source, false, "999.0.0").is_err());
+
+        fs::write(root.join("healthy"), "healthy")?;
+        let transaction = Transaction::stage(&target, &source, false, "999.0.0")?;
+        assert!(!transaction.backup().exists());
+        assert_eq!(fs::read_to_string(transaction.staged())?, "next");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_remove_if_exists_removes_dangling_and_directory_symlinks_without_following()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink(dir.path().join("missing-target"), &dangling)?;
+        assert!(fs::symlink_metadata(&dangling).is_ok());
+
+        remove_if_exists(&dangling)?;
+        assert_eq!(
+            fs::symlink_metadata(&dangling)
+                .map(|_| ())
+                .map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound)
+        );
+
+        let real_dir = dir.path().join("real-dir");
+        fs::create_dir(&real_dir)?;
+        fs::write(real_dir.join("keep.txt"), "keep")?;
+        let dir_link = dir.path().join("dir-link");
+        std::os::unix::fs::symlink(&real_dir, &dir_link)?;
+
+        remove_if_exists(&dir_link)?;
+        assert_eq!(
+            fs::symlink_metadata(&dir_link)
+                .map(|_| ())
+                .map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound)
+        );
+        assert_eq!(fs::read_to_string(real_dir.join("keep.txt"))?, "keep");
+        Ok(())
+    }
+
+    #[test]
+    fn test_transaction_rollback_when_rename_fails_preserves_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("ropy");
+        let transaction = Transaction {
+            target: target.clone(),
+            bundle: false,
+            origin: None,
+        };
+        fs::create_dir_all(transaction.root())?;
+        fs::write(&target, "current")?;
+        fs::write(transaction.backup(), "backup")?;
+
+        let result = transaction.rollback_with(|_, _| Err(io::Error::other("rename failed")));
+
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&target)?, "current");
+        assert_eq!(fs::read_to_string(transaction.backup())?, "backup");
+        assert!(!transaction.root().join("rollback-target").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn test_transaction_rollback_when_target_exists_replaces_and_cleans_displaced()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("ropy");
+        let transaction = Transaction {
+            target: target.clone(),
+            bundle: false,
+            origin: None,
+        };
+        fs::create_dir_all(transaction.root())?;
+        fs::write(&target, "failed")?;
+        fs::write(transaction.backup(), "original")?;
+        fs::write(transaction.root().join("rollback-target"), "stale")?;
+
+        transaction.rollback()?;
+
+        assert_eq!(fs::read_to_string(&target)?, "original");
+        assert!(!transaction.backup().exists());
+        assert!(!transaction.root().join("rollback-target").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn test_install_helper_binary_repeat_install_replaces_readonly_helper_with_fresh_inode()
+    -> Result<(), Box<dyn std::error::Error>> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join(".ropy-update");
+        fs::create_dir_all(&root)?;
+
+        let first_source = dir.path().join("ropy-v1");
+        fs::write(&first_source, b"helper-v1")?;
+        let mut first_perms = fs::metadata(&first_source)?.permissions();
+        first_perms.set_readonly(true);
+        fs::set_permissions(&first_source, first_perms)?;
+
+        let helper = install_helper_binary(&first_source, &root)?;
+        assert_eq!(fs::read(&helper)?, b"helper-v1");
+        #[cfg(unix)]
+        let first_ino = fs::metadata(&helper)?.ino();
+
+        let second_source = dir.path().join("ropy-v2");
+        fs::write(&second_source, b"helper-v2")?;
+        let mut second_perms = fs::metadata(&second_source)?.permissions();
+        second_perms.set_readonly(true);
+        fs::set_permissions(&second_source, second_perms)?;
+
+        let second_helper = install_helper_binary(&second_source, &root)?;
+        assert_eq!(second_helper, helper);
+        assert_eq!(fs::read(&second_helper)?, b"helper-v2");
+        #[cfg(unix)]
+        assert_ne!(fs::metadata(&second_helper)?.ino(), first_ino);
+
+        remove_if_exists(&first_source)?;
+        remove_if_exists(&second_source)?;
+        remove_if_exists(&second_helper)?;
         Ok(())
     }
 }

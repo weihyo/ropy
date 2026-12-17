@@ -7,30 +7,21 @@ pub mod single_instance;
 pub mod sync;
 
 use std::{
+    io::Write as _,
     path::Path,
     process::{Command, ExitStatus},
     thread::{self, JoinHandle},
 };
 
-pub(crate) use logging::init as init_logging;
+pub(crate) use logging::{LoggingGuard, init as init_logging};
 #[cfg(target_os = "windows")]
-pub use single_instance::ensure_single_instance;
+pub(crate) use single_instance::ensure_single_instance;
 pub(crate) use sync::{lock_or_recover, read_or_recover, write_or_recover};
 
 /// Replace `path` with `bytes`, staging the write next to the destination so a
 /// crash leaves either the previous file or the complete new one.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("path has no parent directory"))?;
-    std::fs::create_dir_all(parent)?;
-    let mut staging = tempfile::NamedTempFile::new_in(parent)?;
-    staging.write_all(bytes)?;
-    staging.as_file().sync_all()?;
-    staging.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    ropy_core::write_atomic(path, |file| file.write_all(bytes))
 }
 
 /// Reveal `path` in the host operating system's default file manager.

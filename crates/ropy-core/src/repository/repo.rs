@@ -47,12 +47,16 @@ pub struct ClipboardRepository<B: StorageBackend = RedbBackend> {
     #[cfg(any(test, feature = "test"))]
     pub(super) history_probe: super::history::HistoryProbe,
     pub(super) backend: B,
+    meta: B::Tree,
     pub(super) records: B::Tree,
     pub(super) time_index: TimeIndex<B::Tree>,
     pub(super) favorites: B::Tree,
     images_dir: PathBuf,
+    canonical_images_dir: Option<PathBuf>,
     rich_text_dir: PathBuf,
+    canonical_rich_text_dir: Option<PathBuf>,
     owned_legacy_rich_text_dir: Option<PathBuf>,
+    canonical_legacy_rich_text_dir: Option<PathBuf>,
 }
 
 impl ClipboardRepository<RedbBackend> {
@@ -128,43 +132,94 @@ impl<B: StorageBackend> ClipboardRepository<B> {
             #[cfg(any(test, feature = "test"))]
             history_probe: super::history::HistoryProbe::default(),
             backend,
+            meta,
             records,
             time_index,
             favorites,
             images_dir,
+            canonical_images_dir: None,
             rich_text_dir,
+            canonical_rich_text_dir: None,
             owned_legacy_rich_text_dir: None,
+            canonical_legacy_rich_text_dir: None,
         };
-        let stored_version = repository.schema_version(&meta)?;
-        if let Some(path) = repository.backend.database_path() {
-            super::sidecar::claim_image_directory(&repository.images_dir, path)?;
-        }
+        let stored_version = repository.schema_version()?;
+        repository.canonical_images_dir = match repository.backend.database_path() {
+            Some(path) => {
+                let canonical =
+                    super::sidecar::claim_image_directory(&repository.images_dir, path)?;
+                super::sidecar::sweep_stale_capture_dirs(&repository.images_dir);
+                Some(canonical)
+            }
+            None => super::sidecar::canonicalize_directory(&repository.images_dir),
+        };
+        repository.canonical_rich_text_dir =
+            super::sidecar::canonicalize_directory(&repository.rich_text_dir);
         if stored_version != Some(SCHEMA_VERSION) {
             if stored_version.is_some() {
                 repository.clear()?;
             }
-            meta.insert(b"schema_version", &SCHEMA_VERSION.to_be_bytes())?;
+            repository
+                .meta
+                .insert(b"schema_version", &SCHEMA_VERSION.to_be_bytes())?;
             repository.flush()?;
         }
         if let Some(database) = repository.backend.database_path() {
             let directory_key = image_directory_key(&repository.images_dir);
-            if meta.get(&directory_key)?.is_none() {
-                meta.insert(&directory_key, b"")?;
+            if repository.meta.get(&directory_key)?.is_none() {
+                repository.meta.insert(&directory_key, b"")?;
             }
             repository.owned_legacy_rich_text_dir = super::sidecar::legacy_rich_text_directory(
-                &meta,
+                &repository.meta,
                 database,
                 &repository.images_dir,
             )?;
+            repository.canonical_legacy_rich_text_dir = repository
+                .owned_legacy_rich_text_dir
+                .as_deref()
+                .and_then(super::sidecar::canonicalize_directory);
         }
         repository.repair_time_index()?;
         Ok(repository)
     }
 
+    pub(super) fn owns_image_file(&self, file: &str) -> bool {
+        self.owns_image_parent(Path::new(file))
+    }
+
+    fn owns_image_parent(&self, file: &Path) -> bool {
+        file.parent().is_some_and(|parent| {
+            super::sidecar::directory_matches(
+                parent,
+                &self.images_dir,
+                self.canonical_images_dir.as_deref(),
+            )
+        })
+    }
+
+    fn same_owned_image_path(&self, left: &Path, right: &Path) -> bool {
+        left == right
+            || (left.file_name() == right.file_name()
+                && self.owns_image_parent(left)
+                && self.owns_image_parent(right))
+    }
+
     pub(super) fn owns_rich_text_file(&self, file: &str) -> bool {
         Path::new(file).parent().is_some_and(|parent| {
-            parent == self.rich_text_dir
-                || Some(parent) == self.owned_legacy_rich_text_dir.as_deref()
+            super::sidecar::directory_matches(
+                parent,
+                &self.rich_text_dir,
+                self.canonical_rich_text_dir.as_deref(),
+            ) || self
+                .owned_legacy_rich_text_dir
+                .as_deref()
+                .is_some_and(|dir| {
+                    super::sidecar::directory_matches(
+                        parent,
+                        dir,
+                        self.canonical_legacy_rich_text_dir.as_deref(),
+                    )
+                })
         })
     }
 
@@ -224,8 +279,8 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         self.time_index.repair(&self.records, &self.backend)
     }
 
-    fn schema_version(&self, meta: &impl KvTree) -> Result<Option<u64>, RepositoryError> {
-        match meta.get(b"schema_version")? {
+    fn schema_version(&self) -> Result<Option<u64>, RepositoryError> {
+        match self.meta.get(b"schema_version")? {
             Some(v) if v.len() == 8 => {
                 let stored =
                     u64::from_be_bytes(v[..8].try_into().map_err(|_| {
@@ -240,9 +295,8 @@ impl<B: StorageBackend> ClipboardRepository<B> {
             }
             None if self.records.is_empty()?
                 && self.favorites.is_empty()?
-                && meta.is_empty()?
-                && self.backend.open_tree(TIME_INDEX_TREE)?.is_empty()?
-                && self.backend.open_tree(TIME_INDEX_LOOKUP_TREE)?.is_empty()? =>
+                && self.meta.is_empty()?
+                && self.time_index.is_empty()? =>
             {
                 Ok(None)
             }
@@ -305,14 +359,13 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         // A relocated profile already contains the canonical payload. Do not
         // adopt arbitrary external files or overwrite a still-resolvable path.
         if record.content_type == ContentType::Image
-            && stored != destination
+            && !self.same_owned_image_path(stored, &destination)
             && stored.file_name() == destination.file_name()
             && stored.try_exists().is_ok_and(|exists| !exists)
             && destination.is_file()
             && let Some(old_directory) = stored.parent()
             && self
-                .backend
-                .open_tree(META_TREE)?
+                .meta
                 .get(&image_directory_key(old_directory))?
                 .is_some()
         {
@@ -320,13 +373,15 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         }
         // Repair the canonical cache for an existing image as well. Other record
         // paths remain authoritative (including repositories opened by consumers).
-        if (is_new || (record.content_type == ContentType::Image && record.content == path))
+        if (is_new
+            || (record.content_type == ContentType::Image
+                && self.same_owned_image_path(Path::new(&record.content), &destination)))
             && let Err(error) = image.install(&destination)
         {
             if is_new {
                 remove_image_files(&path);
             }
-            return Err(error.into());
+            return Err(RepositoryError::Sidecar(error));
         }
         if let Err(error) = self.put_indexed_record(&key, &record) {
             if is_new {
@@ -416,7 +471,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
                 .map_err(|e| RepositoryError::Deserialization(e.to_string()))?;
             record.created_at = record.created_at.max(captured_at);
             self.put_indexed_record(&key, &record)?;
-            if record.content != file_path {
+            if !self.same_owned_image_path(Path::new(&record.content), Path::new(&file_path)) {
                 self.remove_owned_image(&file_path);
             }
             return Ok(record);
@@ -513,7 +568,8 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         // Staged sidecars belong to no record until the write below commits, so
         // every early return from here on removes them. `dismiss` disarms the guard.
         let staged = DropGuard::new(
-            save_rich_text_files_to_dir(id, html, rtf, &self.rich_text_dir)?,
+            save_rich_text_files_to_dir(id, html, rtf, &self.rich_text_dir)
+                .map_err(RepositoryError::Sidecar)?,
             remove_staged_rich_text,
         );
 
@@ -643,21 +699,15 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         // Older databases can share the same rich-text directory. Only the
         // paths in committed records identify which payloads belong to us.
         let mut images = Vec::new();
-        let mut rich_text_paths = Vec::new();
+        let mut rich_text = Vec::new();
 
         self.records.scan_ascending(&mut |_, bytes| {
             if let Ok(record) = postcard::from_bytes::<ClipboardRecord>(bytes) {
-                if record.content_type == ContentType::Image
-                    && Path::new(&record.content).parent() == Some(&self.images_dir)
-                {
+                if record.content_type == ContentType::Image {
                     images.push(record.content);
                 }
                 if let Some(meta) = record.rich_text_meta {
-                    for file in [meta.html_path, meta.rtf_path].into_iter().flatten() {
-                        if self.owns_rich_text_file(&file) {
-                            rich_text_paths.push(file);
-                        }
-                    }
+                    rich_text.push(meta);
                 }
             }
             true
@@ -670,14 +720,10 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         ])?;
         self.invalidate_history();
         for path in images {
-            remove_image_files(&path);
+            self.remove_owned_image(&path);
         }
-        for path in rich_text_paths {
-            if let Err(error) = std::fs::remove_file(&path)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(%error, %path, "failed to remove rich-text sidecar");
-            }
+        for meta in rich_text {
+            self.remove_owned_rich_text(&meta, None);
         }
         Ok(())
     }

@@ -140,7 +140,7 @@ fn test_get_display_records_when_favorites_present_keep_default_time_order() {
 }
 
 #[test]
-fn test_get_display_records_when_total_is_41_with_two_favorites_and_one_pinned_returns_41() {
+fn test_get_display_records_truncates_oldest_ordinary_while_keeping_favorites_and_pinned() {
     let (_temp_dir, repo) = create_test_repo();
 
     let first = save_text_at(&repo, "Record 1", 1);
@@ -153,42 +153,29 @@ fn test_get_display_records_when_total_is_41_with_two_favorites_and_one_pinned_r
         .expect("Failed to favorite second");
     repo.toggle_pin(third.id).expect("Failed to pin third");
 
-    for index in 4..=41 {
+    for index in 4..=45 {
         save_text_at(&repo, format!("Record {index}"), index);
     }
 
     let display_records = repo
         .get_display_records(40)
         .expect("Failed to get display records");
+    let ids: std::collections::HashSet<u64> =
+        display_records.iter().map(|record| record.id).collect();
 
-    assert_eq!(repo.count().expect("count"), 41);
-    assert_eq!(display_records.len(), 41);
-}
-
-#[test]
-fn test_get_display_records_when_limit_is_40_with_two_favorites_and_one_pinned_returns_43() {
-    let (_temp_dir, repo) = create_test_repo();
-
-    let first = save_text_at(&repo, "Record 1", 1);
-    let second = save_text_at(&repo, "Record 2", 2);
-    let third = save_text_at(&repo, "Record 3", 3);
-
-    repo.toggle_favorite(first.id)
-        .expect("Failed to favorite first");
-    repo.toggle_favorite(second.id)
-        .expect("Failed to favorite second");
-    repo.toggle_pin(third.id).expect("Failed to pin third");
-
-    for index in 4..=43 {
-        save_text_at(&repo, format!("Record {index}"), index);
-    }
-
-    let display_records = repo
-        .get_display_records(40)
-        .expect("Failed to get display records");
-
-    assert_eq!(repo.count().expect("count"), 43);
+    assert_eq!(repo.count().expect("count"), 45);
     assert_eq!(display_records.len(), 43);
+    assert_eq!(display_records[0].id, third.id);
+    assert_eq!(display_records[1].content, "Record 45");
+    assert_eq!(display_records[40].content, "Record 6");
+    assert_eq!(display_records[41].id, second.id);
+    assert_eq!(display_records[42].id, first.id);
+    assert!(ids.contains(&first.id));
+    assert!(ids.contains(&second.id));
+    for dropped in ["Record 4", "Record 5"] {
+        let dropped_id = crate::repository::content_hash(dropped, &ContentType::Text);
+        assert!(!ids.contains(&dropped_id));
+    }
 }
 
 #[test]
@@ -406,4 +393,19 @@ fn test_concurrent_saves_then_deletes_remove_selected_records() {
 
     handle.join().expect("Delete thread panicked");
     assert_eq!(repo.count().expect("count"), 5);
+    for &deleted_id in &ids[..5] {
+        assert!(
+            repo.get_by_id(deleted_id)
+                .expect("Failed to query deleted record")
+                .is_none()
+        );
+    }
+    let displayed = repo
+        .get_display_records(10)
+        .expect("Failed to get display records");
+    assert_eq!(displayed.len(), 5);
+    let remaining: std::collections::HashSet<u64> =
+        displayed.into_iter().map(|record| record.id).collect();
+    let expected: std::collections::HashSet<u64> = ids[5..].iter().copied().collect();
+    assert_eq!(remaining, expected);
 }

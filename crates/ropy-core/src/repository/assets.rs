@@ -74,7 +74,9 @@ impl PendingImage {
         let directory = tempfile::Builder::new()
             .prefix(".capture-")
             .tempdir_in(images_dir)?;
-        save_image_to_dir(image, hash, directory.path())?;
+        let file_path = image_path_for_hash(directory.path(), hash);
+        write_png_file(image, &file_path)?;
+        write_png_file(&create_thumbnail(image), &thumb_path_for(&file_path))?;
         Ok(Self { directory, hash })
     }
 
@@ -89,38 +91,11 @@ impl PendingImage {
     }
 }
 
-fn write_image_atomically(
-    path: &Path,
-    encode: impl FnOnce(&mut fs::File) -> Result<(), ImageSaveError>,
-) -> Result<(), ImageSaveError> {
-    crate::atomic_write::write_atomic(path, encode)
-}
-
-fn save_png(image: &DynamicImage, path: &Path) -> Result<(), ImageSaveError> {
-    write_image_atomically(path, |file| {
-        image.write_to(file, image::ImageFormat::Png)?;
-        Ok(())
-    })
-}
-
-fn save_image_to_dir(
-    image: &DynamicImage,
-    image_content_hash: u64,
-    data_dir: &Path,
-) -> Result<PathBuf, ImageSaveError> {
-    fs::create_dir_all(data_dir)?;
-    let file_path = image_path_for_hash(data_dir, image_content_hash);
-    let thumb_file_path = thumb_path_for(&file_path);
-
-    // Decode the complete PNG: existence or a readable header cannot certify
-    // a previous write completed. A fresh capture can repair either asset.
-    if image::open(&file_path).is_err() {
-        save_png(image, &file_path)?;
-    }
-    if image::open(&thumb_file_path).is_err() {
-        save_png(&create_thumbnail(image), &thumb_file_path)?;
-    }
-    Ok(file_path)
+fn write_png_file(image: &DynamicImage, path: &Path) -> Result<(), ImageSaveError> {
+    let mut file = fs::File::create_new(path)?;
+    image.write_to(&mut file, image::ImageFormat::Png)?;
+    file.sync_all()?;
+    Ok(())
 }
 
 fn write_rich_text_file(
@@ -180,19 +155,6 @@ pub(crate) fn save_rich_text_files_to_dir(
     }
 }
 
-/// Persist or repair an image and thumbnail in the repository-selected directory.
-///
-/// # Errors
-/// Returns an error if image encoding or atomic file persistence fails.
-pub fn save_image(
-    image: &DynamicImage,
-    image_content_hash: u64,
-    images_dir: &Path,
-) -> Result<String, ImageSaveError> {
-    save_image_to_dir(image, image_content_hash, images_dir)
-        .map(|file_path| file_path.to_string_lossy().into_owned())
-}
-
 /// Read the HTML sidecar, returning `None` if absent or unreadable.
 #[must_use]
 pub fn load_rich_text_html(meta: &RichTextMeta) -> Option<String> {
@@ -224,21 +186,21 @@ pub(crate) fn remove_rich_text_files(meta: &RichTextMeta) {
     reason = "The asset tests require a writable fixture directory and known file contents"
 )]
 mod tests {
-    use std::{path::Path, thread, time::Duration};
+    use std::path::Path;
 
     use image::{DynamicImage, GenericImageView};
     use tempfile::tempdir;
 
     use super::{
-        THUMBNAIL_MAX_DIMENSION, create_thumbnail, image_path_for_hash, load_rich_text_html,
-        load_rich_text_rtf, remove_rich_text_files, save_image_to_dir, save_rich_text_files_to_dir,
-        thumb_path_for,
+        PendingImage, THUMBNAIL_MAX_DIMENSION, create_thumbnail, image_path_for_hash,
+        load_rich_text_html, load_rich_text_rtf, remove_rich_text_files,
+        save_rich_text_files_to_dir, thumb_path_for,
     };
 
     #[rstest::rstest]
     #[case(b"")]
     #[case(b"\x89PNG\r\n\x1a\n")]
-    fn test_save_image_to_dir_corrupt_cache_repairs_pixels(#[case] corrupt: &[u8]) {
+    fn test_pending_image_install_repairs_corrupt_cache_pixels(#[case] corrupt: &[u8]) {
         let dir = tempdir().expect("fixture directory");
         let image = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
             20,
@@ -249,10 +211,12 @@ mod tests {
         std::fs::write(&path, corrupt).expect("corrupt fixture");
         std::fs::write(thumb_path_for(&path), corrupt).expect("corrupt thumbnail");
 
-        let saved = save_image_to_dir(&image, 42, dir.path()).expect("repair cache");
+        let pending = PendingImage::encode(&image, 42, dir.path()).expect("encode pending image");
+        pending.install(&path).expect("install pending image");
+        drop(pending);
 
         assert_eq!(
-            image::open(saved).expect("decode original").to_rgba8(),
+            image::open(&path).expect("decode original").to_rgba8(),
             image.to_rgba8()
         );
         assert_eq!(
@@ -261,31 +225,37 @@ mod tests {
                 .to_rgba8(),
             image.to_rgba8()
         );
+        assert_eq!(std::fs::read_dir(dir.path()).expect("list dir").count(), 2);
     }
 
-    #[rstest::rstest]
-    #[case(false)]
-    #[case(true)]
-    fn test_write_image_atomically_failed_encoding_preserves_destination(#[case] existing: bool) {
-        use std::io::Write as _;
-        let dir = tempdir().expect("fixture directory");
-        let path = dir.path().join("42.png");
-        let image = DynamicImage::new_rgba8(10, 10);
-        if existing {
-            super::save_png(&image, &path).expect("initial image");
-        }
-        let before = std::fs::read(&path).ok();
-        let result = super::write_image_atomically(&path, |file| {
-            file.write_all(b"partial PNG")?;
-            Err(std::io::Error::other("injected write failure").into())
-        });
-        assert!(result.is_err());
-        assert_eq!(std::fs::read(&path).ok(), before);
+    #[test]
+    fn test_pending_image_install_writes_scaled_thumbnail_and_recreates_missing() {
+        let temp_dir = tempdir().expect("Failed to create temp dir");
+        let image = DynamicImage::new_rgba8(400, 100);
+        let hash = 7_u64;
+        let file_path = image_path_for_hash(temp_dir.path(), hash);
+        let thumb_path = thumb_path_for(&file_path);
+
+        let first = PendingImage::encode(&image, hash, temp_dir.path()).expect("encode first");
+        first.install(&file_path).expect("install first");
+        drop(first);
+        std::fs::remove_file(&thumb_path).expect("Failed to remove thumbnail");
+
+        let second = PendingImage::encode(&image, hash, temp_dir.path()).expect("encode second");
+        second.install(&file_path).expect("install second");
+        drop(second);
+
         assert_eq!(
-            std::fs::read_dir(dir.path())
-                .expect("list fixtures")
-                .count(),
-            usize::from(existing)
+            image::open(&file_path)
+                .expect("decode original")
+                .dimensions(),
+            (400, 100)
+        );
+        assert_eq!(
+            image::open(&thumb_path)
+                .expect("decode recreated thumbnail")
+                .dimensions(),
+            (180, 45)
         );
     }
 
@@ -333,70 +303,6 @@ mod tests {
         let thumb_path = thumb_path_for(Path::new("/tmp/ropy/images/42.png"));
 
         assert_eq!(thumb_path, Path::new("/tmp/ropy/images/42_thumb.png"));
-    }
-
-    #[test]
-    fn test_save_image_to_dir_when_image_exists_skips_rewrite() {
-        let temp_dir = tempdir().expect("Failed to create temp dir");
-        let image = DynamicImage::new_rgba8(400, 100);
-        let hash = 42_u64;
-
-        let file_path = save_image_to_dir(&image, hash, temp_dir.path())
-            .expect("Failed to save image the first time");
-        let thumb_path = thumb_path_for(&file_path);
-        let original_modified = std::fs::metadata(&file_path)
-            .expect("Failed to read image metadata")
-            .modified()
-            .expect("Failed to read image modification time");
-        let original_thumb_modified = std::fs::metadata(&thumb_path)
-            .expect("Failed to read thumbnail metadata")
-            .modified()
-            .expect("Failed to read thumbnail modification time");
-
-        thread::sleep(Duration::from_millis(20));
-
-        let saved_path = save_image_to_dir(&image, hash, temp_dir.path())
-            .expect("Failed to save image the second time");
-        let image_modified = std::fs::metadata(&file_path)
-            .expect("Failed to re-read image metadata")
-            .modified()
-            .expect("Failed to re-read image modification time");
-        let thumb_modified = std::fs::metadata(&thumb_path)
-            .expect("Failed to re-read thumbnail metadata")
-            .modified()
-            .expect("Failed to re-read thumbnail modification time");
-
-        assert_eq!(saved_path, file_path);
-        assert_eq!(image_modified, original_modified);
-        assert_eq!(thumb_modified, original_thumb_modified);
-    }
-
-    #[test]
-    fn test_save_image_to_dir_when_thumbnail_missing_recreates_thumbnail() {
-        let temp_dir = tempdir().expect("Failed to create temp dir");
-        let image = DynamicImage::new_rgba8(400, 100);
-        let hash = 7_u64;
-
-        let file_path = save_image_to_dir(&image, hash, temp_dir.path())
-            .expect("Failed to save image the first time");
-        let thumb_path = thumb_path_for(&file_path);
-        std::fs::remove_file(&thumb_path).expect("Failed to remove thumbnail");
-
-        save_image_to_dir(&image, hash, temp_dir.path())
-            .expect("Failed to save image after deleting thumbnail");
-
-        assert_eq!(
-            image::open(&file_path)
-                .expect("decode original")
-                .dimensions(),
-            (400, 100)
-        );
-        assert_eq!(
-            image::open(&thumb_path)
-                .expect("decode recreated thumbnail")
-                .dimensions(),
-            (180, 45)
-        );
     }
 
     #[test]

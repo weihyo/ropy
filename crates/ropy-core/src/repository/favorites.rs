@@ -63,14 +63,16 @@ impl<B: StorageBackend> ClipboardRepository<B> {
     /// Live favorites only: drop ids whose backing record was deleted, so
     /// callers (cleanup, board rendering) never act on stale favorites.
     pub(super) fn favorite_id_set(&self) -> Result<HashSet<u64>, RepositoryError> {
-        let mut favorite_ids = HashSet::new();
-
-        for id in self.favorite_ids()? {
-            if self.get_raw(&id.to_be_bytes())?.is_some() {
-                favorite_ids.insert(id);
-            }
+        let ids = self.favorite_ids()?;
+        if ids.is_empty() {
+            return Ok(HashSet::new());
         }
-
+        let keys: Vec<[u8; 8]> = ids.iter().copied().map(u64::to_be_bytes).collect();
+        let refs: Vec<&[u8]> = keys.iter().map(<[u8; 8]>::as_slice).collect();
+        let mut favorite_ids = HashSet::with_capacity(ids.len());
+        self.records.visit_values(&refs, &mut |index, _| {
+            favorite_ids.insert(ids[index]);
+        })?;
         Ok(favorite_ids)
     }
 }

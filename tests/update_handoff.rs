@@ -1,6 +1,8 @@
 //! Exercise the real updater helper across process exit and startup failure.
 
 use std::{
+    env,
+    ffi::OsString,
     fs,
     path::Path,
     process::{Child, Command},
@@ -30,12 +32,19 @@ fn wait_until(stage: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
+fn fixture_name(stem: &str) -> String {
+    format!("{stem}{}", env::consts::EXE_SUFFIX)
+}
+
 #[expect(
     clippy::expect_used,
     reason = "The handoff test requires a compiled subprocess fixture"
 )]
 fn compile_fixture(binary: &Path, opt_level: u8) {
-    let status = Command::new("rustc")
+    let rustc = env::var_os("RUSTC")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| OsString::from("rustc"));
+    let status = Command::new(rustc)
         .arg("--edition=2024")
         .arg("-C")
         .arg(format!("opt-level={opt_level}"))
@@ -75,24 +84,16 @@ fn run_handoff(scenario: HandoffScenario) {
         .canonicalize()
         .expect("absolute installation path");
     let directory = directory.as_path();
-    let binary = directory.join(if cfg!(windows) {
-        "fixture.exe"
-    } else {
-        "fixture"
-    });
+    let binary = directory.join(fixture_name("fixture"));
     compile_fixture(&binary, 0);
-    let target = directory.join(if cfg!(windows) { "ropy.exe" } else { "ropy" });
+    let target = directory.join(fixture_name("ropy"));
     let root = target.with_file_name(format!(
         ".{}-update",
         target.file_name().expect("filename").to_string_lossy()
     ));
     fs::create_dir(&root).expect("transaction directory");
     fs::copy(&binary, &target).expect("original executable");
-    let candidate = directory.join(if cfg!(windows) {
-        "candidate.exe"
-    } else {
-        "candidate"
-    });
+    let candidate = directory.join(fixture_name("candidate"));
     compile_fixture(&candidate, 1);
     fs::copy(candidate, root.join("staged")).expect("staged executable");
     let staged_bytes = fs::read(root.join("staged")).expect("staged contents");
@@ -123,6 +124,14 @@ fn run_handoff(scenario: HandoffScenario) {
     if matches!(scenario, HandoffScenario::FailedStartup) {
         fs::write(root.join("fail-startup"), "fail").expect("failure scenario");
     }
+    let replacement = matches!(scenario, HandoffScenario::StaleInstallation).then(|| {
+        // A different optimization level supplies a different fingerprint while
+        // retaining a valid native executable, including its macOS code signature.
+        // Pre-compile before spawning `parent` so the handoff timeout never races `rustc`.
+        let path = directory.join(fixture_name("replacement"));
+        compile_fixture(&path, 2);
+        path
+    });
     let process_log = fs::File::create(root.join("process.log")).expect("process log");
     let mut parent = ParentGuard(
         Command::new(binary)
@@ -146,10 +155,8 @@ fn run_handoff(scenario: HandoffScenario) {
     assert!(!root.join("new-started").exists());
     assert!(!root.join("backup").exists());
     assert!(root.join("staged").exists());
-    if matches!(scenario, HandoffScenario::StaleInstallation) {
-        // A different optimization level supplies a different fingerprint while
-        // retaining a valid native executable, including its macOS code signature.
-        compile_fixture(&target, 2);
+    if let Some(replacement) = replacement {
+        fs::rename(replacement, &target).expect("replace target installation");
     }
     let original_bytes = fs::read(&target).expect("installed contents before handoff");
     fs::write(root.join("exit-parent"), "exit").expect("request parent exit");

@@ -90,22 +90,21 @@ impl AutoStartManager {
     }
 
     fn resolve_app_path(exe_path: &Path) -> Result<String, AutoStartError> {
+        let exe_str = exe_path.to_str().ok_or_else(|| {
+            AutoStartError::ExecutablePath("Path contains invalid UTF-8".to_string())
+        })?;
+
         #[cfg(target_os = "macos")]
         if let Some(bundle_path) = macos_app_bundle_path(exe_path) {
             return Ok(bundle_path);
         }
 
         #[cfg(target_os = "windows")]
-        {
-            let exe_str = exe_path.to_string_lossy();
-            if let Some(normalised) = normalise_scoop_path(&exe_str) {
-                return Ok(normalised);
-            }
+        if let Some(normalised) = normalise_scoop_path(exe_str) {
+            return Ok(normalised);
         }
 
-        exe_path.to_str().map(ToString::to_string).ok_or_else(|| {
-            AutoStartError::ExecutablePath("Path contains invalid UTF-8".to_string())
-        })
+        Ok(exe_str.to_string())
     }
 
     #[cfg(target_os = "macos")]
@@ -187,11 +186,22 @@ impl AutoStartManager {
 
 #[cfg(any(target_os = "macos", test))]
 fn macos_app_bundle_path(exe_path: &Path) -> Option<String> {
-    let exe_str = exe_path.to_string_lossy();
-    exe_str.rfind(".app/").map(|app_bundle_idx| {
-        // +4 keeps the `.app` suffix in the slice.
-        exe_str[..app_bundle_idx + 4].to_string()
-    })
+    use std::ffi::OsStr;
+
+    exe_path.file_name()?;
+    let macos_dir = exe_path.parent()?;
+    let contents_dir = macos_dir.parent()?;
+    let bundle_dir = contents_dir.parent()?;
+    if macos_dir.file_name() == Some(OsStr::new("MacOS"))
+        && contents_dir.file_name() == Some(OsStr::new("Contents"))
+        && bundle_dir
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        bundle_dir.to_str().map(ToString::to_string)
+    } else {
+        None
+    }
 }
 
 /// Rewrite a Windows path that points through a Scoop versioned
@@ -283,6 +293,56 @@ mod tests {
             macos_app_bundle_path(Path::new("/usr/local/bin/ropy")),
             None
         );
+        assert_eq!(
+            macos_app_bundle_path(Path::new("/Users/dev/notes.app/target/debug/ropy")),
+            None
+        );
+        assert_eq!(
+            macos_app_bundle_path(Path::new("notes.app/target/debug/ropy")),
+            None
+        );
+        assert_eq!(
+            macos_app_bundle_path(Path::new("/Applications/Ropy.app/Contents/MacOS")),
+            None
+        );
+        assert_eq!(
+            macos_app_bundle_path(Path::new("/Applications/Ropy.app/Contents/Resources/ropy")),
+            None
+        );
+        assert_eq!(
+            macos_app_bundle_path(Path::new("/.app/Contents/MacOS/ropy")),
+            None
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_resolve_app_path_rejects_invalid_utf8_before_rewriting() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+        let path = Path::new(OsStr::from_bytes(
+            b"/Applications/Ropy.app/Contents/MacOS/\xff",
+        ));
+        assert!(matches!(
+            AutoStartManager::resolve_app_path(path),
+            Err(AutoStartError::ExecutablePath(_))
+        ));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn test_resolve_app_path_rejects_invalid_utf8_before_scoop_rewriting() {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt as _, path::PathBuf};
+
+        let mut wide: Vec<u16> = r"C:\Users\foo\scoop\apps\ropy\0.5.1\"
+            .encode_utf16()
+            .collect();
+        wide.push(0xD800);
+        let path = PathBuf::from(OsString::from_wide(&wide));
+        assert!(matches!(
+            AutoStartManager::resolve_app_path(&path),
+            Err(AutoStartError::ExecutablePath(_))
+        ));
     }
 
     // Pure-string Scoop normalisation tests — no OS state, safe to run

@@ -24,6 +24,8 @@ pub(crate) enum ActivationError {
     Flush(#[from] wayland_client::backend::WaylandError),
     #[error("compositor does not support xdg_activation_v1")]
     Unsupported,
+    #[error("invalid Wayland activation token")]
+    InvalidToken,
 }
 
 /// Own the activation proxy while retaining GPUI's platform, which owns the
@@ -61,6 +63,7 @@ impl Activation {
     }
 
     pub(crate) fn activate(&self, window: &Window, token: &str) -> Result<(), ActivationError> {
+        validate_token(token)?;
         let RawWindowHandle::Wayland(handle) = HasWindowHandle::window_handle(window)?.as_raw()
         else {
             return Err(ActivationError::NotWayland);
@@ -74,6 +77,13 @@ impl Activation {
         self.connection.flush()?;
         Ok(())
     }
+}
+
+fn validate_token(token: &str) -> Result<(), ActivationError> {
+    if token.is_empty() || token.contains('\0') {
+        return Err(ActivationError::InvalidToken);
+    }
+    Ok(())
 }
 
 impl Drop for Activation {
@@ -108,3 +118,21 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 }
 
 wayland_client::delegate_noop!(State: ignore XdgActivationV1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_token_rejects_empty_and_nul() {
+        assert!(matches!(
+            validate_token(""),
+            Err(ActivationError::InvalidToken)
+        ));
+        assert!(matches!(
+            validate_token("bad\0token"),
+            Err(ActivationError::InvalidToken)
+        ));
+        assert!(validate_token("compositor-token").is_ok());
+    }
+}

@@ -25,6 +25,7 @@ enum Batch {
 #[derive(Clone, Copy)]
 enum Read {
     Get,
+    VisitValues,
     Len,
     Ascending,
     Descending,
@@ -36,7 +37,14 @@ enum Read {
 #[case::clear(Batch::Clear)]
 fn test_batch_in_progress_reads_wait_for_commit(
     #[case] batch: Batch,
-    #[values(Read::Get, Read::Len, Read::Ascending, Read::Descending)] read: Read,
+    #[values(
+        Read::Get,
+        Read::VisitValues,
+        Read::Len,
+        Read::Ascending,
+        Read::Descending
+    )]
+    read: Read,
 ) {
     let backend = MemoryBackend::new();
     let first = backend.open_tree("first").unwrap();
@@ -74,6 +82,21 @@ fn test_batch_in_progress_reads_wait_for_commit(
         let present = matches!(batch, Batch::Write);
         let committed = match read {
             Read::Get => first.get(b"key").unwrap() == present.then(|| b"committed".to_vec()),
+            Read::VisitValues => {
+                let mut visited = Vec::new();
+                let keys = [b"key".as_slice(), b"missing".as_slice()];
+                first
+                    .visit_values(&keys, &mut |index, value| {
+                        visited.push((index, value.to_vec()));
+                    })
+                    .unwrap();
+                let expected = if present {
+                    vec![(0, b"committed".to_vec())]
+                } else {
+                    Vec::new()
+                };
+                visited == expected
+            }
             Read::Len => first.len().unwrap() == usize::from(present),
             Read::Ascending | Read::Descending => {
                 let mut entries = Vec::new();
@@ -151,4 +174,32 @@ fn test_scan_callback_reads_other_tree_and_mutates_source_snapshot(#[case] desce
         expected.reverse();
     }
     assert_eq!(visited, expected);
+}
+
+#[test]
+fn test_visit_values_honors_fail_next_get_once_and_preserves_request_order() {
+    let backend = MemoryBackend::new();
+    let tree = backend.open_tree("records").unwrap();
+    tree.insert(b"a", b"alpha").unwrap();
+    tree.insert(b"c", b"gamma").unwrap();
+
+    tree.fail_next_get();
+    let mut visited = Vec::new();
+    let keys = [b"c".as_slice(), b"b".as_slice(), b"a".as_slice()];
+    assert!(
+        tree.visit_values(&keys, &mut |index, value| {
+            visited.push((index, value.to_vec()));
+        })
+        .is_err()
+    );
+    assert_eq!(visited, Vec::<(usize, Vec<u8>)>::new());
+
+    tree.visit_values(&keys, &mut |index, value| {
+        visited.push((index, value.to_vec()));
+    })
+    .unwrap();
+    assert_eq!(
+        visited,
+        vec![(0, b"gamma".to_vec()), (2, b"alpha".to_vec())]
+    );
 }

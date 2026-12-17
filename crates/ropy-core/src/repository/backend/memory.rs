@@ -204,6 +204,24 @@ impl KvTree for MemoryTreeHandle {
         Ok(entries.get(key).cloned())
     }
 
+    fn visit_values(
+        &self,
+        keys: &[&[u8]],
+        visit: &mut dyn FnMut(usize, &[u8]),
+    ) -> Result<(), RepositoryError> {
+        if self.tree.fail_next_get.swap(false, Ordering::SeqCst) {
+            return Err(RepositoryError::Query("injected key read failure".into()));
+        }
+        let _transaction = recover_lock(self.transaction_lock.lock());
+        let entries = recover_lock(self.tree.entries.read());
+        for (index, key) in keys.iter().enumerate() {
+            if let Some(value) = entries.get(*key) {
+                visit(index, value);
+            }
+        }
+        Ok(())
+    }
+
     fn remove(&self, key: &[u8]) -> Result<bool, RepositoryError> {
         let _transaction = recover_lock(self.transaction_lock.lock());
         let entries_lock = self.tree.entries.write();

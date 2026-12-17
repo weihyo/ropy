@@ -1,8 +1,11 @@
 //! Isolated hidden desktop for the v1 RSS baseline; no OS integrations are started.
 
 use std::{
+    cell::RefCell,
     ffi::OsString,
+    io::Write as _,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, Mutex, RwLock},
 };
 
@@ -25,6 +28,8 @@ pub(crate) enum BenchmarkError {
     Io(#[from] std::io::Error),
     #[error("benchmark repository failed: {0}")]
     Repository(#[from] crate::repository::errors::RepositoryError),
+    #[error("failed to create benchmark window: {0}")]
+    Window(String),
 }
 
 pub(crate) fn parse(args: &[OsString]) -> Result<Option<PathBuf>, BenchmarkError> {
@@ -38,6 +43,10 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Option<PathBuf>, BenchmarkError
 }
 
 pub(crate) fn run(ready: PathBuf) -> Result<(), BenchmarkError> {
+    crate::utils::logging::with_stderr_logging(move || run_inner(ready))
+}
+
+fn run_inner(ready: PathBuf) -> Result<(), BenchmarkError> {
     // Require a fresh directory beside the readiness file. The runner owns its
     // lifetime, including cleanup after terminating the GUI process.
     let directory = ready
@@ -55,6 +64,8 @@ pub(crate) fn run(ready: PathBuf) -> Result<(), BenchmarkError> {
         records.len()
     );
     let repository = Arc::new(repository);
+    let failure = Rc::new(RefCell::new(None));
+    let failure_for_app = Rc::clone(&failure);
     let platform = gpui_kit::platform::current_platform(false);
     #[cfg(target_os = "macos")]
     crate::gui::set_activation_policy_accessory(platform.as_ref());
@@ -68,6 +79,20 @@ pub(crate) fn run(ready: PathBuf) -> Result<(), BenchmarkError> {
         rust_i18n::set_locale(settings.language.code());
         cx.set_global(GlobalSettings::new(settings));
         cx.set_global(GlobalRepository::new(Some(repository)));
+        let quit_failure = Rc::clone(&failure_for_app);
+        cx.on_app_quit(move |cx| {
+            if cx.has_global::<GlobalRepository>() {
+                drop(cx.remove_global::<GlobalRepository>());
+            }
+            let error = quit_failure.borrow_mut().take();
+            async move {
+                if let Some(error) = error {
+                    let _ = writeln!(std::io::stderr(), "benchmark: {error}");
+                    std::process::exit(1);
+                }
+            }
+        })
+        .detach();
         let (copy_tx, _copy_rx) = async_channel::unbounded();
         let opening = crate::gui::create_window(
             cx,
@@ -78,21 +103,27 @@ pub(crate) fn run(ready: PathBuf) -> Result<(), BenchmarkError> {
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {
                 tracing::error!(%error, "failed to create benchmark window");
+                *failure_for_app.borrow_mut() = Some(BenchmarkError::Window(error.to_string()));
                 cx.update(|cx| cx.quit());
                 return;
             }
             // Publish atomically only after the real hidden board has been created.
             let pending = ready.with_extension("pending");
-            if std::fs::write(&pending, readiness)
-                .and_then(|()| std::fs::rename(pending, &ready))
-                .is_err()
+            if let Err(error) =
+                std::fs::write(&pending, readiness).and_then(|()| std::fs::rename(pending, &ready))
             {
+                tracing::error!(
+                    %error,
+                    path = %ready.display(),
+                    "failed to write benchmark readiness file"
+                );
+                *failure_for_app.borrow_mut() = Some(error.into());
                 cx.update(|cx| cx.quit());
             }
         })
         .detach();
     });
-    Ok(())
+    failure.take().map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

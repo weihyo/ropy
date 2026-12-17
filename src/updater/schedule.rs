@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct CheckSchedule {
     last_check: u64,
@@ -13,8 +13,12 @@ pub(crate) struct CheckSchedule {
 
 impl CheckSchedule {
     pub(crate) fn load() -> Self {
-        Self::path()
-            .and_then(|path| std::fs::read(path).ok())
+        Self::path().map_or_else(Self::default, |path| Self::load_from(&path))
+    }
+
+    fn load_from(path: &std::path::Path) -> Self {
+        std::fs::read(path)
+            .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     }
@@ -108,5 +112,26 @@ mod tests {
         schedule.record(100, true, false);
         assert!(schedule.channel_changed(true));
         assert!(!schedule.channel_changed(false));
+    }
+
+    #[test]
+    fn test_schedule_backward_clock_skew_marks_check_due() {
+        let mut schedule = CheckSchedule::default();
+        schedule.record(10_000, true, false);
+        assert!(!schedule.is_due(10_000));
+        assert!(schedule.is_due(9_999));
+    }
+
+    #[test]
+    fn test_schedule_load_from_corrupt_json_falls_back_to_default() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("update-check.json");
+        std::fs::write(&path, b"{ not valid json")?;
+
+        let loaded = CheckSchedule::load_from(&path);
+
+        assert_eq!(loaded, CheckSchedule::default());
+        assert!(loaded.is_due(0));
+        Ok(())
     }
 }

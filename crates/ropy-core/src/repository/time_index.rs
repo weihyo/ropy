@@ -39,6 +39,10 @@ impl<T: KvTree> TimeIndex<T> {
         Self { entries, id_lookup }
     }
 
+    pub(super) fn is_empty(&self) -> Result<bool, RepositoryError> {
+        Ok(self.entries.is_empty()? && self.id_lookup.is_empty()?)
+    }
+
     pub(super) fn key_for_id(&self, id: u64) -> Result<Option<[u8; 16]>, RepositoryError> {
         self.id_lookup
             .get(&id.to_be_bytes())?

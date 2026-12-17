@@ -4,11 +4,7 @@
 //! swapping the database only requires providing an alternative
 //! [`StorageBackend`] implementation.
 
-use std::{
-    fs,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{fs, path::PathBuf, sync::Arc};
 
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 
@@ -21,6 +17,12 @@ use crate::repository::{
 const DB_CACHE_CAPACITY: usize = 8 * 1024 * 1024;
 
 type RedbTableDefinition<'a> = TableDefinition<'a, &'static [u8], &'static [u8]>;
+
+const fn write_tree(write: &TreeWrite<'_>) -> &'static str {
+    match write {
+        TreeWrite::Insert(key, _) | TreeWrite::Remove(key) => key.tree,
+    }
+}
 
 /// A [`StorageBackend`] backed by the redb embedded database.
 #[derive(Debug)]
@@ -66,7 +68,9 @@ impl RedbBackend {
 
         Ok(Self {
             db: Arc::new(db),
-            path: db_path.canonicalize()?,
+            path: db_path
+                .canonicalize()
+                .map_err(|error| RepositoryError::DatabaseOpen(error.to_string()))?,
             #[cfg(test)]
             fail_write_after: std::sync::atomic::AtomicUsize::new(usize::MAX),
         })
@@ -99,31 +103,37 @@ impl StorageBackend for RedbBackend {
         let fail_after = self
             .fail_write_after
             .swap(usize::MAX, std::sync::atomic::Ordering::SeqCst);
-        for (index, write) in writes.iter().enumerate() {
-            #[cfg(not(test))]
-            let _ = index;
-            #[cfg(test)]
-            if index == fail_after {
-                return Err(RepositoryError::Insert(
-                    "injected transaction failure".into(),
-                ));
-            }
-            match write {
-                TreeWrite::Insert(key, value) => {
-                    let mut table = transaction
-                        .open_table(RedbTree::table_definition(key.tree))
-                        .map_err(|error| RepositoryError::Insert(error.to_string()))?;
-                    table
-                        .insert(key.key, *value)
-                        .map_err(|error| RepositoryError::Insert(error.to_string()))?;
+        #[cfg(test)]
+        let mut index = 0;
+        for group in writes.chunk_by(|left, right| write_tree(left) == write_tree(right)) {
+            let open_error: fn(String) -> RepositoryError = match group[0] {
+                TreeWrite::Insert(..) => RepositoryError::Insert,
+                TreeWrite::Remove(..) => RepositoryError::Delete,
+            };
+            let mut table = transaction
+                .open_table(RedbTree::table_definition(write_tree(&group[0])))
+                .map_err(|error| open_error(error.to_string()))?;
+            for write in group {
+                #[cfg(test)]
+                {
+                    if index == fail_after {
+                        return Err(RepositoryError::Insert(
+                            "injected transaction failure".into(),
+                        ));
+                    }
+                    index += 1;
                 }
-                TreeWrite::Remove(key) => {
-                    let mut table = transaction
-                        .open_table(RedbTree::table_definition(key.tree))
-                        .map_err(|error| RepositoryError::Delete(error.to_string()))?;
-                    table
-                        .remove(key.key)
-                        .map_err(|error| RepositoryError::Delete(error.to_string()))?;
+                match write {
+                    TreeWrite::Insert(key, value) => {
+                        table
+                            .insert(key.key, *value)
+                            .map_err(|error| RepositoryError::Insert(error.to_string()))?;
+                    }
+                    TreeWrite::Remove(key) => {
+                        table
+                            .remove(key.key)
+                            .map_err(|error| RepositoryError::Delete(error.to_string()))?;
+                    }
                 }
             }
         }
@@ -198,7 +208,6 @@ pub fn redb_backend_factory(db_path: &PathBuf) -> Result<RedbBackend, Repository
 pub struct RedbTree {
     db: Arc<Database>,
     name: String,
-    write_lock: Mutex<()>,
     #[cfg(test)]
     fail_next_len: std::sync::atomic::AtomicBool,
 }
@@ -223,7 +232,6 @@ impl RedbTree {
         Ok(Self {
             db,
             name,
-            write_lock: Mutex::new(()),
             #[cfg(test)]
             fail_next_len: std::sync::atomic::AtomicBool::new(false),
         })
@@ -262,10 +270,6 @@ impl RedbTree {
             &mut redb::Table<'_, &'static [u8], &'static [u8]>,
         ) -> Result<R, RepositoryError>,
     ) -> Result<R, RepositoryError> {
-        let _guard = self
-            .write_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let write_txn = self
             .db
             .begin_write()

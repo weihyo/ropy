@@ -3,6 +3,7 @@
 use std::{
     cell::RefCell,
     ffi::OsString,
+    io::Write as _,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex, RwLock},
@@ -14,7 +15,8 @@ use gpui_kit::{
     Window, WindowBounds, WindowKind, WindowOptions, div,
     prelude::{InteractiveElement, ParentElement, Styled},
 };
-use image::{Rgba, RgbaImage};
+#[cfg(any(all(feature = "driver", debug_assertions), test))]
+use image::RgbaImage;
 use rust_i18n::t;
 use thiserror::Error;
 
@@ -29,10 +31,6 @@ use crate::{
 };
 
 const LOGO: &str = "logo.png";
-const GAP: u32 = 12;
-const DECORATION_PADDING: u32 = 16;
-const SHADOW_OFFSET: u32 = 4;
-const SHADOW_BLUR: f32 = 4.0;
 
 #[cfg(all(feature = "driver", debug_assertions))]
 mod hero;
@@ -61,16 +59,12 @@ pub(crate) enum PromoCommand {
         list: PathBuf,
         grid: PathBuf,
     },
-    Compose {
-        output: PathBuf,
-        inputs: [PathBuf; 4],
-    },
 }
 
 #[derive(Debug, Error)]
 pub(crate) enum PromoError {
     #[error(
-        "usage: --promo[-preview] THEME LOCALE READY_FILE | --promo --screenshot [--grid] THEME LOCALE PNG | --compose-promo --hero OUTPUT LIST GRID | --compose-promo OUTPUT PNG PNG PNG PNG"
+        "usage: --promo[-preview] THEME LOCALE READY_FILE | --promo --screenshot [--grid] THEME LOCALE PNG | --compose-promo --hero OUTPUT LIST GRID"
     )]
     Arguments,
     #[cfg(not(all(feature = "driver", debug_assertions)))]
@@ -83,10 +77,9 @@ pub(crate) enum PromoError {
     UnknownPreset,
     #[error("promotional capture I/O failed: {0}")]
     Io(#[from] std::io::Error),
+    #[cfg(all(feature = "driver", debug_assertions))]
     #[error("promotional image failed: {0}")]
     Image(#[from] image::ImageError),
-    #[error("four nonblank, equally sized screenshots are required")]
-    InvalidScreenshots,
     #[error("failed to create promotional window: {0}")]
     Window(String),
     #[error("failed to load promotional logo: {0}")]
@@ -135,28 +128,22 @@ impl PromoCommand {
                 }))
             }
             Some("--compose-promo") => {
-                if args.get(1).is_some_and(|arg| arg == "--hero") {
-                    #[cfg(not(all(feature = "driver", debug_assertions)))]
-                    return Err(PromoError::DriverUnavailable);
-                    #[cfg(all(feature = "driver", debug_assertions))]
-                    {
-                        let [_, _, output, list, grid] = args else {
-                            return Err(PromoError::Arguments);
-                        };
-                        return Ok(Some(Self::Hero {
-                            output: output.into(),
-                            list: list.into(),
-                            grid: grid.into(),
-                        }));
-                    }
-                }
-                let [_, output, a, b, c, d] = args else {
+                if args.get(1).is_none_or(|arg| arg != "--hero") {
                     return Err(PromoError::Arguments);
-                };
-                Ok(Some(Self::Compose {
-                    output: output.into(),
-                    inputs: [a.into(), b.into(), c.into(), d.into()],
-                }))
+                }
+                #[cfg(all(feature = "driver", debug_assertions))]
+                {
+                    let [_, _, output, list, grid] = args else {
+                        return Err(PromoError::Arguments);
+                    };
+                    Ok(Some(Self::Hero {
+                        output: output.into(),
+                        list: list.into(),
+                        grid: grid.into(),
+                    }))
+                }
+                #[cfg(not(all(feature = "driver", debug_assertions)))]
+                Err(PromoError::DriverUnavailable)
             }
             _ => Ok(None),
         }
@@ -172,7 +159,6 @@ impl PromoCommand {
             } => capture(theme, language, output, mode),
             #[cfg(all(feature = "driver", debug_assertions))]
             Self::Hero { output, list, grid } => hero::compose(&output, &list, &grid),
-            Self::Compose { output, inputs } => compose(&output, &inputs),
         }
     }
 }
@@ -382,6 +368,30 @@ fn open_promo_window(records: Vec<ClipboardRecord>, fixture: &Path, cx: &mut App
     ))
 }
 
+// NSApplication can terminate without returning from Application::run. Own
+// cleanup in GPUI shutdown and close the database before removing its files.
+fn cleanup_on_quit(
+    fixture: Rc<RefCell<Option<tempfile::TempDir>>>,
+    failure: CaptureFailure,
+    cx: &App,
+) {
+    cx.on_app_quit(move |cx| {
+        if cx.has_global::<GlobalRepository>() {
+            drop(cx.remove_global::<GlobalRepository>());
+        }
+        let directory = fixture.borrow_mut().take();
+        let error = failure.borrow_mut().take();
+        async move {
+            let cleanup = directory.map(tempfile::TempDir::close).transpose();
+            if let Some(error) = error.or_else(|| cleanup.err().map(PromoError::from)) {
+                let _ = writeln!(std::io::stderr(), "promo: {error}");
+                std::process::exit(1);
+            }
+        }
+    })
+    .detach();
+}
+
 fn capture(
     theme: ThemeId,
     language: Language,
@@ -394,7 +404,7 @@ fn capture(
             .filter(|p| !p.is_empty())
             .unwrap_or_else(|| Path::new(".")),
     )?;
-    // Keep the TempDir here until the event loop exits, not in its setup closure.
+    // Keep the TempDir alive until screenshot rendering returns or GPUI shuts down.
     let fixture_path = fixture.path().to_path_buf();
     let logo = fixture_path.join(LOGO);
     let mut settings = demo_settings(theme, language);
@@ -432,12 +442,14 @@ fn capture(
     }
 
     let failure = CaptureFailure::default();
-    let failure_for_app = failure.clone();
+    let failure_for_app = Rc::clone(&failure);
+    let fixture = Rc::new(RefCell::new(Some(fixture)));
     let platform = crate::demo::promo_platform();
     #[cfg(target_os = "macos")]
     crate::gui::set_activation_policy_accessory(platform.as_ref());
     let application = gpui_kit::Application::with_platform(platform);
     application.with_assets(Assets).run(move |cx| {
+        cleanup_on_quit(fixture, Rc::clone(&failure_for_app), cx);
         let opening = open(cx);
         cx.spawn(async move |cx| {
             let result = match opening {
@@ -471,80 +483,12 @@ fn capture(
     failure.take().map_or(Ok(()), Err)
 }
 
+#[cfg(any(all(feature = "driver", debug_assertions), test))]
 fn is_blank(image: &RgbaImage) -> bool {
-    image.pixels().all(|pixel| pixel == image.get_pixel(0, 0))
-}
-
-fn compose(output: &Path, inputs: &[PathBuf; 4]) -> Result<(), PromoError> {
-    let images = inputs
-        .iter()
-        .map(|path| image::open(path).map(image::DynamicImage::into_rgba8))
-        .collect::<Result<Vec<_>, _>>()?;
-    let (width, height) = images[0].dimensions();
-    if width == 0
-        || height == 0
-        || images
-            .iter()
-            .any(|image| image.dimensions() != (width, height) || is_blank(image))
-    {
-        return Err(PromoError::InvalidScreenshots);
-    }
-    let tile_width = width
-        .checked_add(DECORATION_PADDING * 2)
-        .ok_or(PromoError::InvalidScreenshots)?;
-    let tile_height = height
-        .checked_add(DECORATION_PADDING * 2)
-        .ok_or(PromoError::InvalidScreenshots)?;
-    let out_width = tile_width
-        .checked_mul(2)
-        .and_then(|v| v.checked_add(GAP * 3))
-        .ok_or(PromoError::InvalidScreenshots)?;
-    let out_height = tile_height
-        .checked_mul(2)
-        .and_then(|v| v.checked_add(GAP * 3))
-        .ok_or(PromoError::InvalidScreenshots)?;
-    let mut composite = RgbaImage::new(out_width, out_height);
-    for (image, (x, y)) in images.iter().zip([
-        (GAP, GAP),
-        (tile_width + GAP * 2, GAP),
-        (GAP, tile_height + GAP * 2),
-        (tile_width + GAP * 2, tile_height + GAP * 2),
-    ]) {
-        let decorated = decorate_screenshot(image, tile_width, tile_height);
-        image::imageops::overlay(&mut composite, &decorated, i64::from(x), i64::from(y));
-    }
-    composite.save(output)?;
-    Ok(())
-}
-
-fn decorate_screenshot(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
-    let mut shadow = RgbaImage::new(width, height);
-    let mut border = RgbaImage::new(width, height);
-    for (x, y, pixel) in image.enumerate_pixels() {
-        let x = x + DECORATION_PADDING;
-        let y = y + DECORATION_PADDING;
-        shadow.put_pixel(x, y + SHADOW_OFFSET, Rgba([0, 0, 0, pixel[3] / 4]));
-        // Dilate the alpha silhouette by one pixel so the border follows
-        // rounded corners without painting a rectangle around transparent areas.
-        let alpha = pixel[3].min(180);
-        for by in y - 1..=y + 1 {
-            for bx in x - 1..=x + 1 {
-                let target = border.get_pixel_mut(bx, by);
-                if alpha > target[3] {
-                    *target = Rgba([110, 115, 125, alpha]);
-                }
-            }
-        }
-    }
-    let mut decorated = image::imageops::blur(&shadow, SHADOW_BLUR);
-    image::imageops::overlay(&mut decorated, &border, 0, 0);
-    image::imageops::overlay(
-        &mut decorated,
-        image,
-        i64::from(DECORATION_PADDING),
-        i64::from(DECORATION_PADDING),
-    );
-    decorated
+    let mut pixels = image.pixels();
+    pixels
+        .next()
+        .is_none_or(|first| pixels.all(|pixel| pixel == first))
 }
 
 #[cfg(test)]

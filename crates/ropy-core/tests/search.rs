@@ -17,6 +17,7 @@ use ropy_core::{
 #[case("你好 世界！", "世界", false, true, true)]
 #[case("xé-é-é", "é-é", false, true, true)]
 #[case("xa-a-a", "a-a", true, true, true)]
+#[case("xa-a-ax", "a-a", true, true, false)]
 #[case("cat_cat cat2", "cat", false, true, false)]
 #[case("éCat", "cat", false, true, false)]
 #[case("🙂Cat🙂", "cat", false, true, true)]
@@ -45,25 +46,48 @@ fn test_search_unicode_and_boundaries_preserve_literal_contract(
 }
 
 #[rstest::rstest]
-#[case(r#"["file:///tmp/Final%20Report.pdf"]"#, "final report", true)]
-#[case(r#"["/tmp/报告.pdf","/tmp/notes.txt"]"#, "报告", true)]
-#[case(r#"["/tmp/\u62a5\u544a.pdf"]"#, "报告", true)]
-#[case(r#"["/tmp/report%20final.txt"]"#, "report final", false)]
-#[case(r#"["/tmp/a","/tmp/b"]"#, "a/tmp", false)]
-#[case("file://localhost/tmp/Report%20Final.pdf", "report final", true)]
-#[case("[broken", "broken", true)]
-#[case(r#"["", "   "]"#, " ", false)]
+#[case(
+    r#"["file:///tmp/Final%20Report.pdf"]"#,
+    "final report",
+    false,
+    false,
+    true
+)]
+#[case(r#"["/tmp/报告.pdf","/tmp/notes.txt"]"#, "报告", false, false, true)]
+#[case(r#"["/tmp/\u62a5\u544a.pdf"]"#, "报告", false, false, true)]
+#[case(r#"["/tmp/report%20final.txt"]"#, "report final", false, false, false)]
+#[case(r#"["/tmp/a","/tmp/b"]"#, "a/tmp", false, false, false)]
+#[case(
+    "file://localhost/tmp/Report%20Final.pdf",
+    "report final",
+    false,
+    false,
+    true
+)]
+#[case("[broken", "broken", false, false, true)]
+#[case(r#"["", "   "]"#, " ", false, false, false)]
+#[case(r#"["/tmp/Report.pdf"]"#, "Report", true, false, true)]
+#[case(r#"["/tmp/Report.pdf"]"#, "report", true, false, false)]
+#[case(r#"["/tmp/final-report.pdf"]"#, "report", false, true, true)]
+#[case(r#"["/tmp/final_report.pdf"]"#, "report", false, true, false)]
+#[case(r#"["/tmp/Final-Report.pdf"]"#, "Report", true, true, true)]
+#[case(r#"["/tmp/Final-Report.pdf"]"#, "report", true, true, false)]
 fn test_search_file_paths_use_decoded_individual_paths(
     #[case] content: &str,
     #[case] query: &str,
+    #[case] case_sensitive: bool,
+    #[case] whole_word: bool,
     #[case] expected: bool,
 ) {
     let records = [record(1, content, ContentType::FilePath)];
+    let mut options = SearchOptions::default();
+    options.case_sensitive = case_sensitive;
+    options.whole_word = whole_word;
     let matches = filter_records_by_query(
         &records,
         query,
         ContentFilter::Files,
-        SearchOptions::default(),
+        options,
         &HashSet::new(),
         false,
     );

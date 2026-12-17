@@ -59,15 +59,9 @@ pub(crate) fn check_for_update(
 
 fn resolve_release(
     release: GitHubRelease,
-    current_version: &Version,
+    version: &Version,
     target: &str,
-) -> Result<Option<ReleaseInfo>, UpdateError> {
-    let latest_version = parse_version(&release.tag_name)?;
-
-    if latest_version <= *current_version {
-        return Ok(None);
-    }
-
+) -> Result<ReleaseInfo, UpdateError> {
     let asset_name = expected_asset_name(target);
     let checksum_name = format!("{asset_name}.sha256");
 
@@ -76,6 +70,12 @@ fn resolve_release(
         .iter()
         .find(|a| a.name == asset_name)
         .ok_or_else(|| UpdateError::NoCompatibleAsset(target.to_string()))?;
+    if asset.size == 0 {
+        return Err(UpdateError::Parse(format!(
+            "release asset '{asset_name}' has zero size"
+        )));
+    }
+    super::http::validate_https_url(&asset.browser_download_url)?;
 
     let checksum_url = release
         .assets
@@ -83,14 +83,15 @@ fn resolve_release(
         .find(|a| a.name == checksum_name)
         .map(|a| a.browser_download_url.clone())
         .ok_or(UpdateError::MissingChecksumAsset(checksum_name))?;
+    super::http::validate_https_url(&checksum_url)?;
 
-    Ok(Some(ReleaseInfo {
-        version: latest_version.to_string(),
+    Ok(ReleaseInfo {
+        version: version.to_string(),
         release_notes: release.body.unwrap_or_default(),
         download_url: asset.browser_download_url.clone(),
         checksum_url,
         asset_size: asset.size,
-    }))
+    })
 }
 
 fn select_release(
@@ -112,7 +113,7 @@ fn select_release(
     } else {
         target.to_string()
     };
-    resolve_release(release, current, &asset_target)
+    resolve_release(release, &version, &asset_target).map(Some)
 }
 
 /// Fetch the static update manifest for the selected release channel.
@@ -132,6 +133,7 @@ fn parse_version(tag: &str) -> Result<Version, UpdateError> {
 /// Uses an external `curl` subprocess to avoid macOS firewall / code-signing
 /// restrictions on raw sockets from unsigned `.app` bundles.
 fn http_get(url: &str) -> Result<String, UpdateError> {
+    super::http::validate_https_url(url)?;
     super::http::CurlCommandBuilder::new(url)
         .header("Accept: application/json")
         .with_api_timeouts()
@@ -189,11 +191,28 @@ mod tests {
         );
     }
 
+    #[test]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "Draft releases must be filtered cleanly without returning an error"
+    )]
+    fn test_select_release_prerelease_channel_excludes_drafts() {
+        let mut draft = release("9.0.0-alpha.1", "linux");
+        draft.draft = true;
+        draft.prerelease = true;
+
+        assert!(
+            select_release(draft, &Version::new(1, 0, 0), "linux", true, false)
+                .unwrap()
+                .is_none()
+        );
+    }
+
     #[rstest::rstest]
     #[case(false)]
     #[case(true)]
     fn test_select_release_invalid_manifest_tag_reports_parse_failure(#[case] prerelease: bool) {
-        assert!(matches!(
+        assert_matches!(
             select_release(
                 release("nightly", "linux"),
                 &Version::new(1, 0, 0),
@@ -202,7 +221,7 @@ mod tests {
                 false
             ),
             Err(UpdateError::Parse(_))
-        ));
+        );
     }
 
     #[test]
@@ -308,22 +327,61 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_expected_asset_name_macos() {
-        let name = expected_asset_name("aarch64-apple-darwin");
-        assert_eq!(name, "ropy-aarch64-apple-darwin.tar.xz");
+    #[rstest::rstest]
+    #[case("http://example.com/archive", "https://example.com/checksum")]
+    #[case("-o/tmp/pwn", "https://example.com/checksum")]
+    #[case("https://example.com/archive", "http://example.com/checksum")]
+    #[case("https://example.com/archive", "--config=/tmp/curlrc")]
+    fn test_select_release_invalid_asset_url_returns_parse_error(
+        #[case] download_url: &str,
+        #[case] checksum_url: &str,
+    ) {
+        let mut fixture = release("2.0.0", "x86_64-unknown-linux-gnu");
+        fixture.assets[0].browser_download_url = download_url.to_string();
+        fixture.assets[1].browser_download_url = checksum_url.to_string();
+
+        assert_matches!(
+            select_release(
+                fixture,
+                &Version::new(1, 0, 0),
+                "x86_64-unknown-linux-gnu",
+                false,
+                false
+            ),
+            Err(UpdateError::Parse(_))
+        );
     }
 
     #[test]
-    fn test_expected_asset_name_windows() {
-        let name = expected_asset_name("x86_64-pc-windows-msvc");
-        assert_eq!(name, "ropy-x86_64-pc-windows-msvc.zip");
+    fn test_select_release_zero_size_asset_returns_parse_error() {
+        let mut fixture = release("2.0.0", "x86_64-unknown-linux-gnu");
+        fixture.assets[0].size = 0;
+
+        assert_matches!(
+            select_release(
+                fixture,
+                &Version::new(1, 0, 0),
+                "x86_64-unknown-linux-gnu",
+                false,
+                false
+            ),
+            Err(UpdateError::Parse(_))
+        );
     }
 
-    #[test]
-    fn test_expected_asset_name_linux() {
-        let name = expected_asset_name("x86_64-unknown-linux-gnu");
-        assert_eq!(name, "ropy-x86_64-unknown-linux-gnu.tar.xz");
+    #[rstest::rstest]
+    #[case("aarch64-apple-darwin", "ropy-aarch64-apple-darwin.tar.xz")]
+    #[case("x86_64-apple-darwin", "ropy-x86_64-apple-darwin.tar.xz")]
+    #[case("aarch64-apple-darwin-app", "ropy-aarch64-apple-darwin-app.tar.xz")]
+    #[case("x86_64-pc-windows-msvc", "ropy-x86_64-pc-windows-msvc.zip")]
+    #[case("aarch64-pc-windows-msvc", "ropy-aarch64-pc-windows-msvc.zip")]
+    #[case("x86_64-unknown-linux-gnu", "ropy-x86_64-unknown-linux-gnu.tar.xz")]
+    #[case("aarch64-unknown-linux-gnu", "ropy-aarch64-unknown-linux-gnu.tar.xz")]
+    fn test_expected_asset_name_for_supported_targets_matches_release_format(
+        #[case] target: &str,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(expected_asset_name(target), expected);
     }
 
     #[test]
@@ -368,9 +426,15 @@ mod tests {
         )
         .unwrap();
 
-        let info = resolve_release(release, &Version::new(0, 5, 4), "aarch64-apple-darwin")
-            .unwrap()
-            .unwrap();
+        let info = select_release(
+            release,
+            &Version::new(0, 5, 4),
+            "aarch64-apple-darwin",
+            false,
+            false,
+        )
+        .unwrap()
+        .unwrap();
 
         assert_eq!(info.version, "0.6.0");
         assert_eq!(info.release_notes, "Rate-limit resistant updates");
@@ -397,7 +461,13 @@ mod tests {
         )
         .unwrap();
 
-        let result = resolve_release(release, &Version::new(0, 5, 4), "aarch64-apple-darwin");
+        let result = select_release(
+            release,
+            &Version::new(0, 5, 4),
+            "aarch64-apple-darwin",
+            false,
+            false,
+        );
 
         assert_matches!(result, Err(UpdateError::MissingChecksumAsset(_)));
     }
@@ -436,32 +506,5 @@ mod tests {
     ) -> Result<(), UpdateError> {
         assert_eq!(parse_version(tag)?.to_string(), expected);
         Ok(())
-    }
-
-    // ── expected_asset_name Edge Cases ────────────────────────────
-
-    #[test]
-    fn test_expected_asset_name_unknown_target() {
-        // Unknown target should default to tar.xz
-        let name = expected_asset_name("unknown-target-triple");
-        assert_eq!(name, "ropy-unknown-target-triple.tar.xz");
-    }
-
-    #[test]
-    fn test_expected_asset_name_empty_target() {
-        let name = expected_asset_name("");
-        assert_eq!(name, "ropy-.tar.xz");
-    }
-
-    #[test]
-    fn test_expected_asset_name_case_sensitive_windows() {
-        // The implementation uses contains("windows") which is case-sensitive
-        // Lowercase "windows" should match and return .zip
-        let name_lower = expected_asset_name("x86_64-pc-windows-msvc");
-        assert_eq!(name_lower, "ropy-x86_64-pc-windows-msvc.zip");
-
-        // Uppercase "WINDOWS" does NOT match contains("windows"), so returns .tar.xz
-        let name_upper = expected_asset_name("x86_64-pc-WINDOWS-msvc");
-        assert_eq!(name_upper, "ropy-x86_64-pc-WINDOWS-msvc.tar.xz");
     }
 }

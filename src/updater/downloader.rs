@@ -1,7 +1,7 @@
 //! Download, verify and stage an update without changing the running installation.
 
 use std::{
-    io::Read,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -13,6 +13,18 @@ use super::{
 };
 
 const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
+const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_DOWNLOAD_STDERR_BYTES: u64 = 8 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 10_000;
+const MAX_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
+#[cfg(not(target_os = "windows"))]
+const MAX_XZ_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownloadProgress {
+    Complete,
+    Incomplete,
+}
 
 /// Download and verify a release, then stage its executable or application bundle.
 /// Progress and phase changes are sent to the foreground update controller.
@@ -23,17 +35,14 @@ pub(crate) fn download_and_stage(
     let installation = super::installation::Installation::current()?;
     let target = installation.target()?;
     let checksum_url = required_checksum_url(release)?;
+    super::http::validate_https_url(&release.download_url)?;
+    super::http::validate_https_url(checksum_url)?;
     let tmp_dir = tempfile::tempdir().map_err(UpdateError::Io)?;
-    let asset_name = release
-        .download_url
-        .rsplit('/')
-        .next()
-        .unwrap_or("ropy-update");
-    if asset_name.is_empty() || asset_name == "." || asset_name == ".." || asset_name.contains('\\')
-    {
-        return Err(UpdateError::Parse("invalid archive filename".into()));
-    }
-    let asset_path = tmp_dir.path().join(asset_name);
+    let asset_path = tmp_dir.path().join(if cfg!(target_os = "windows") {
+        "update.zip"
+    } else {
+        "update.tar.xz"
+    });
 
     // 1. Download the archive
     tracing::info!(url = %release.download_url, dest = %asset_path.display(), size = release.asset_size, "downloading update asset");
@@ -104,35 +113,80 @@ fn download_file(
 
     let mut file = std::fs::File::create(dest)?;
     let mut child = curl_command
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| UpdateError::Network(format!("failed to launch curl: {error}")))?;
-    let result = child
-        .stdout
-        .take()
-        .ok_or_else(|| UpdateError::Network("failed to capture curl stdout".into()))
-        .and_then(|mut reader| stream_download(&mut reader, &mut file, total_size, progress_tx));
-    if result.is_err() {
+    let (Some(mut stdout_pipe), Some(stderr_pipe)) = (child.stdout.take(), child.stderr.take())
+    else {
         let _ = child.kill();
-    }
+        let _ = child.wait();
+        return Err(UpdateError::Network("failed to capture curl stdio".into()));
+    };
+
+    let (stream_result, stderr_bytes) = std::thread::scope(|scope| {
+        let stderr_task = scope.spawn(move || read_bounded_stderr(stderr_pipe));
+        let stream_result =
+            stream_download_bytes(&mut stdout_pipe, &mut file, total_size, progress_tx);
+        drop(stdout_pipe);
+        if stream_result.is_err() {
+            let _ = child.kill();
+        }
+        let stderr_bytes = stderr_task.join().unwrap_or_default();
+        (stream_result, stderr_bytes)
+    });
+
     let status = child.wait()?;
-    result?;
-    if !status.success() {
-        return Err(UpdateError::Network(format!(
-            "curl download failed (exit {status})"
-        )));
-    }
+    let outcome = stream_result?;
+    finalize_download(
+        outcome,
+        status.success(),
+        &status.to_string(),
+        &stderr_bytes,
+    )?;
     file.sync_all()?;
     Ok(())
 }
 
-fn stream_download(
+fn read_bounded_stderr(mut reader: impl Read) -> Vec<u8> {
+    let mut buffer = Vec::new();
+    let _ = reader
+        .by_ref()
+        .take(MAX_DOWNLOAD_STDERR_BYTES)
+        .read_to_end(&mut buffer);
+    let _ = io::copy(&mut reader, &mut io::sink());
+    buffer
+}
+
+fn finalize_download(
+    outcome: DownloadProgress,
+    success: bool,
+    status: &str,
+    stderr: &[u8],
+) -> Result<(), UpdateError> {
+    if !success {
+        let stderr = String::from_utf8_lossy(stderr);
+        let stderr = stderr.trim();
+        let detail = if stderr.is_empty() {
+            format!("curl download failed (exit {status})")
+        } else {
+            format!("curl download failed (exit {status}): {stderr}")
+        };
+        return Err(UpdateError::Network(detail));
+    }
+    if outcome == DownloadProgress::Incomplete {
+        return Err(UpdateError::Network("incomplete update download".into()));
+    }
+    Ok(())
+}
+
+fn stream_download_bytes(
     reader: &mut impl Read,
-    file: &mut impl std::io::Write,
+    file: &mut impl io::Write,
     total_size: u64,
     progress_tx: &async_channel::Sender<UpdateStatus>,
-) -> Result<(), UpdateError> {
+) -> Result<DownloadProgress, UpdateError> {
     let mut downloaded = 0_u64;
     let mut last_progress = std::time::Instant::now();
     let mut buf = [0_u8; 8192];
@@ -142,7 +196,7 @@ fn stream_download(
             break;
         }
         downloaded += count as u64;
-        if downloaded > total_size || downloaded > 512 * 1024 * 1024 {
+        if downloaded > total_size || downloaded > MAX_DOWNLOAD_BYTES {
             return Err(UpdateError::Network(
                 "download exceeded expected size".into(),
             ));
@@ -159,10 +213,10 @@ fn stream_download(
         }
     }
     if downloaded != total_size {
-        return Err(UpdateError::Network("incomplete update download".into()));
+        return Ok(DownloadProgress::Incomplete);
     }
     let _ = progress_tx.send_blocking(UpdateStatus::Downloading(1.0));
-    Ok(())
+    Ok(DownloadProgress::Complete)
 }
 
 /// Download the `.sha256` file and verify the asset against it.
@@ -238,24 +292,89 @@ fn extract_binary(archive_path: &Path, out_dir: &Path) -> Result<PathBuf, Update
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+struct BoundedReader<R> {
+    inner: R,
+    read: u64,
+    limit: u64,
+}
+
+#[cfg(not(target_os = "windows"))]
+impl<R> BoundedReader<R> {
+    const fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            read: 0,
+            limit,
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let remaining = self.limit.saturating_sub(self.read);
+        let max_len = usize::try_from(remaining.saturating_add(1))
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        let count = self.inner.read(&mut buf[..max_len])?;
+        self.read = self.read.saturating_add(count as u64);
+        if self.read > self.limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "archive stream exceeded size limit",
+            ));
+        }
+        Ok(count)
+    }
+}
+
 /// Extract a `.tar.xz` archive (macOS / Linux)
 #[cfg(not(target_os = "windows"))]
 fn extract_tar_xz(archive_path: &Path, out_dir: &Path) -> Result<PathBuf, UpdateError> {
+    extract_tar_xz_with_limits(
+        archive_path,
+        out_dir,
+        MAX_ARCHIVE_ENTRIES,
+        MAX_EXTRACTED_BYTES,
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_tar_xz_with_limits(
+    archive_path: &Path,
+    out_dir: &Path,
+    max_entries: usize,
+    max_bytes: u64,
+) -> Result<PathBuf, UpdateError> {
     let file = std::fs::File::open(archive_path)?;
-    let decompressor = xz2::read::XzDecoder::new(file);
-    let mut archive = tar::Archive::new(decompressor);
+    let stream = xz2::stream::Stream::new_stream_decoder(MAX_XZ_MEMORY_BYTES, 0)
+        .map_err(|error| UpdateError::Extract(error.to_string()))?;
+    let decompressor = xz2::read::XzDecoder::new_stream(file, stream);
+    let bounded = BoundedReader::new(decompressor, max_bytes);
+    let mut archive = tar::Archive::new(bounded);
 
     let mut total = 0_u64;
-    for (count, entry) in archive.entries()?.enumerate() {
-        let mut entry = entry?;
+    for (count, entry) in archive
+        .entries()
+        .map_err(|error| UpdateError::Extract(error.to_string()))?
+        .enumerate()
+    {
+        let mut entry = entry.map_err(|error| UpdateError::Extract(error.to_string()))?;
         total = total.saturating_add(entry.size());
         let kind = entry.header().entry_type();
-        if count > 10_000 || total > 1024 * 1024 * 1024 || !(kind.is_file() || kind.is_dir()) {
+        if count >= max_entries || total > max_bytes || !(kind.is_file() || kind.is_dir()) {
             return Err(UpdateError::Extract(
                 "unsupported or oversized archive entry".into(),
             ));
         }
-        if !entry.unpack_in(out_dir)? {
+        if !entry
+            .unpack_in(out_dir)
+            .map_err(|error| UpdateError::Extract(error.to_string()))?
+        {
             return Err(UpdateError::Extract(
                 "archive entry escapes destination".into(),
             ));
@@ -279,26 +398,32 @@ fn extract_zip(archive_path: &Path, out_dir: &Path) -> Result<PathBuf, UpdateErr
     let file = std::fs::File::open(archive_path)?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| UpdateError::Extract(e.to_string()))?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(UpdateError::Extract(
+            "unsupported or oversized archive entry".into(),
+        ));
+    }
     let mut total = 0_u64;
     for ix in 0..archive.len() {
         let entry = archive
             .by_index(ix)
             .map_err(|error| UpdateError::Extract(error.to_string()))?;
         total = total.saturating_add(entry.size());
-        if ix > 10_000
-            || total > 1024 * 1024 * 1024
+        if total > MAX_EXTRACTED_BYTES
             || entry.enclosed_name().is_none()
-            || entry
-                .unix_mode()
-                .is_some_and(|mode| mode & 0o170_000 == 0o120_000)
+            || entry.is_symlink()
+            || (!entry.is_file() && !entry.is_dir())
         {
             return Err(UpdateError::Extract(
                 "unsupported or oversized archive entry".into(),
             ));
         }
     }
+    let options = zip::read::ExtractOptions::default()
+        .symlink_action(zip::read::SymlinkExtractAction::NoExtract)
+        .enforce_header_consistency(true);
     archive
-        .extract(out_dir)
+        .extract_with_options(out_dir, options)
         .map_err(|e| UpdateError::Extract(e.to_string()))?;
 
     find_binary_in_dir(out_dir)
@@ -346,16 +471,45 @@ mod tests {
 
     use super::*;
 
-    #[rstest::rstest]
-    #[case(b"abc", 4)]
-    #[case(b"abcde", 4)]
-    fn test_stream_download_wrong_length_rejects_payload(
-        #[case] bytes: &[u8],
-        #[case] expected: u64,
-    ) {
+    #[test]
+    fn test_stream_download_short_payload_marks_incomplete() -> Result<(), UpdateError> {
         let (tx, _rx) = async_channel::bounded(8);
         let mut output = Vec::new();
-        assert!(stream_download(&mut &bytes[..], &mut output, expected, &tx).is_err());
+        let outcome = stream_download_bytes(&mut &b"abc"[..], &mut output, 4, &tx)?;
+        assert_eq!(outcome, DownloadProgress::Incomplete);
+        assert_matches!(
+            finalize_download(outcome, true, "exit status: 0", b""),
+            Err(UpdateError::Network(message)) if message.contains("incomplete update download")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_stream_download_oversized_payload_aborts_immediately() {
+        let (tx, _rx) = async_channel::bounded(8);
+        let mut output = Vec::new();
+        assert_matches!(
+            stream_download_bytes(&mut &b"abcde"[..], &mut output, 4, &tx),
+            Err(UpdateError::Network(message)) if message.contains("exceeded expected size")
+        );
+    }
+
+    #[test]
+    fn test_finalize_download_curl_failure_preserves_exit_status_and_stderr() {
+        let result = finalize_download(
+            DownloadProgress::Incomplete,
+            false,
+            "exit status: 22",
+            b"curl: (22) The requested URL returned error: 404\n",
+        );
+
+        assert_matches!(
+            result,
+            Err(UpdateError::Network(message))
+                if message.contains("exit status: 22")
+                    && message.contains("returned error: 404")
+                    && !message.contains("incomplete update download")
+        );
     }
 
     #[test]
@@ -366,7 +520,8 @@ mod tests {
     fn test_stream_download_valid_payload_reports_completion() {
         let (tx, rx) = async_channel::bounded(8);
         let mut output = Vec::new();
-        stream_download(&mut &b"archive"[..], &mut output, 7, &tx).unwrap();
+        let outcome = stream_download_bytes(&mut &b"archive"[..], &mut output, 7, &tx).unwrap();
+        assert_eq!(outcome, DownloadProgress::Complete);
         assert_eq!(output, b"archive");
         assert_eq!(rx.try_recv().unwrap(), UpdateStatus::Downloading(1.0));
     }
@@ -412,6 +567,144 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "windows"))]
+    fn write_tar_xz(
+        archive_path: &Path,
+        build: impl FnOnce(&mut tar::Builder<xz2::write::XzEncoder<std::fs::File>>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let file = std::fs::File::create(archive_path)?;
+        let encoder = xz2::write::XzEncoder::new(file, 1);
+        let mut builder = tar::Builder::new(encoder);
+        build(&mut builder)?;
+        let encoder = builder.into_inner()?;
+        encoder.finish()?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn test_extract_tar_xz_valid_archive_preserves_binary() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = tempfile::tempdir()?;
+        let archive_path = tmp.path().join("update.tar.xz");
+        write_tar_xz(&archive_path, |builder| {
+            let payload = b"ropy unix fixture";
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o755);
+            header.set_size(payload.len() as u64);
+            builder.append_data(&mut header, "ropy-unix/ropy", &payload[..])
+        })?;
+        let out_dir = tmp.path().join("extracted");
+        std::fs::create_dir(&out_dir)?;
+
+        let binary = extract_binary(&archive_path, &out_dir)?;
+
+        assert_eq!(binary, out_dir.join("ropy-unix/ropy"));
+        assert_eq!(std::fs::read(binary)?, b"ropy unix fixture");
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn test_extract_tar_xz_parent_path_rejects_escape() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let archive_path = tmp.path().join("update.tar.xz");
+        write_tar_xz(&archive_path, |builder| {
+            let payload = b"outside destination";
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(0o755);
+            header.set_size(payload.len() as u64);
+            let name = b"../escape";
+            let Some(gnu) = header.as_gnu_mut() else {
+                return Err(io::Error::other("expected GNU tar header"));
+            };
+            gnu.name[..name.len()].copy_from_slice(name);
+            header.set_cksum();
+            builder.append(&header, &payload[..])
+        })?;
+        let out_dir = tmp.path().join("extracted");
+        std::fs::create_dir(&out_dir)?;
+
+        assert_matches!(
+            extract_binary(&archive_path, &out_dir),
+            Err(UpdateError::Extract(_))
+        );
+        assert!(!tmp.path().join("escape").exists());
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[rstest::rstest]
+    #[case(tar::EntryType::Symlink)]
+    #[case(tar::EntryType::Link)]
+    fn test_extract_tar_xz_link_entry_rejects_archive(
+        #[case] entry_type: tar::EntryType,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let archive_path = tmp.path().join("update.tar.xz");
+        write_tar_xz(&archive_path, |builder| {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(entry_type);
+            header.set_mode(0o755);
+            header.set_size(0);
+            builder.append_link(&mut header, "ropy", "/etc/passwd")
+        })?;
+        let out_dir = tmp.path().join("extracted");
+        std::fs::create_dir(&out_dir)?;
+
+        assert_matches!(
+            extract_binary(&archive_path, &out_dir),
+            Err(UpdateError::Extract(_))
+        );
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn test_extract_tar_xz_oversized_archive_rejects_extraction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write as _;
+
+        let tmp = tempfile::tempdir()?;
+        let declared_huge = tmp.path().join("huge-header.tar.xz");
+        {
+            let file = std::fs::File::create(&declared_huge)?;
+            let mut encoder = xz2::write::XzEncoder::new(file, 1);
+            let mut header = tar::Header::new_gnu();
+            header.set_path("ropy")?;
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(0o755);
+            header.set_size(MAX_EXTRACTED_BYTES + 1);
+            header.set_cksum();
+            encoder.write_all(header.as_bytes())?;
+            encoder.write_all(&[0_u8; 1024])?;
+            encoder.finish()?;
+        }
+        let out_dir = tmp.path().join("extracted-huge");
+        std::fs::create_dir(&out_dir)?;
+        assert_matches!(
+            extract_binary(&declared_huge, &out_dir),
+            Err(UpdateError::Extract(_))
+        );
+
+        let stream_over_limit = tmp.path().join("stream-limit.tar.xz");
+        write_tar_xz(&stream_over_limit, |builder| {
+            let payload = vec![b'x'; 2048];
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o755);
+            header.set_size(payload.len() as u64);
+            builder.append_data(&mut header, "ropy", payload.as_slice())
+        })?;
+        let limited_dir = tmp.path().join("extracted-limited");
+        std::fs::create_dir(&limited_dir)?;
+        assert_matches!(
+            extract_tar_xz_with_limits(&stream_over_limit, &limited_dir, MAX_ARCHIVE_ENTRIES, 1024),
+            Err(UpdateError::Extract(_))
+        );
+        Ok(())
+    }
+
     #[cfg(target_os = "windows")]
     #[rstest::rstest]
     #[case(zip::CompressionMethod::Stored)]
@@ -419,7 +712,7 @@ mod tests {
     fn test_extract_zip_supported_compression_preserves_binary(
         #[case] compression: zip::CompressionMethod,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::io::Write;
+        use std::io::Write as _;
 
         let tmp = tempfile::tempdir()?;
         let archive_path = tmp.path().join("update.zip");
@@ -448,7 +741,7 @@ mod tests {
         reason = "The malicious archive must be created successfully before extraction is tested"
     )]
     fn test_extract_zip_parent_path_rejects_before_writing() {
-        use std::io::Write;
+        use std::io::Write as _;
 
         let tmp = tempfile::tempdir().unwrap();
         let archive_path = tmp.path().join("update.zip");

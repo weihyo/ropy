@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let _logging_guard = utils::init_logging();
+    let logging_guard = utils::init_logging();
 
     // Ensure single instance on Windows
     #[cfg(target_os = "windows")]
@@ -65,6 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     app::launch(
+        logging_guard,
         #[cfg(target_os = "linux")]
         instance,
     );

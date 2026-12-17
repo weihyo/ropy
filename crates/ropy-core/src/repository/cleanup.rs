@@ -24,7 +24,7 @@ struct Trim {
 }
 
 /// Extra ordinary records a buffered cleanup tolerates before it scans.
-pub(super) fn cleanup_buffer_record_count(keep_count: usize) -> usize {
+fn cleanup_buffer_record_count(keep_count: usize) -> usize {
     keep_count
         .saturating_div(CLEANUP_BUFFER_DIVISOR)
         .max(MIN_CLEANUP_BUFFER_RECORDS)

@@ -104,15 +104,31 @@ fn test_display_corrupt_record_fills_limit_with_readable_history(#[case] reopen:
 
 #[test]
 fn test_save_failed_commit_preserves_record_and_index() {
+    use crate::repository::{
+        ContentType,
+        backend::TIME_INDEX_LOOKUP_TREE,
+        test_helpers::{capture_time, save_text_at},
+    };
     let dir = tempfile::tempdir().expect("fixture directory");
     let backend = MemoryBackend::new();
     let repo = ClipboardRepository::from_backend(backend.clone(), dir.path().join("images"))
         .expect("repository");
-    let before = repo.save_text("same".into()).expect("initial save");
+    let before = save_text_at(&repo, "same", 1);
     backend.fail_next_batch();
-    assert!(repo.save_text("same".into()).is_err());
+    assert!(
+        repo.save_at("same".into(), ContentType::Text, capture_time(10))
+            .is_err()
+    );
     let after = repo.get_by_id(before.id).expect("query").expect("record");
     assert_eq!(after.created_at, before.created_at);
+    assert_eq!(
+        backend
+            .open_tree(TIME_INDEX_LOOKUP_TREE)
+            .expect("lookup")
+            .get(&before.id.to_be_bytes())
+            .expect("lookup get"),
+        Some(before.created_at.timestamp_millis().to_be_bytes().to_vec())
+    );
     assert_eq!(repo.get_display_records(10).expect("display").len(), 1);
 }
 
@@ -148,17 +164,24 @@ fn test_reopen_missing_index_repairs_existing_record() {
 #[case(3)]
 #[case(4)]
 fn test_redb_recopy_aborted_write_reopen_preserves_snapshot(#[case] fail_after: usize) {
-    use crate::repository::backend::redb::redb_backend_factory;
+    use crate::repository::{
+        ContentType,
+        backend::{TIME_INDEX_LOOKUP_TREE, redb::redb_backend_factory},
+        test_helpers::{capture_time, save_text_at},
+    };
     let dir = tempfile::tempdir().expect("fixture directory");
     let path = dir.path().join("fixture.redb");
     let repo = ClipboardRepository::init(&path, dir.path().join("images"), redb_backend_factory)
         .expect("repository");
-    let record = repo.save_text("same".into()).expect("save");
+    let record = save_text_at(&repo, "same", 1);
     repo.toggle_pin(record.id).expect("pin");
     repo.toggle_favorite(record.id).expect("favorite");
     let before = repo.get_by_id(record.id).expect("query").expect("record");
     repo.backend.fail_write_after(fail_after);
-    assert!(repo.save_text("same".into()).is_err());
+    assert!(
+        repo.save_at("same".into(), ContentType::Text, capture_time(10))
+            .is_err()
+    );
     // Inspect before reopening so startup repair cannot conceal a failed transaction.
     assert_eq!(
         repo.get_by_id(record.id)
@@ -166,6 +189,14 @@ fn test_redb_recopy_aborted_write_reopen_preserves_snapshot(#[case] fail_after: 
             .expect("record")
             .created_at,
         before.created_at
+    );
+    assert_eq!(
+        repo.backend
+            .open_tree(TIME_INDEX_LOOKUP_TREE)
+            .expect("lookup")
+            .get(&record.id.to_be_bytes())
+            .expect("lookup get"),
+        Some(before.created_at.timestamp_millis().to_be_bytes().to_vec())
     );
     assert_eq!(repo.get_display_records(0).expect("display").len(), 1);
     drop(repo);
@@ -548,4 +579,184 @@ fn test_delete_missing_record_clears_orphan_index_entries() {
             "delete must clear {tree}"
         );
     }
+}
+
+#[test]
+fn test_schema_v2_reopen_clears_legacy_history_and_upgrades_version() {
+    use std::path::Path;
+
+    use crate::repository::{
+        assets::{PendingImage, load_rich_text_html, thumb_path_for},
+        backend::{META_TREE, TIME_INDEX_LOOKUP_TREE, redb::redb_backend_factory},
+    };
+
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let db_path = dir.path().join("legacy.redb");
+    let images_dir = dir.path().join("images");
+    let repo = ClipboardRepository::init(&db_path, images_dir.clone(), redb_backend_factory)
+        .expect("open v3 repo");
+    let rich = repo
+        .save_rich_text("legacy rich".into(), Some("<b>legacy</b>"), None)
+        .expect("save rich");
+    let image = repo
+        .save_pending_image(
+            PendingImage::encode(&image::DynamicImage::new_rgba8(2, 2), 77, repo.images_dir())
+                .expect("encode image"),
+        )
+        .expect("save image");
+    repo.toggle_pin(rich.id).expect("pin");
+    repo.toggle_favorite(rich.id).expect("favorite");
+    repo.backend
+        .open_tree(META_TREE)
+        .expect("meta tree")
+        .insert(b"schema_version", &2_u64.to_be_bytes())
+        .expect("downgrade schema_version to v2");
+    let rich_meta = rich.rich_text_meta.expect("rich meta");
+    let image_path = Path::new(&image.content);
+    let thumb_path = thumb_path_for(image_path);
+    drop(repo);
+
+    let reopened = ClipboardRepository::init(&db_path, images_dir, redb_backend_factory)
+        .expect("migrate v2 to v3");
+    assert_eq!(reopened.count().expect("count"), 0);
+    assert_eq!(
+        reopened.favorite_ids().expect("favorites"),
+        Vec::<u64>::new()
+    );
+    assert_eq!(reopened.get_display_records(10).expect("display"), []);
+    assert!(load_rich_text_html(&rich_meta).is_none());
+    assert!(!image_path.exists());
+    assert!(!thumb_path.exists());
+    assert_eq!(
+        reopened
+            .backend
+            .open_tree(META_TREE)
+            .expect("meta tree")
+            .get(b"schema_version")
+            .expect("read schema_version"),
+        Some(3_u64.to_be_bytes().to_vec())
+    );
+    for tree in [TIME_INDEX_TREE, TIME_INDEX_LOOKUP_TREE] {
+        assert_eq!(
+            reopened
+                .backend
+                .open_tree(tree)
+                .expect("tree")
+                .len()
+                .expect("len"),
+            0
+        );
+    }
+}
+
+#[test]
+fn test_reopen_sweeps_orphaned_capture_directories_and_preserves_committed_images() {
+    use std::path::Path;
+
+    use crate::repository::{
+        assets::{PendingImage, thumb_path_for},
+        backend::redb::redb_backend_factory,
+    };
+
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let db_path = dir.path().join("history.redb");
+    let images_dir = dir.path().join("images");
+    let repo = ClipboardRepository::init(&db_path, images_dir.clone(), redb_backend_factory)
+        .expect("open repo");
+    let committed = repo
+        .save_pending_image(
+            PendingImage::encode(&image::DynamicImage::new_rgba8(2, 2), 88, repo.images_dir())
+                .expect("encode image"),
+        )
+        .expect("save image");
+    let orphan = images_dir.join(".capture-crashed");
+    std::fs::create_dir_all(&orphan).expect("create orphan capture dir");
+    std::fs::write(orphan.join("88.png"), b"partial").expect("write orphan payload");
+    let unrelated_dir = images_dir.join("keep-dir");
+    std::fs::create_dir_all(&unrelated_dir).expect("create unrelated dir");
+    #[cfg(unix)]
+    let (symlink_target, capture_link) = {
+        let target = dir.path().join("external-target");
+        let link = images_dir.join(".capture-link");
+        std::fs::create_dir_all(&target).expect("create external target");
+        std::fs::write(target.join("keep.txt"), b"safe").expect("write external file");
+        std::os::unix::fs::symlink(&target, &link).expect("create capture symlink");
+        (target, link)
+    };
+    drop(repo);
+
+    let reopened =
+        ClipboardRepository::init(&db_path, images_dir, redb_backend_factory).expect("reopen repo");
+    assert!(!orphan.exists());
+    assert!(unrelated_dir.is_dir());
+    assert!(Path::new(&committed.content).is_file());
+    assert!(thumb_path_for(Path::new(&committed.content)).is_file());
+    assert!(
+        reopened
+            .get_by_id(committed.id)
+            .expect("read committed")
+            .is_some()
+    );
+    #[cfg(unix)]
+    {
+        assert!(symlink_target.join("keep.txt").is_file());
+        assert!(capture_link.is_symlink());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_reopen_via_canonical_path_retains_symlink_sidecar_ownership() {
+    use std::path::Path;
+
+    use crate::repository::{
+        assets::{PendingImage, load_rich_text_html, thumb_path_for},
+        backend::redb::redb_backend_factory,
+    };
+
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let real_root = dir.path().join("real");
+    let link_root = dir.path().join("link");
+    std::fs::create_dir_all(&real_root).expect("create real root");
+    std::os::unix::fs::symlink(&real_root, &link_root).expect("create root symlink");
+
+    let link_db = link_root.join("history.redb");
+    let link_images = link_root.join("images");
+    let real_db = real_root.join("history.redb");
+    let real_images = real_root.join("images");
+
+    let repo =
+        ClipboardRepository::init(&link_db, link_images, redb_backend_factory).expect("open link");
+    let image = repo
+        .save_pending_image(
+            PendingImage::encode(&image::DynamicImage::new_rgba8(2, 2), 66, repo.images_dir())
+                .expect("encode image"),
+        )
+        .expect("save image");
+    let rich = repo
+        .save_rich_text("formatted".into(), Some("<b>hi</b>"), None)
+        .expect("save rich");
+    let rich_meta = rich.rich_text_meta.expect("rich meta");
+    let image_path = Path::new(&image.content);
+    let thumb_path = thumb_path_for(image_path);
+    drop(repo);
+
+    let reopened =
+        ClipboardRepository::init(&real_db, real_images, redb_backend_factory).expect("open real");
+    let updated = reopened
+        .save_pending_image(
+            PendingImage::encode(
+                &image::DynamicImage::new_rgba8(2, 2),
+                66,
+                reopened.images_dir(),
+            )
+            .expect("encode recopy"),
+        )
+        .expect("save recopy");
+    assert_eq!(updated.id, image.id);
+
+    reopened.clear().expect("clear via canonical path");
+    assert!(!image_path.exists());
+    assert!(!thumb_path.exists());
+    assert!(load_rich_text_html(&rich_meta).is_none());
 }

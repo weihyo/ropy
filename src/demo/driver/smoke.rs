@@ -4,6 +4,8 @@
     reason = "Each driver command must return a JSON reply with the requested window data"
 )]
 
+use std::time::{Duration, Instant};
+
 use serde_json::Value;
 
 #[derive(Clone, Copy)]
@@ -126,7 +128,8 @@ impl<F: FnMut(&str) -> String> Driver<F> {
             self.send("key ropy_reopen");
             // No target accepts frame requests between a close and the new window.
             let old = main;
-            for _ in 0..120 {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            for attempt in 0..120 {
                 let reply = self.send("windows");
                 if let Some(windows) = reply["windows"].as_array()
                     && let [one] = windows.as_slice()
@@ -136,6 +139,10 @@ impl<F: FnMut(&str) -> String> Driver<F> {
                     main = id;
                     break;
                 }
+                if attempt + 1 == 120 || Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
             }
             assert_ne!(main, old, "the popup did not reopen");
             self.target(main);

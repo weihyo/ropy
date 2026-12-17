@@ -2,8 +2,8 @@
 
 use serde::Deserialize;
 
-/// Subset of GitHub's Release JSON we actually consume — extra fields are
-/// ignored so upstream additions can't break deserialization.
+/// Static update manifest schema (compatible with GitHub's release payload).
+/// Extra fields are ignored so schema additions cannot break deserialization.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct GitHubRelease {
     pub tag_name: String,

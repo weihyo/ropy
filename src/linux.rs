@@ -122,12 +122,19 @@ impl Instance {
             .name("linux-activation".into())
             .spawn(move || {
                 let mut message = [0; MAX_ACTIVATION_BYTES + 1];
-                while let Ok(size) = socket.recv(&mut message) {
-                    if let Ok(token) = decode_activation(&message[..size]) {
-                        match tx.try_send(token) {
-                            Ok(()) | Err(async_channel::TrySendError::Full(_)) => {}
-                            Err(async_channel::TrySendError::Closed(_)) => break,
+                loop {
+                    let size = match socket.recv(&mut message) {
+                        Ok(size) => size,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            tracing::warn!(%error, "Linux activation listener stopped");
+                            break;
                         }
+                    };
+                    if let Ok(token) = decode_activation(&message[..size])
+                        && tx.force_send(token).is_err()
+                    {
+                        break;
                     }
                 }
             });
@@ -151,7 +158,7 @@ fn activation_directory(
 ) -> Result<PathBuf, StartupError> {
     // Hash display names so they cannot introduce path components.
     let session = seahash::hash(display.as_encoded_bytes());
-    if let Some(runtime) = runtime.filter(|path| !path.is_empty()) {
+    if let Some(runtime) = runtime.filter(|path| path.is_absolute()) {
         let directory = runtime.join(format!("ropy-{session:016x}"));
         match create_private_directory(&directory) {
             Ok(()) => return Ok(directory),
@@ -365,6 +372,22 @@ mod tests {
         let missing = runtime.path().join("absent");
 
         let directory = activation_directory(Some(&missing), temporary.path(), display).unwrap();
+
+        assert!(directory.starts_with(temporary.path()));
+        assert_eq!(
+            std::fs::symlink_metadata(&directory).unwrap().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
+    fn test_activation_directory_relative_runtime_uses_private_temporary_root() {
+        let temporary = tempfile::tempdir().unwrap();
+        let display = OsStr::new("wayland-1");
+
+        let relative = Path::new("relative/runtime");
+
+        let directory = activation_directory(Some(relative), temporary.path(), display).unwrap();
 
         assert!(directory.starts_with(temporary.path()));
         assert_eq!(

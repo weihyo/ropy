@@ -6,7 +6,10 @@
 //! module composes those services without exposing platform resources.
 
 use std::{
+    cell::RefCell,
+    io::Write as _,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, Mutex},
 };
 
@@ -22,6 +25,7 @@ use crate::{
         settings::GlobalSettings,
     },
     repository::ClipboardRepository,
+    utils::LoggingGuard,
 };
 
 /// Capacity for the clipboard event channel between the OS clipboard listener
@@ -154,10 +158,12 @@ fn start_clipboard_monitor(
         backend,
     );
     cx.background_spawn(encode).detach();
-    cx.background_spawn(async move {
-        watch();
-    })
-    .detach();
+    if let Err(error) = std::thread::Builder::new()
+        .name("clipboard-watcher".into())
+        .spawn(watch)
+    {
+        tracing::error!(%error, "failed to start clipboard watcher thread");
+    }
     clipboard_rx
 }
 
@@ -197,11 +203,15 @@ fn load_settings() -> Settings {
 }
 
 /// Entry point: initialize all subsystems and launch the application.
-pub(crate) fn launch(#[cfg(target_os = "linux")] instance: crate::linux::Instance) {
+pub(crate) fn launch(
+    logging_guard: Option<LoggingGuard>,
+    #[cfg(target_os = "linux")] instance: crate::linux::Instance,
+) {
     let platform = gpui_kit::platform::current_platform(false);
     #[cfg(target_os = "macos")]
     crate::gui::set_activation_policy_accessory(platform.as_ref());
     let settings = load_settings();
+    // Activate the persisted locale before loading themes or constructing UI.
     rust_i18n::set_locale(settings.language.code());
     let catalog = crate::gui::theme::ThemeCatalog::default();
     let catalog = match Settings::config_dir() {
@@ -215,6 +225,16 @@ pub(crate) fn launch(#[cfg(target_os = "linux")] instance: crate::linux::Instanc
     application.with_assets(crate::gui::Assets).run(move |cx| {
         gpui_kit::init(cx);
 
+        let logging_guard = Rc::new(RefCell::new(logging_guard));
+        let quit_logging_guard = Rc::clone(&logging_guard);
+        cx.on_app_quit(move |_| {
+            let guard = quit_logging_guard.borrow_mut().take();
+            async move {
+                drop(guard);
+            }
+        })
+        .detach();
+
         #[cfg(target_os = "linux")]
         if let Some(rules) = crate::linux::hyprland::PopupRules::current() {
             cx.set_global(rules);
@@ -225,15 +245,17 @@ pub(crate) fn launch(#[cfg(target_os = "linux")] instance: crate::linux::Instanc
             .detach();
         }
 
-        // Activate the persisted locale before constructing application or component UI.
         cx.set_global(GlobalSettings::new(settings.clone()));
         bind_application_keys(cx);
-        rust_i18n::set_locale(settings.language.code());
         cx.set_global(catalog);
         crate::gui::tray::TrayState::register(cx);
 
         if !settings.is_recovery_required() {
-            sync_autostart_on_launch(settings.autostart.enabled);
+            let autostart_enabled = settings.autostart.enabled;
+            cx.background_spawn(async move {
+                sync_autostart_on_launch(autostart_enabled);
+            })
+            .detach();
         }
 
         let repository = initialize_repository();
@@ -253,6 +275,9 @@ pub(crate) fn launch(#[cfg(target_os = "linux")] instance: crate::linux::Instanc
         cx.spawn(async move |cx| {
             let popup = opening.await.unwrap_or_else(|error| {
                 tracing::error!(%error, "fatal: failed to create window");
+                let guard = logging_guard.borrow_mut().take();
+                drop(guard);
+                let _ = writeln!(std::io::stderr(), "ropy: failed to create window: {error}");
                 std::process::exit(1);
             });
             cx.update(|cx| {
@@ -277,7 +302,7 @@ fn finish_startup(
     popup: crate::gui::app::OpenedPopup,
     last_copy: Arc<Mutex<CopyTracker>>,
     activation_key: String,
-    platform: &std::rc::Rc<dyn gpui_kit::Platform>,
+    platform: &Rc<dyn gpui_kit::Platform>,
     backend: ClipboardBackend,
     #[cfg(target_os = "linux")] instance: crate::linux::Instance,
 ) {
