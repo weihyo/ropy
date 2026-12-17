@@ -17,8 +17,13 @@ const TARGET: &str = env!("TARGET");
 /// Current crate version from `Cargo.toml`
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn stable_release_manifest_url() -> String {
-    format!("https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/latest/download/latest.json")
+fn release_manifest_url(include_prerelease: bool) -> String {
+    let manifest = if include_prerelease {
+        "prerelease.json"
+    } else {
+        "latest.json"
+    };
+    format!("https://{REPO_OWNER}.github.io/{REPO_NAME}/updates/{manifest}")
 }
 
 /// Return the expected asset filename for the given target triple.
@@ -38,13 +43,13 @@ fn expected_asset_name(target: &str) -> String {
 pub(crate) fn check_for_update(
     include_prerelease: bool,
 ) -> Result<Option<ReleaseInfo>, UpdateError> {
-    let releases = fetch_releases(include_prerelease)?;
+    let release = fetch_release(include_prerelease)?;
     let current_version =
         Version::parse(CURRENT_VERSION).map_err(|e| UpdateError::Parse(e.to_string()))?;
 
     let installation = super::installation::Installation::current()?;
     select_release(
-        releases,
+        release,
         &current_version,
         TARGET,
         include_prerelease,
@@ -89,62 +94,31 @@ fn resolve_release(
 }
 
 fn select_release(
-    releases: Vec<GitHubRelease>,
+    release: GitHubRelease,
     current: &Version,
     target: &str,
     prerelease: bool,
     bundle: bool,
 ) -> Result<Option<ReleaseInfo>, UpdateError> {
-    let mut candidates = Vec::new();
-    for release in releases {
-        let version = match parse_version(&release.tag_name) {
-            Ok(version) => version,
-            Err(_) if prerelease => continue,
-            Err(error) => return Err(error),
-        };
-        if !release.draft
-            && (prerelease || (!release.prerelease && version.pre.is_empty()))
-            && version > *current
-        {
-            candidates.push((version, release));
-        }
+    let version = parse_version(&release.tag_name)?;
+    if release.draft || (!prerelease && (release.prerelease || !version.pre.is_empty())) {
+        return Ok(None);
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    if version <= *current {
+        return Ok(None);
+    }
     let asset_target = if bundle {
         format!("{target}-app")
     } else {
         target.to_string()
     };
-    let mut incompatible = None;
-    for (_, release) in candidates {
-        match resolve_release(release, current, &asset_target) {
-            Ok(info) => return Ok(info),
-            Err(
-                error @ (UpdateError::NoCompatibleAsset(_) | UpdateError::MissingChecksumAsset(_)),
-            ) => incompatible = Some(error),
-            Err(error) => return Err(error),
-        }
-    }
-    incompatible.map_or(Ok(None), Err)
+    resolve_release(release, current, &asset_target)
 }
 
-/// Fetch the latest release manifest.
-fn fetch_releases(include_prerelease: bool) -> Result<Vec<GitHubRelease>, UpdateError> {
-    if include_prerelease {
-        // GitHub's stable release redirect excludes prereleases, so the
-        // opt-in prerelease path still uses the rate-limited API.
-        let url =
-            format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases?per_page=100");
-        let body = http_get(&url)?;
-        let releases: Vec<GitHubRelease> =
-            serde_json::from_str(&body).map_err(|e| UpdateError::Parse(e.to_string()))?;
-        Ok(releases)
-    } else {
-        let body = http_get(&stable_release_manifest_url())?;
-        serde_json::from_str(&body)
-            .map(|release| vec![release])
-            .map_err(|e| UpdateError::Parse(e.to_string()))
-    }
+/// Fetch the static update manifest for the selected release channel.
+fn fetch_release(include_prerelease: bool) -> Result<GitHubRelease, UpdateError> {
+    let body = http_get(&release_manifest_url(include_prerelease))?;
+    serde_json::from_str(&body).map_err(|e| UpdateError::Parse(e.to_string()))
 }
 
 /// Strip an optional `v` / `V` prefix and parse a semver version.
@@ -153,14 +127,13 @@ fn parse_version(tag: &str) -> Result<Version, UpdateError> {
     Version::parse(cleaned).map_err(|e| UpdateError::Parse(format!("invalid version '{tag}': {e}")))
 }
 
-/// Perform a simple HTTP GET with a JSON `Accept` header and the required
-/// GitHub `User-Agent`.
+/// Perform a simple HTTP GET for a static JSON update manifest.
 ///
 /// Uses an external `curl` subprocess to avoid macOS firewall / code-signing
 /// restrictions on raw sockets from unsigned `.app` bundles.
 fn http_get(url: &str) -> Result<String, UpdateError> {
     super::http::CurlCommandBuilder::new(url)
-        .header("Accept: application/vnd.github.v3+json")
+        .header("Accept: application/json")
         .with_api_timeouts()
         .execute_to_string()
 }
@@ -188,33 +161,44 @@ mod tests {
     #[test]
     #[expect(
         clippy::unwrap_used,
-        reason = "The fixture must yield the newest compatible release regardless of input order"
+        reason = "The prerelease channel fixtures represent valid static channel manifests"
     )]
-    fn test_select_release_unsorted_list_chooses_highest_compatible_semver() {
-        let releases = vec![
-            release("nightly", "linux"),
-            release("1.1.0", "linux"),
-            release("9.0.0", "windows"),
-            release("1.9.0", "linux"),
-            release("1.2.0", "linux"),
-        ];
+    fn test_select_release_prerelease_channel_accepts_newer_prerelease_and_stable() {
+        let mut alpha = release("0.8.0-alpha", "linux");
+        alpha.prerelease = true;
         assert_eq!(
-            select_release(releases, &Version::new(1, 0, 0), "linux", true, false)
+            select_release(alpha, &Version::new(0, 7, 5), "linux", true, false)
                 .unwrap()
                 .unwrap()
                 .version,
-            "1.9.0"
+            "0.8.0-alpha"
+        );
+
+        assert_eq!(
+            select_release(
+                release("0.8.0", "linux"),
+                &Version::parse("0.8.0-alpha").unwrap(),
+                "linux",
+                true,
+                false
+            )
+            .unwrap()
+            .unwrap()
+            .version,
+            "0.8.0"
         );
     }
 
-    #[test]
-    fn test_select_release_invalid_stable_manifest_reports_parse_failure() {
+    #[rstest::rstest]
+    #[case(false)]
+    #[case(true)]
+    fn test_select_release_invalid_manifest_tag_reports_parse_failure(#[case] prerelease: bool) {
         assert!(matches!(
             select_release(
-                vec![release("nightly", "linux")],
+                release("nightly", "linux"),
                 &Version::new(1, 0, 0),
                 "linux",
-                false,
+                prerelease,
                 false
             ),
             Err(UpdateError::Parse(_))
@@ -224,21 +208,54 @@ mod tests {
     #[test]
     #[expect(
         clippy::unwrap_used,
-        reason = "The fixture includes a stable release alongside drafts and prereleases"
+        reason = "The fixtures exercise draft, prerelease, and stable manifest selection"
     )]
     fn test_select_release_stable_channel_excludes_drafts_and_prereleases() {
         let mut draft = release("9.0.0", "linux");
         draft.draft = true;
-        let releases = vec![
-            draft,
-            release("2.0.0-beta.1", "linux"),
-            release("1.1.0", "linux"),
-        ];
+        assert!(
+            select_release(draft, &Version::new(1, 0, 0), "linux", false, false)
+                .unwrap()
+                .is_none()
+        );
+
+        let mut flagged_prerelease = release("2.0.0", "linux");
+        flagged_prerelease.prerelease = true;
+        assert!(
+            select_release(
+                flagged_prerelease,
+                &Version::new(1, 0, 0),
+                "linux",
+                false,
+                false
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        assert!(
+            select_release(
+                release("2.0.0-beta.1", "linux"),
+                &Version::new(1, 0, 0),
+                "linux",
+                false,
+                false
+            )
+            .unwrap()
+            .is_none()
+        );
+
         assert_eq!(
-            select_release(releases, &Version::new(1, 0, 0), "linux", false, false)
-                .unwrap()
-                .unwrap()
-                .version,
+            select_release(
+                release("1.1.0", "linux"),
+                &Version::new(1, 0, 0),
+                "linux",
+                false,
+                false
+            )
+            .unwrap()
+            .unwrap()
+            .version,
             "1.1.0"
         );
     }
@@ -246,12 +263,12 @@ mod tests {
     #[test]
     #[expect(
         clippy::unwrap_used,
-        reason = "The beta version and release list are valid inputs to the downgrade check"
+        reason = "The beta version and manifest are valid inputs to the downgrade check"
     )]
     fn test_select_release_channel_switch_never_downgrades() {
         assert!(
             select_release(
-                vec![release("1.0.0", "linux")],
+                release("1.0.0", "linux"),
                 &Version::parse("2.0.0-beta.1").unwrap(),
                 "linux",
                 false,
@@ -268,19 +285,19 @@ mod tests {
         reason = "A missing bundle asset is a selection outcome, not a parsing error"
     )]
     fn test_select_release_bundle_requires_complete_app_asset() {
-        assert!(
+        assert_matches!(
             select_release(
-                vec![release("2.0.0", "aarch64-apple-darwin")],
+                release("2.0.0", "aarch64-apple-darwin"),
                 &Version::new(1, 0, 0),
                 "aarch64-apple-darwin",
                 false,
                 true
-            )
-            .is_err()
+            ),
+            Err(UpdateError::NoCompatibleAsset(_))
         );
         assert!(
             select_release(
-                vec![release("2.0.0", "aarch64-apple-darwin-app")],
+                release("2.0.0", "aarch64-apple-darwin-app"),
                 &Version::new(1, 0, 0),
                 "aarch64-apple-darwin",
                 false,
@@ -310,13 +327,19 @@ mod tests {
     }
 
     #[test]
-    fn test_stable_manifest_url_avoids_github_api() {
-        let url = stable_release_manifest_url();
+    fn test_release_manifest_url_avoids_github_api_for_both_channels() {
+        let stable_url = release_manifest_url(false);
+        let prerelease_url = release_manifest_url(true);
         assert_eq!(
-            url,
-            "https://github.com/weihyo/ropy/releases/latest/download/latest.json"
+            stable_url,
+            "https://weihyo.github.io/ropy/updates/latest.json"
         );
-        assert!(!url.contains("api.github.com"));
+        assert_eq!(
+            prerelease_url,
+            "https://weihyo.github.io/ropy/updates/prerelease.json"
+        );
+        assert!(!stable_url.contains("api.github.com"));
+        assert!(!prerelease_url.contains("api.github.com"));
     }
 
     #[test]

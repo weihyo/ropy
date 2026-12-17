@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+- Check both stable and prerelease updates against static GitHub Pages manifests instead of the rate-limited GitHub API.
+
 ## [0.8.0-alpha] - 2026-12-17
 
 ### Breaking changes
