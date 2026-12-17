@@ -64,6 +64,16 @@ The root `ropy` package remains the sole release artifact. `ropy-core` is an int
 
 Windows resource generation requires a Windows host. The build script rejects cross-OS combinations where only the host or only the target is Windows, rather than silently omitting resources or invoking the Windows resource compiler for another OS. Use a native Windows runner for Windows packages. This guard does not reject same-OS cross-architecture builds, which still require the matching target toolchain and system dependencies.
 
+## Static update channel manifests
+
+GitHub Pages publishes static update manifests at `https://weihyo.github.io/ropy/updates/latest.json` and `https://weihyo.github.io/ropy/updates/prerelease.json`. Enable GitHub Pages in repository settings with **Source** set to **GitHub Actions** (the default `github-pages` environment restricts deployments to `main`).
+
+`.github/workflows/update-manifests.yml` runs on `main` after the tag Release workflow succeeds (`workflow_run`), or manually via `workflow_dispatch`. It fetches all GitHub Releases with `GITHUB_TOKEN`, runs `scripts/generate_channel_manifests.py`, and deploys the generated `updates/` directory through `actions/deploy-pages`.
+
+The generator derives required update archives and `.sha256` sidecars from `dist-workspace.toml`, including the complete macOS `-app.tar.xz` bundles. It skips drafts, invalid SemVer tags, and releases missing any required HTTPS archive or non-empty checksum asset. `updates/latest.json` selects the highest SemVer complete stable release; `updates/prerelease.json` selects the highest SemVer complete non-draft release across both stable and prerelease releases so prerelease subscribers upgrade when a newer stable release ships. If no complete stable release exists, generation fails closed without writing output.
+
+The Release workflow keeps attaching `latest.json` to each GitHub Release for installed older clients. Publishing failure does not undo a published Release; trigger `.github/workflows/update-manifests.yml` via `workflow_dispatch` to retry or to reconcile manifests after editing release notes, promoting a prerelease, or deleting a release on GitHub.
+
 ## Self-hosted Homebrew Cask
 
 `weihyo/homebrew-tap` owns `Casks/ropy.rb`, its renderer (`scripts/sync.py`), unit tests (`scripts/tests/test_sync.py`), and the shared `.github/workflows/publish-tap.yml` workflow. The stable GitHub Release DMGs remain the download source.
