@@ -1,4 +1,4 @@
-"""Generate a stable-release Arch Linux PKGBUILD for ropy-bin."""
+"""Generate a stable-release Arch Linux PKGBUILD for ropy-bin (Python 3.11+)."""
 import argparse
 import hashlib
 import json
@@ -209,6 +209,9 @@ def main() -> None:
         if args.existing_pkgbuild and args.existing_pkgbuild.is_file()
         else None
     )
+
+    if args.release_json and (args.version is not None or args.archive is not None):
+        parser.error("Do not pass positional version or archive with --release-json")
 
     if args.release_json:
         content = render_release(

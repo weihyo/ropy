@@ -26,6 +26,10 @@ from pathlib import Path
 # Helpers
 # ---------------------------------------------------------------------------
 
+TRANSLATION_KEY_FIELDS = ("label_key",)
+PLACEHOLDER_PATTERN = re.compile(r"%\{(\w+)\}")
+
+
 def load_translations(path: Path) -> dict[str, str]:
     """Parse the flat TOML catalogue, rejecting malformed or non-string entries."""
     with path.open("rb") as source:
@@ -38,15 +42,15 @@ def load_translations(path: Path) -> dict[str, str]:
 def collect_used_keys(src_root: Path) -> set[str]:
     """Find literal t! keys and explicitly named dynamic translation key fields."""
     direct_pattern = re.compile(r'\bt!\s*[(\[{]\s*"([^"]+)"')
-    # Struct field whose name ends with ``_key`` assigned a string literal,
-    # e.g. ``label_key: "help_search"``
-    field_key_pattern = re.compile(r'\b\w+_key\s*:\s*"([^"]+)"')
+    # Only explicit translation-key struct fields (e.g. ``label_key: "theme_color_background"``)
+    # so unrelated fields such as ``activation_key`` or ``preview_key`` are ignored.
+    field_names = "|".join(re.escape(name) for name in TRANSLATION_KEY_FIELDS)
+    field_key_pattern = re.compile(rf'\b(?:{field_names})\s*:\s*"([^"]+)"')
     used: set[str] = set()
-    for rs_file in src_root.rglob("*.rs"):
+    for rs_file in sorted(src_root.rglob("*.rs")):
         text = rs_file.read_text(encoding="utf-8")
         for m in direct_pattern.finditer(text):
-            key = m.group(1)
-            used.add(key)
+            used.add(m.group(1))
         for m in field_key_pattern.finditer(text):
             used.add(m.group(1))
     return used
@@ -75,6 +79,39 @@ def check_locale_consistency(
     return missing, extra
 
 
+def check_all_locales(
+    root: Path,
+    template_keys: list[str],
+    catalogues: dict[Path, dict[str, str]],
+    other_locales: list[Path],
+) -> list[tuple[Path, list[str], list[str]]]:
+    """Return per-locale (relative_path, missing_keys, extra_keys) mismatches."""
+    locale_issues: list[tuple[Path, list[str], list[str]]] = []
+    for locale_path in other_locales:
+        missing, extra = check_locale_consistency(template_keys, catalogues[locale_path])
+        if missing or extra:
+            locale_issues.append((locale_path.relative_to(root), missing, extra))
+    return locale_issues
+
+
+def check_placeholders(
+    template: dict[str, str],
+    catalogues: dict[Path, dict[str, str]],
+    other_locales: list[Path],
+) -> list[str]:
+    """Return formatted mismatch descriptions when named placeholders differ across locales."""
+    placeholder_issues: list[str] = []
+    for path in other_locales:
+        for key in sorted(template.keys() & catalogues[path].keys()):
+            expected = set(PLACEHOLDER_PATTERN.findall(template[key]))
+            actual = set(PLACEHOLDER_PATTERN.findall(catalogues[path][key]))
+            if expected != actual:
+                placeholder_issues.append(
+                    f"{path.name}: {key}: expected {sorted(expected)}, got {sorted(actual)}"
+                )
+    return placeholder_issues
+
+
 # ---------------------------------------------------------------------------
 # Reporting
 # ---------------------------------------------------------------------------
@@ -93,6 +130,43 @@ def _color(text: str, code: str) -> str:
 def print_section(title: str) -> None:
     print(f"\n{_BOLD}{title}{_RESET}")
     print("─" * len(title))
+
+
+def report_issues(
+    placeholder_issues: list[str],
+    missing_references: list[str],
+    unused: list[str],
+    locale_issues: list[tuple[Path, list[str], list[str]]],
+) -> int:
+    """Print detailed diagnostics for all failing categories and return their count."""
+    issues = sum(
+        bool(group)
+        for group in (placeholder_issues, missing_references, unused, locale_issues)
+    )
+    if placeholder_issues:
+        print_section("Placeholder mismatch between locales")
+        for issue in placeholder_issues:
+            print(f"  {issue}")
+    if missing_references:
+        print_section("Source translation keys missing from en.toml")
+        for key in missing_references:
+            print(f"  {_color('MISSING', _RED)}  {key}")
+    if unused:
+        print_section("Check 1 · Keys in en.toml not referenced in source code")
+        for key in unused:
+            print(f"  {_color('UNUSED', _YELLOW)}  {key}")
+    if locale_issues:
+        print_section("Check 2 · Key parity between en.toml and other locales")
+        for rel, missing, extra in locale_issues:
+            print(f"\n  {_BOLD}{rel}{_RESET}")
+            for key in missing:
+                print(f"    {_color('MISSING', _RED)}  {key}")
+            for key in extra:
+                print(f"    {_color('EXTRA  ', _YELLOW)}  {key}")
+
+    print()
+    print(_color(f"✗  {issues} issue(s) found.", _RED + _BOLD))
+    return issues
 
 
 # ---------------------------------------------------------------------------
@@ -121,95 +195,30 @@ def main() -> int:
         print(_color(f"ERROR: source directory not found: {src_dir}", _RED))
         return 1
 
+    locale_paths = sorted(locales_dir.glob("*.toml"))
     try:
-        catalogues = {path: load_translations(path) for path in locales_dir.glob("*.toml")}
-    except (tomllib.TOMLDecodeError, ValueError) as error:
+        catalogues = {path: load_translations(path) for path in locale_paths}
+        used_keys = collect_used_keys(src_dir)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as error:
         print(_color(f"ERROR: {error}", _RED))
         return 1
+
     template = catalogues[template_path]
     template_keys = list(template)
-    used_keys = collect_used_keys(src_dir)
-
-    issues = 0  # count of problem categories
-    verbose = False  # only print details when issues found
+    other_locales = [path for path in locale_paths if path.name != "en.toml"]
 
     missing_references = sorted(used_keys - set(template_keys))
-    if missing_references:
-        issues += 1
-        verbose = True
-
-    # ------------------------------------------------------------------
-    # Check 1 – unused keys in template
-    # ------------------------------------------------------------------
     unused = check_unused_keys(template_keys, used_keys)
-    if unused:
-        issues += 1
-        verbose = True
+    locale_issues = check_all_locales(root, template_keys, catalogues, other_locales)
+    placeholder_issues = check_placeholders(template, catalogues, other_locales)
 
-    # ------------------------------------------------------------------
-    # Check 2 – key parity across locales
-    # ------------------------------------------------------------------
-    other_locales = sorted(
-        p for p in locales_dir.glob("*.toml") if p.name != "en.toml"
-    )
-
-    locale_issues_list = []
-    if other_locales:
-        for locale_path in other_locales:
-            missing, extra = check_locale_consistency(template_keys, catalogues[locale_path])
-            if missing or extra:
-                issues += 1
-                verbose = True
-                rel = locale_path.relative_to(root)
-                locale_issues_list.append((rel, missing, extra))
-
-    placeholder_issues = []
-    for path in other_locales:
-        for key in sorted(template.keys() & catalogues[path].keys()):
-            expected = set(re.findall(r"%\{(\w+)\}", template[key]))
-            actual = set(re.findall(r"%\{(\w+)\}", catalogues[path][key]))
-            if expected != actual:
-                placeholder_issues.append(f"{path.name}: {key}: expected {sorted(expected)}, got {sorted(actual)}")
-    if placeholder_issues:
-        issues += 1
-        verbose = True
-
-    # ------------------------------------------------------------------
-    # Output (verbose only when issues found)
-    # ------------------------------------------------------------------
-    if verbose:
-        if placeholder_issues:
-            print_section("Placeholder mismatch between locales")
-            for issue in placeholder_issues:
-                print(f"  {issue}")
-        if missing_references:
-            print_section("Source translation keys missing from en.toml")
-            for key in missing_references:
-                print(f"  {_color('MISSING', _RED)}  {key}")
-        # Print Check 1 details
-        if unused:
-            print_section("Check 1 · Keys in en.toml not referenced in source code")
-            for k in unused:
-                print(f"  {_color('UNUSED', _YELLOW)}  {k}")
-
-        # Print Check 2 details
-        if locale_issues_list:
-            print_section("Check 2 · Key parity between en.toml and other locales")
-            for rel, missing, extra in locale_issues_list:
-                print(f"\n  {_BOLD}{rel}{_RESET}")
-                for k in missing:
-                    print(f"    {_color('MISSING', _RED)}  {k}")
-                for k in extra:
-                    print(f"    {_color('EXTRA  ', _YELLOW)}  {k}")
-
-        print()
-        print(_color(f"✗  {issues} issue(s) found.", _RED + _BOLD))
+    if any((placeholder_issues, missing_references, unused, locale_issues)):
+        report_issues(placeholder_issues, missing_references, unused, locale_issues)
         return 1
-    else:
-        # Simple summary when everything is OK
-        num_locales = len(other_locales)
-        print(_color(f"✓ i18n: {len(template_keys)} keys, {num_locales} locale(s), all OK", _GREEN + _BOLD))
-        return 0
+
+    num_locales = len(other_locales)
+    print(_color(f"✓ i18n: {len(template_keys)} keys, {num_locales} locale(s), all OK", _GREEN + _BOLD))
+    return 0
 
 
 if __name__ == "__main__":

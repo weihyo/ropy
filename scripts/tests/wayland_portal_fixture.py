@@ -46,11 +46,18 @@ def main():
     (config / "ropy/config.toml").write_text(
         'language="en"\n[autostart]\nenabled=false\n[update]\nauto_check=false\n'
     )
-    env.update(XDG_CONFIG_HOME=str(config), WAYLAND_DEBUG="client")
+    data = args.output / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    env.update(
+        XDG_CONFIG_HOME=str(config),
+        XDG_DATA_HOME=str(data),
+        WAYLAND_DEBUG="client",
+    )
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     name = dbus.service.BusName("org.freedesktop.portal.Desktop", bus)
     loop = GLib.MainLoop()
+    state_lock = threading.Lock()
     state = {"bound": False, "closed": False, "disconnected": False}
     objects = []
 
@@ -71,7 +78,8 @@ def main():
     class Session(Properties):
         @dbus.service.method("org.freedesktop.portal.Session", in_signature="", out_signature="")
         def Close(self):
-            state["closed"] = True
+            with state_lock:
+                state["closed"] = True
 
     def request(sender, options, code, results, respond=True):
         path = f'{ROOT}/request/{sender[1:].replace(".", "_")}/{options["handle_token"]}'
@@ -86,14 +94,16 @@ def main():
         def CreateSession(self, options, sender=None):
             path = f'{ROOT}/session/{sender[1:].replace(".", "_")}/{options["session_handle_token"]}'
             objects.append(Session(name, path))
-            state.update(session=path, sender=sender)
+            with state_lock:
+                state.update(session=path, sender=sender)
             return request(sender, options, 0, {"session_handle": dbus.String(path)})
 
         @dbus.service.method(PORTAL, in_signature="oa(sa{sv})sa{sv}", out_signature="o", sender_keyword="sender")
         def BindShortcuts(self, session, shortcuts, parent, options, sender=None):
-            state["bound"] = True
-            state["trigger"] = str(shortcuts[0][1].get("preferred_trigger"))
-            state["description"] = str(shortcuts[0][1].get("description"))
+            with state_lock:
+                state["trigger"] = str(shortcuts[0][1].get("preferred_trigger"))
+                state["description"] = str(shortcuts[0][1].get("description"))
+                state["bound"] = True
             response = {"shortcuts": dbus.Array([
                 dbus.Struct(("show", dbus.Dictionary({"description": "Ropy", "trigger_description": "Ctrl+Shift+D"}, signature="sv")))
             ], signature="(sa{sv})")}
@@ -107,8 +117,9 @@ def main():
     portal = Portal(name, ROOT)
 
     def owner_changed(name, old, new):
-        if name == state.get("sender") and old and not new:
-            state["disconnected"] = True
+        with state_lock:
+            if name == state.get("sender") and old and not new:
+                state["disconnected"] = True
 
     bus.add_signal_receiver(owner_changed, signal_name="NameOwnerChanged", dbus_interface="org.freedesktop.DBus")
     report = {"mode": args.mode, "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(), "checks": []}
@@ -134,9 +145,14 @@ def main():
         def key(chord):
             subprocess.run(["sudo", "python3", str(args.input_helper), chord], check=True, env=env)
 
-        wait(lambda: state["bound"], "portal received binding request")
-        assert state["trigger"] == "CTRL+SHIFT+D", state
-        assert state["description"], state
+        def read_state():
+            with state_lock:
+                return dict(state)
+
+        wait(lambda: read_state()["bound"], "portal received binding request")
+        bound_state = read_state()
+        assert bound_state["trigger"] == "CTRL+SHIFT+D", bound_state
+        assert bound_state["description"], bound_state
         time.sleep(0.5)
         if args.mode != "startup":
             assert popup() is None, "hidden startup"
@@ -146,12 +162,13 @@ def main():
                     portal.Activated(dbus.ObjectPath(session), shortcut, dbus.UInt64(0), {"activation_token": TOKEN})
                     return False
                 GLib.idle_add(signal)
-            emit(state["session"] + "_other", "show")
-            emit(state["session"], "unrelated")
+            session = bound_state["session"]
+            emit(session + "_other", "show")
+            emit(session, "unrelated")
             time.sleep(0.3)
             assert popup() is None, "unrelated portal events must not open popup"
             report["checks"].append("unrelated session and shortcut signals ignored")
-            emit(state["session"], "show")
+            emit(session, "show")
             wait(lambda: popup() is not None, "portal signal opens native popup")
             wait(lambda: f'activate("{TOKEN}"' in (args.output / "application.log").read_text(), "activation token reaches Wayland compositor")
             key("Escape")
@@ -167,18 +184,19 @@ def main():
             report["checks"].append("initial surface retains one-shot startup token")
         else:
             if args.mode == "deny":
-                wait(lambda: state["disconnected"], "denied registration releases private bus connection")
+                wait(lambda: read_state()["disconnected"], "denied registration releases private bus connection")
             subprocess.run([str(args.binary), "--show"], env=env, check=True, timeout=5)
             wait(lambda: popup() is not None, "manual activation remains available")
         wait(lambda: popup() and popup()["focused"], "popup has input focus")
         key("alt+F4")
         wait(lambda: app.poll() is not None, "normal quit completes while portal is active or pending")
         assert app.returncode == 0, app.returncode
-        wait(lambda: state["disconnected"], "portal connection released on shutdown")
+        wait(lambda: read_state()["disconnected"], "portal connection released on shutdown")
+        final_state = read_state()
         if args.mode in ("accept", "startup"):
-            assert state["closed"], "active portal session explicitly closed"
+            assert final_state["closed"], "active portal session explicitly closed"
             report["checks"].append("active session explicitly closed before quit")
-        report.update(status="pass", session_closed=state["closed"])
+        report.update(status="pass", session_closed=final_state["closed"])
 
     def run():
         try:

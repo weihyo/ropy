@@ -56,9 +56,9 @@ Do not copy the upstream [Masonry Layout example](../../gpui-kit/references/gpui
 
 Retain the original child index alongside each LayoutId when assigning columns, for example as `(child_ix, layout_id)`. Carry that same index with each resolved bound through prepaint and paint; use the same traversal order for both phases and address the original child by that index. Do not recover identity from a column-local enumeration or zip column-ordered bounds with the original children. A regression test should use multiple columns and unequal child heights and verify that every child is prepainted and painted exactly once with its own placement. The example also uses outdated `AnyElement` lifecycle signatures and reads child bounds before layout resolution; the index correction alone does not make it runnable. Check the installed Element implementation and resolve measurement in the appropriate layout phase.
 
-## 0.9.1 release-note API gaps
+## Component 1.0.0 API gaps
 
-The v0.9.1 tagged source and published `gpui-component` 0.9.1 source do not expose `Button::selected_accent` or themed `Slider::track_focus`, despite the release notes advertising them. Only the unstyled Base slider exposes `track_focus(&FocusHandle)`. Ropy uses the themed component; do not assume a Base builder is forwarded or replace the component to bypass the missing API. Keep existing theme selection styling and slider focus behavior until an installed version supplies the intended API.
+Published `gpui-component` 1.0.0 still does not expose `Button::selected_accent` or themed `Slider::track_focus`. Only the unstyled Base slider (`gpui-base` 1.0.0) exposes `track_focus(&FocusHandle)`. The themed `Slider` instead owns its focus handle and exposes `tab_stop` and `tab_index`. Ropy uses the themed component; do not assume a Base builder is forwarded or replace the component to bypass a missing API. Keep existing theme selection styling (outline buttons with `.selected(...)`) and themed slider focus behavior until an installed version supplies the intended API.
 
 ## Animation timing and tests
 

@@ -8,9 +8,9 @@ Use a disposable desktop matching the target architecture, with private applicat
 
 ## Select the artifact
 
-For branch testing, run **Desktop test artifacts** with a full commit SHA; its Linux x86-64 and Windows archives include checksums and the resolved revision. For macOS and Linux ARM64, use the matching Release workflow artifacts. A development build is useful for diagnosis but does not certify a distributed package. Download with `gh run download <run-id>`.
+For branch testing, run **Desktop test artifacts** with a full commit SHA (and `-f macos_arm64=true` to also package macOS ARM64); its Linux x86-64, Windows x86-64 and optional macOS ARM64 artifacts include checksums and the resolved revision (see [Packaged desktop test builds](testing.md#packaged-desktop-test-builds)). For macOS x86-64 and Linux ARM64, use the matching Release workflow artifacts. A development build is useful for diagnosis but does not certify a distributed package. Download with `gh run download <run-id>`.
 
-Verify archive checksums against their matching `.sha256` sidecars before launching. The macOS bundle job produces a sidecar for `ropy-<target>-app.tar.xz`; its DMG has no sidecar. Calculate and record the DMG's own SHA-256, and compare it with a publisher-provided DMG digest if available.
+Verify archive checksums against their matching `.sha256` sidecars before launching. The Release macOS bundle job produces a sidecar for `ropy-<target>-app.tar.xz`, while its DMG has no sidecar (**Desktop test artifacts** also includes a combined `SHA256SUMS` for macOS ARM64). Calculate and record the DMG's own SHA-256, and compare it with a publisher-provided DMG digest if available.
 
 Record the workflow run URL, commit SHA, artifact filename, size and SHA-256. Acceptance applies only to those bytes. If publishing rebuilds the package, compare its digest with the tested artifact; a different digest requires another smoke test. Do not claim that testing a branch archive validates a later rebuild.
 

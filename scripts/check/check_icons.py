@@ -28,21 +28,26 @@ ICON_EXTENSIONS = {".svg", ".png", ".ico", ".icns", ".jpg", ".jpeg", ".webp", ".
 ALLOWLIST_PATH = Path("scripts/check/icon_allowlist.txt")
 
 
+def _is_icon_path(path: str) -> bool:
+    return Path(path).suffix.lower() in ICON_EXTENSIONS
+
+
 def collect_asset_icons(assets_dir: Path) -> set[str]:
     """Return a set of all icon file paths (relative to assets dir) found in assets."""
     icons: set[str] = set()
     if not assets_dir.exists():
         return icons
 
-    for ext in ICON_EXTENSIONS:
-        for icon_path in assets_dir.rglob(f"*{ext}"):
-            # Skip locale files directory
-            if "locales" in icon_path.parts:
-                continue
-            # Get relative path from assets dir
-            rel_path = icon_path.relative_to(assets_dir)
-            # Use forward slashes for consistency
-            icons.add(str(rel_path).replace("\\", "/"))
+    for icon_path in assets_dir.rglob("*"):
+        if not icon_path.is_file():
+            continue
+        rel_path = icon_path.relative_to(assets_dir)
+        # Skip locale files directory
+        if rel_path.parts[0] == "locales":
+            continue
+        if icon_path.suffix.lower() not in ICON_EXTENSIONS:
+            continue
+        icons.add(rel_path.as_posix())
     return icons
 
 
@@ -87,13 +92,15 @@ def collect_referenced_icons(src_root: Path) -> set[str]:
 
         # Match Assets::get("path")
         for m in assets_get_pattern.finditer(text):
-            referenced.add(m.group(1))
+            path = m.group(1)
+            if _is_icon_path(path):
+                referenced.add(path)
 
         # Match include_str! and include_bytes!
         for m in include_pattern.finditer(text):
             path = m.group(1)
             # Only consider paths that look like icon files
-            if any(path.lower().endswith(ext) for ext in ICON_EXTENSIONS):
+            if _is_icon_path(path):
                 included = (rs_file.parent / path).resolve()
                 # Rust includes are source-relative; only bundled assets belong here.
                 if included.is_relative_to(assets_dir):
@@ -103,7 +110,7 @@ def collect_referenced_icons(src_root: Path) -> set[str]:
         for m in path_pattern.finditer(text):
             path = m.group(1)
             # Only consider paths that look like icon files
-            if any(path.lower().endswith(ext) for ext in ICON_EXTENSIONS):
+            if _is_icon_path(path):
                 referenced.add(path)
 
     return referenced

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -26,6 +27,7 @@ class SetupTests(unittest.TestCase):
         for name, body in {
             "cargo": 'printf "%s\\n" "$*" >> "$INIT_TEST_LOG"',
             "hk": 'printf "hooks in %s\\n" "$PWD" >> "$INIT_TEST_LOG"',
+            "python3": f'exec "{sys.executable}" "$@"',
             "uvx": "exit 0",
         }.items():
             command = commands / name
@@ -89,3 +91,20 @@ class SetupTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("min_hk_version", result.stderr)
         self.assertFalse(self.log.exists())
+
+    def test_setup_rejects_missing_or_empty_dist_version(self):
+        (self.repository / "hk.pkl").write_text('min_hk_version = "9.9.9"\n')
+        for dist_toml in ("[dist]\n", '[dist]\ncargo-dist-version = ""\n'):
+            with self.subTest(dist_toml=dist_toml):
+                (self.repository / "dist-workspace.toml").write_text(dist_toml)
+                self.log.unlink(missing_ok=True)
+                result = subprocess.run(
+                    ["bash", str(self.scripts / "init.sh")],
+                    cwd=self.work,
+                    env=self.env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("cargo-dist-version", result.stderr)
+                self.assertFalse(self.log.exists())

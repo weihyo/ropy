@@ -18,6 +18,7 @@ Exit code is non-zero when a snapshot, revision or version disagrees.
 import argparse
 import hashlib
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -31,7 +32,11 @@ REQUIRED_SNAPSHOTS = ("gpui-kit", "gpui-kit-design-guides")
 def directory_digest(directory: Path) -> str:
     """Return a SHA-256 digest over relative paths and file contents."""
     digest = hashlib.sha256()
-    for file in sorted(path for path in directory.rglob("*") if path.is_file()):
+    files = sorted(
+        (path for path in directory.rglob("*") if path.is_file()),
+        key=lambda path: path.relative_to(directory).as_posix(),
+    )
+    for file in files:
         digest.update(file.relative_to(directory).as_posix().encode("utf-8"))
         digest.update(b"\0")
         digest.update(file.read_bytes())
@@ -47,11 +52,18 @@ def cargo_versions(root: Path, problems: list[str]) -> dict[str, str]:
     """Return the locked engine version and the declared gpui-kit version."""
     manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     locked = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
-    locked_versions = {
-        package["name"]: package["version"]
-        for package in locked["package"]
-        if package["name"] in {"gpui-kit", "gpui"}
-    }
+    locked_entries: dict[str, list[str]] = {}
+    for package in locked["package"]:
+        name = package["name"]
+        if name in {"gpui-kit", "gpui"}:
+            locked_entries.setdefault(name, []).append(package["version"])
+    locked_versions: dict[str, str] = {}
+    for name, found_versions in sorted(locked_entries.items()):
+        if len(found_versions) > 1:
+            problems.append(
+                f"Cargo.lock: multiple {name} packages found ({', '.join(found_versions)})"
+            )
+        locked_versions[name] = found_versions[0]
     kit = manifest["dependencies"]["gpui-kit"]["version"]
     if "gpui" not in locked_versions:
         problems.append("Cargo.lock: missing gpui package")
@@ -90,18 +102,28 @@ def check(root: Path, snapshots: dict) -> list[str]:
             problems.append(f"{ADAPTER}: does not record the {name} commit {entry['commit']}")
 
     for package, version in versions.items():
-        if version not in adapter:
+        if not re.search(
+            rf"(?<![0-9.]){re.escape(version)}(?![0-9]|\.[0-9]|-[0-9A-Za-z])", adapter
+        ):
             problems.append(f"{ADAPTER}: does not record {package} {version}")
 
     return problems
 
 
-def update(root: Path, snapshots: dict) -> None:
+def update(root: Path, snapshots: dict) -> list[str]:
+    missing = [
+        f"{entry['path']}: snapshot directory is missing"
+        for entry in snapshots.values()
+        if not (root / entry["path"]).is_dir()
+    ]
+    if missing:
+        return missing
     for entry in snapshots.values():
         entry["sha256"] = directory_digest(root / entry["path"])
     (root / MANIFEST).write_text(
         json.dumps(snapshots, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+    return []
 
 
 def main() -> int:
@@ -121,7 +143,11 @@ def main() -> int:
 
     snapshots = load_manifest(root)
     if arguments.update:
-        update(root, snapshots)
+        missing = update(root, snapshots)
+        if missing:
+            for problem in missing:
+                print(problem)
+            return 1
         print(f"agent skills: digests recorded in {MANIFEST}")
 
     problems = check(root, snapshots)

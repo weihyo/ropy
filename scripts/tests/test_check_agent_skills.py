@@ -145,6 +145,46 @@ class AgentSkillTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("snapshot directory is missing", result.stdout)
 
+    def test_version_match_respects_version_boundaries(self):
+        for rejected in ("10.3.0", "0.3.0.1", "0.3.0-alpha"):
+            with self.subTest(version=rejected):
+                self.write(".agents/skills/ropy-gpui/SKILL.md", ADAPTER.replace("0.3.0", rejected))
+                result = self.run_checker()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("does not record gpui 0.3.0", result.stdout)
+
+        self.write(
+            ".agents/skills/ropy-gpui/SKILL.md",
+            f"Ropy pins GPUI Kit 1.0.0 at commit `{COMMIT}` using gpui 0.3.0.\n",
+        )
+        passing = self.run_checker()
+        self.assertEqual(passing.returncode, 0, passing.stdout)
+
+    def test_duplicate_locked_gpui_or_gpui_kit_packages_fail(self):
+        for package, extra_version in (("gpui", "0.2.0"), ("gpui-kit", "0.9.0")):
+            with self.subTest(package=package):
+                self.write(
+                    "Cargo.lock",
+                    CARGO_LOCK + f'\n[[package]]\nname = "{package}"\nversion = "{extra_version}"\n',
+                )
+                result = self.run_checker()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"Cargo.lock: multiple {package} packages found", result.stdout)
+
+    def test_update_with_missing_snapshot_directory_leaves_manifest_untouched(self):
+        self.write(".agents/skills/gpui-kit/SKILL.md", "# GPUI Kit\n\nModified.\n")
+        target = self.root / ".agents" / "skills" / "gpui-kit-design-guides"
+        for path in sorted(target.rglob("*"), reverse=True):
+            path.unlink()
+        target.rmdir()
+        manifest_path = self.root / ".agents" / "official-snapshots.json"
+        before = manifest_path.read_text(encoding="utf-8")
+
+        result = self.run_checker("--update")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("snapshot directory is missing", result.stdout)
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), before)
+
 
 if __name__ == "__main__":
     unittest.main()

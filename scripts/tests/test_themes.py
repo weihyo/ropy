@@ -1,6 +1,7 @@
 """Regression tests for the theme checker's runtime parsing contract."""
 
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,23 +26,33 @@ class ThemeTests(unittest.TestCase):
                 capture_output=True, text=True, check=False,
             )
 
+    def replace_field(self, field: str, value: str, source: str = VALID_THEME) -> str:
+        updated, count = re.subn(
+            rf"^{re.escape(field)} = .*$",
+            lambda _: f"{field} = {value}",
+            source,
+            flags=re.MULTILINE,
+        )
+        self.assertEqual(count, 1, f"expected one {field!r} entry in theme template")
+        return updated
+
     def test_theme_runtime_color_formats(self):
         for value in ('"#abc"', '"#11223344"', '"#12gh56"', '42', '""'):
             with self.subTest(value=value):
-                result = self.check_theme(VALID_THEME.replace('background = "#ffffff"', f'background = {value}'))
+                result = self.check_theme(self.replace_field("background", value))
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("background", result.stdout)
 
     def test_theme_valid_toml_and_runtime_rgb_variants_pass(self):
         for value in ("'#aBcDeF' # comment", '"  ABCdef  "', '"#123456"'):
             with self.subTest(value=value):
-                result = self.check_theme(VALID_THEME.replace('background = "#ffffff"', f'background = {value}'))
+                result = self.check_theme(self.replace_field("background", value))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_theme_invalid_mode_fails(self):
         for value in ('"sepia"', '"Light"', 'true', '["light"]'):
             with self.subTest(value=value):
-                result = self.check_theme(VALID_THEME.replace('mode = "light"', f'mode = {value}'))
+                result = self.check_theme(self.replace_field("mode", value))
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("mode", result.stdout)
 
@@ -55,15 +66,18 @@ class ThemeTests(unittest.TestCase):
                 self.assertNotIn("Traceback", result.stderr)
 
     def test_theme_schema_requires_fields_even_when_template_omits_them(self):
+        lines = VALID_THEME.splitlines()
         for field in ("background", "mode", "theme_name"):
-            source = "\n".join(line for line in VALID_THEME.splitlines() if not line.startswith(field + " ="))
+            filtered = [line for line in lines if not line.startswith(field + " =")]
+            self.assertEqual(len(filtered), len(lines) - 1, f"expected one {field!r} line in template")
+            source = "\n".join(filtered)
             with self.subTest(field=field):
                 result = self.check_theme(source, template=source)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(field, result.stdout)
 
     def test_theme_metadata_requires_string_name(self):
-        source = VALID_THEME.replace('theme_name = "Ropy Light"', 'theme_name = 42')
+        source = self.replace_field("theme_name", "42")
         result = self.check_theme(source)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("theme_name", result.stdout)
@@ -71,7 +85,7 @@ class ThemeTests(unittest.TestCase):
     def test_theme_blank_name_fails_like_runtime(self):
         for name in ('""', '"  "', '"\\t"'):
             with self.subTest(name=name):
-                source = VALID_THEME.replace('theme_name = "Ropy Light"', f'theme_name = {name}')
+                source = self.replace_field("theme_name", name)
                 result = self.check_theme(source)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("theme_name", result.stdout)

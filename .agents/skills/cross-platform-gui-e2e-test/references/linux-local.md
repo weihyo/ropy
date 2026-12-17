@@ -74,7 +74,7 @@ Run the skill's shared GUI scenario, then the relevant branch-specific checks:
 - Click a header button using native pointer input after inspecting a fresh
   screenshot, and verify its panel opens. A component/headless test alone does
   not establish native pointer delivery.
-- Confirm the unique copied marker appears in history. Follow the shared scenario's preparation: replace only the nested display's clipboard with a different sentinel and verify it, then clear the editor and verify its entire buffer is empty before reactivation. Search for and select the original marker even if the sentinel enters history. In copy mode, verify the complete clipboard changed back to the marker, paste once and compare the entire editor buffer with the marker. When immediate paste is in scope, enable it only in the isolated settings and make the same complete-buffer comparison without a manual paste or corrective focus operation. Empty, sentinel, duplicate or extra text fails either mode.
+- For clipboard capture, search, and confirmation, follow the [shared GUI scenario](../SKILL.md#run-the-shared-gui-scenario) using only the nested display's isolated clipboard. When immediate paste is in scope, enable it only in the isolated settings under `$XDG_CONFIG_HOME/ropy` and apply the same complete-buffer check without a manual paste or corrective focus operation.
 
 If a normal step fails, capture focus, mapping, window properties and logs
 before any diagnostic workaround. `xdotool windowfocus`, direct-to-window key
@@ -86,11 +86,7 @@ that a discovered failure is newly introduced.
 
 ## Evidence and cleanup
 
-Record the host session separately from the tested session, for example
-`Wayland host / Xephyr X11 / Openbox / local debug build`. Preserve per-assertion
-results, exact marker assertions, screenshots, application logs from the
-isolated config directory, and baseline results when used. A local pass applies
-only to that combination; it is not packaged cross-platform certification.
+Record the host session separately from the tested session, for example `Wayland host / Xephyr X11 / Openbox / local debug build`. Preserve per-assertion results, exact marker assertions, screenshots, application logs from `$XDG_CONFIG_HOME/ropy/logs`, and baseline results when used. A local pass applies only to that combination; it is not packaged cross-platform certification.
 
 Stop only the recorded test application, editor, window manager, nested server
 and private bus. Verify those processes exited and the nested display socket

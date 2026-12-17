@@ -3,7 +3,28 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-DIST_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("dist-workspace.toml", "rb"))["dist"]["cargo-dist-version"])')"
+
+if ! command -v python3 &>/dev/null || ! python3 -c 'import tomllib' 2>/dev/null; then
+	echo "Python 3.11+ (with tomllib) is required before running setup." >&2
+	exit 1
+fi
+
+read_dist_version() {
+	python3 - <<'PY'
+import tomllib
+
+with open("dist-workspace.toml", "rb") as source:
+    version = tomllib.load(source).get("dist", {}).get("cargo-dist-version", "")
+if isinstance(version, str):
+    print(version)
+PY
+}
+
+DIST_VERSION="$(read_dist_version)"
+if [[ -z "$DIST_VERSION" ]]; then
+	echo "dist-workspace.toml must declare [dist].cargo-dist-version; setup installs the matching cargo-dist version from it." >&2
+	exit 1
+fi
 # Install the hk version declared by the project; hk supplies the Pkl modules.
 HK_VERSION="$(sed -n 's/^min_hk_version = "\(.*\)"$/\1/p' hk.pkl)"
 if [[ -z "$HK_VERSION" ]]; then

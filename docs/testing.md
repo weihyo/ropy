@@ -16,12 +16,12 @@ A behavior change needs a test that fails without it. Doc tests and a clean Clip
 
 Choose the gate by what the change contains. Code, checks, templates, configuration and assets need `./scripts/precheck.sh`; Markdown and agent instructions alone use `./scripts/precheck.sh --check --light`. CI runs both phases on every PR, so a Markdown-only change still has to pass the full gate before merge.
 
-The full gate formats locally, checks resources, Markdown links and script tests, then runs Clippy, all-feature tests whose default targets cover unit, integration and doc tests, and documentation checks across the workspace. Clippy covers the compiler checks, so a separate `cargo check` is unnecessary. Criterion benchmark binaries are type-checked by Clippy but not executed by the gate; `make bench-search` runs them.
+The full gate formats locally, checks resources, Markdown links and script tests, then checks core dependency boundaries, runs Clippy, all-feature tests whose default targets cover unit, integration and doc tests, and documentation checks across the workspace. Clippy covers the compiler checks, so a separate `cargo check` is unnecessary. Criterion benchmark binaries are type-checked by Clippy but not executed by the gate; `make bench-search` runs them.
 
 CI uses the same script without modifying files:
 
 - `./scripts/precheck.sh --check --light` verifies Rust formatting, i18n, icons, themes, Markdown links and anchors, the vendored GPUI Kit skill snapshots and script tests before compilation.
-- `./scripts/precheck.sh --check --rust` runs Clippy, tests, the isolated Linux tray regression and documentation checks.
+- `./scripts/precheck.sh --check --rust` runs core dependency-boundary checks (`check_core_dependencies.py`), Clippy, tests, the isolated Linux tray regression and documentation checks.
 - `./scripts/precheck.sh --check --clippy` or `make clippy` runs only Clippy. It checks every workspace target with default features first, then with all features. Both runs deny warnings. Enabling Demo and Driver can hide unused code in the default build.
 - `./scripts/precheck.sh --check` runs both phases for local CI reproduction.
 
@@ -29,19 +29,21 @@ After the lightweight gate passes, core-only Linux tests and the three desktop j
 
 ## Packaged desktop test builds
 
-Use **Actions → Desktop test artifacts → Run workflow** to package an untagged branch before GUI validation. Select the workflow branch and optionally enter a branch, tag or full commit SHA in `ref`; leaving it blank packages the selected workflow revision. The workflow must first exist on the default branch for the manual dispatch entry to be available.
+Use **Actions → Desktop test artifacts → Run workflow** to package an untagged branch before GUI validation. Select the workflow branch and optionally enter a branch, tag or full commit SHA in `ref`; leaving it blank packages the selected workflow revision. Set `macos_arm64` to `true` (`-f macos_arm64=true`) to also package macOS ARM64 alongside the default Linux x86-64 and Windows x86-64 builds. The workflow must first exist on the default branch for the manual dispatch entry to be available.
 
 ```bash
 gh workflow run desktop-test.yml --ref main -f ref=<commit-sha>
+# Include macOS ARM64 DMG and app archive:
+gh workflow run desktop-test.yml --ref main -f ref=<commit-sha> -f macos_arm64=true
 gh run list --workflow desktop-test.yml
 gh run download <run-id> --dir /tmp/ropy-desktop-test
 ```
 
-The workflow resolves the source to one commit before starting the native Linux and Windows builds. Each `desktop-test-<target>-<commit>` artifact contains the platform archive, its `.sha256` checksum, `dist-manifest.json` and `source-revision.txt`. Artifacts expire after seven days. Verify the checksum and record the source revision before transferring the package to a clean GUI test environment. These builds use the selected source's cargo-dist version, native runners and system dependencies; they do not create tags or GitHub Releases.
+The workflow resolves the source to one commit before starting the native builds. Each Linux x86-64 and Windows x86-64 `desktop-test-<target>-<commit>` artifact contains the platform archive, its `.sha256` checksum, `dist-manifest.json` and `source-revision.txt`. When `macos_arm64` is enabled, `desktop-test-aarch64-apple-darwin-<commit>` contains `ropy-aarch64-apple-darwin.dmg`, `ropy-aarch64-apple-darwin-app.tar.xz`, `ropy-aarch64-apple-darwin-app.tar.xz.sha256`, `SHA256SUMS` and `source-revision.txt` (without `dist-manifest.json`). Artifacts expire after seven days. Verify the checksum and record the source revision before transferring the package to a clean GUI test environment. These builds use the selected source's cargo-dist version, native runners and system dependencies; they do not create tags or GitHub Releases.
 
 ## GPUI Kit Driver
 
-Run `cargo test --locked -p ropy --features driver test_driver_` for headless checks of the startup guard and both isolated fixtures. The [native Driver check](gpui-kit-driver.md#run-the-driver-checks) requires a separate desktop and is excluded from the default test run. It verifies the stdin transport and automatic window registration, not native clipboard or global shortcuts.
+Run `cargo test --locked -p ropy --features driver test_driver_` for headless checks of the startup guard, all four isolated Driver fixtures (promo, demo and list/grid paging) and offscreen promotional screenshot checks. The [native Driver check](gpui-kit-driver.md#run-the-driver-checks) requires a separate desktop and is excluded from the default test run. It verifies the stdin transport and automatic window registration, not native clipboard or global shortcuts.
 
 ## Promotional captures
 

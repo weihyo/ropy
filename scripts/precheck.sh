@@ -58,7 +58,7 @@ if [[ "$PHASE" != rust ]]; then
 	else
 		"${cargo_cmd[@]}" fmt --all
 		if command -v shfmt &>/dev/null; then
-			shfmt -w ./**/*.sh
+			shfmt -w scripts
 		fi
 	fi
 

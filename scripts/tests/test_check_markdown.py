@@ -83,6 +83,55 @@ class MarkdownTests(unittest.TestCase):
         result = self.check("[fine](docs/guide.md)\n")
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_checkout_beneath_skipped_ancestor_directory_still_checks_files(self):
+        for ancestor in ("target", ".git"):
+            with self.subTest(ancestor=ancestor):
+                checkout = self.root / ancestor / "repo"
+                (checkout / "docs").mkdir(parents=True)
+                (checkout / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+                (checkout / ancestor).mkdir(parents=True)
+                (checkout / ancestor / "ignored.md").write_text("[ignored](missing.md)\n", encoding="utf-8")
+                readme = checkout / "README.md"
+
+                readme.write_text("[broken](docs/missing.md)\n", encoding="utf-8")
+                broken = subprocess.run(
+                    [sys.executable, str(CHECKER), "--root", str(checkout)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(broken.returncode, 0)
+                self.assertIn("docs/missing.md does not exist", broken.stdout)
+
+                readme.write_text("[guide](docs/guide.md)\n", encoding="utf-8")
+                clean = subprocess.run(
+                    [sys.executable, str(CHECKER), "--root", str(checkout)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(clean.returncode, 0, clean.stdout)
+                self.assertIn("2 files, links and anchors resolve", clean.stdout)
+
+    def test_nested_four_backtick_and_tilde_fences_do_not_invert_parsing(self):
+        cases = (
+            (
+                "four-backtick",
+                "````markdown\n```\n[ignored-inner](docs/missing-1.md)\n```\n"
+                "[ignored-after-inner](docs/missing-2.md)\n````\n",
+            ),
+            (
+                "tilde",
+                "~~~markdown\n```\n[ignored-in-tilde](docs/missing-1.md)\n```\n~~~\n",
+            ),
+        )
+        for label, fenced in cases:
+            with self.subTest(fence=label):
+                clean = self.check(fenced)
+                self.assertEqual(clean.returncode, 0, clean.stdout)
+
+                broken = self.check(fenced + "\n[real](docs/missing-real.md)\n")
+                self.assertNotEqual(broken.returncode, 0)
+                self.assertIn("docs/missing-real.md does not exist", broken.stdout)
+                self.assertNotIn("missing-1.md", broken.stdout)
+                self.assertNotIn("missing-2.md", broken.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

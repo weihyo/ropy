@@ -30,9 +30,15 @@ Read only the reference for the platform being exercised:
 - [Windows desktop run](references/windows.md)
 - [Linux local X11 run, including Wayland hosts](references/linux-local.md)
 
+Read these repository procedures when the run scope requires them:
+
+- [Release package acceptance](../../../docs/release-acceptance.md) for release-candidate or release-artifact validation (mandatory multiline Unicode restart, shortcut and tray confirmation, tray language switching, upgrade/rollback checks, and the 6-row release matrix including native Wayland)
+- [Local Wayland regression](../../../docs/wayland-vm.md) for native Wayland validation (separate from X11/XWayland; required for the native Wayland release matrix row)
+- [Packaged desktop test builds](../../../docs/testing.md#packaged-desktop-test-builds) (`.github/workflows/desktop-test.yml`) for packaging and downloading untagged CI branch artifacts
+
 ## Apply Shared Guardrails
 
-- Resolve the requested release or commit. For branch regressions, build that branch and record the commit and dirty state; for release validation without a version, use the latest published release. Label development builds separately from packaged artifacts.
+- Resolve the requested release, CI artifact, or commit. For branch regressions, build that branch and record the commit and dirty state, or package an untagged commit through [Packaged desktop test builds](../../../docs/testing.md#packaged-desktop-test-builds); for release validation without a version, use the latest published release. Label development builds separately from packaged artifacts.
 - Download release artifacts to a temporary controller directory, inspect their contents, calculate SHA-256, and compare any publisher-provided digest before execution. For local builds, record the executable digest after building.
 - Keep any desktop-control credential in an environment variable, secret store, or user-level configuration. Never commit, print, or include a credential-bearing URL in output.
 - Confirm authorization for paid capacity unless the current request already authorizes the virtual test. Do not enable postpaid billing, buy credits, or raise limits without separate authorization.
@@ -55,8 +61,8 @@ Use platform-native UI automation, screenshots, and window inspection at every a
 3. Send `Control+Shift+D`, the default activation hotkey on all supported platforms, and assert that the Ropy window becomes visible and receives keyboard focus.
 4. Open a platform-native plain-text editor, enter the unique marker, select it, and copy it.
 5. Wait for clipboard ingestion and verify the exact marker in history. Before confirmation, replace the isolated clipboard with the different sentinel and verify its complete value; clear the destination editor and verify that its entire editable buffer is empty. Keep that editor as the return-focus target, then reactivate Ropy normally.
-6. Press `/`, search for a unique substring of the original marker, and assert that the matching record remains visible. The sentinel may also enter history; select the original marker, not the newest record.
-7. Select the marker record and press `Enter`. The default confirm mode copies the record back to the clipboard. Verify that the complete clipboard value changed from the sentinel to the marker and that editor focus returns without a corrective focus operation.
+6. Press `/`, search for a unique substring of the original marker, and assert that the matching record remains visible. Press `Enter` once to move focus from the search box to the filtered history list (keeping the filter without copying or closing the popup). The sentinel may also enter history; select the original marker, not the newest record.
+7. With focus in the filtered history list and the original marker record selected, press `Enter` again to confirm. The default confirm mode copies the record back to the clipboard. Verify that the complete clipboard value changed from the sentinel to the marker and that editor focus returns without a corrective focus operation.
 8. In copy mode, paste once into the blank editor. In immediate-paste mode, wait without sending a manual paste. Read the entire editor buffer and compare it with the marker: an empty buffer, the sentinel, duplicated text or extra characters fails. Finding the marker as a substring or seeing it already present before the action does not pass.
 
 A mapped window is not proof of focus. If activation fails, record it before forcing focus or directing keys to a window; such workarounds can diagnose later steps but cannot turn the normal workflow into a pass.
@@ -65,7 +71,7 @@ Prefer semantic window, text, and accessibility queries. Use coordinates only af
 
 ## Add Focused Checks Deliberately
 
-- Test favorite, delete, clear, plain-text paste, grid navigation, pinning, settings, theme, language, opacity, autostart, or update behavior only when relevant to the requested change.
+- Test favorite, delete, clear, plain-text paste, grid navigation, pinning, settings, theme, language, opacity, autostart, or update behavior only when relevant to the requested change, unless [Release package acceptance](../../../docs/release-acceptance.md) requires them for the run.
 - Run local macOS history operations only against the isolated test account's disposable data. Normal startup can modify history too; skipping delete/clear buttons is not isolation.
 - Keep the common smoke scenario identical across platforms; isolate platform-specific assertions in the relevant run.
 - Verify Linux tray behavior only when the image has a working desktop panel and session bus. Do not classify a missing tray host as a Ropy regression.

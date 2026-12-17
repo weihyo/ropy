@@ -19,7 +19,7 @@ append_asset() {
 	local size
 	local url
 
-	size="$(wc -c <"$path" | tr -d ' ')"
+	size="$(wc -c <"$path" | tr -d '[:space:]')"
 	url="https://github.com/${repository}/releases/download/${tag}/${name}"
 	assets="$(
 		jq -c \
@@ -45,9 +45,17 @@ while IFS= read -r name; do
 		echo "Missing update archive: $archive" >&2
 		exit 1
 	fi
+	if [[ ! -s "$archive" ]]; then
+		echo "Empty update archive: $archive" >&2
+		exit 1
+	fi
 	append_asset "$archive"
 	if [[ ! -f "${archive}.sha256" ]]; then
 		echo "Missing checksum for update archive: ${archive}.sha256" >&2
+		exit 1
+	fi
+	if [[ ! -s "${archive}.sha256" ]]; then
+		echo "Empty checksum for update archive: ${archive}.sha256" >&2
 		exit 1
 	fi
 	append_asset "${archive}.sha256"

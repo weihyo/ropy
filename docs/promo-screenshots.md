@@ -1,6 +1,6 @@
 # Promotional screenshots
 
-Use [GPUI Kit Driver](gpui-kit-driver.md) to render the README hero from the production board on macOS. Capture runs offscreen. It does not open a desktop window or replace [native GUI tests](testing.md#promotional-captures).
+Use [GPUI Kit Driver](gpui-kit-driver.md) to render the README hero from the production board on macOS. Capture runs offscreen. It does not open a desktop window or replace [native GUI tests](release-acceptance.md).
 
 ## Prerequisites
 

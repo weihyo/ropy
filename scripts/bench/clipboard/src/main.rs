@@ -5,7 +5,7 @@ use std::{
     collections::HashSet,
     env, fs,
     io::{self, BufRead, Cursor, Write},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -121,6 +121,43 @@ fn peer(lib: &str, kind: &str) -> Result<()> {
     Ok(())
 }
 
+struct ChildGuard(Option<Child>);
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn child_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("child already waited")
+    }
+
+    fn wait(mut self) -> io::Result<std::process::ExitStatus> {
+        self.0.take().expect("child already waited").wait()
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn proc_stat_ticks(stat: &str) -> u64 {
+    let Some(comm_end) = stat.rfind(')') else {
+        return 0;
+    };
+    stat[comm_end + 1..]
+        .split_whitespace()
+        .skip(11)
+        .take(2)
+        .filter_map(|v| v.parse::<u64>().ok())
+        .sum()
+}
+
 fn transfers(lib: &str, kind: &str, samples: usize) -> Result<()> {
     let mut writer = Client::new(lib)?;
     if samples == 0 {
@@ -130,15 +167,19 @@ fn transfers(lib: &str, kind: &str, samples: usize) -> Result<()> {
     let second = (kind == "png")
         .then(|| fixture(kind, true, b'B'))
         .transpose()?;
-    let mut child = Command::new(env::current_exe()?)
-        .args([lib, kind, "read"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut tx = child.stdin.take().ok_or("stdin")?;
-    let mut rx = io::BufReader::new(child.stdout.take().ok_or("stdout")?).lines();
+    let mut child = ChildGuard::new(
+        Command::new(env::current_exe()?)
+            .args([lib, kind, "read"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?,
+    );
+    let mut tx = child.child_mut().stdin.take().ok_or("stdin")?;
+    let mut rx = io::BufReader::new(child.child_mut().stdout.take().ok_or("stdout")?).lines();
     let mut reply = || rx.next().ok_or("reader exited");
-    assert_eq!(reply()??, "ready");
+    if reply()?? != "ready" {
+        return Err("reader did not become ready".into());
+    }
     let mut reads = Vec::new();
     let mut writes = Vec::new();
     for i in 0..=samples {
@@ -262,16 +303,9 @@ fn watch(lib: &str) -> Result<()> {
     let count = (0..12)
         .filter(|n| unique.contains(&format!("sample-{n}")))
         .count();
-    let ticks = |stat: &str| {
-        stat.split_whitespace()
-            .skip(13)
-            .take(2)
-            .filter_map(|v| v.parse::<u64>().ok())
-            .sum::<u64>()
-    };
     println!(
         "{lib} watch unique={count}/12 idle_ticks_3s={} worker_switches_3s={delta}",
-        ticks(&end) - ticks(&idle)
+        proc_stat_ticks(&end).saturating_sub(proc_stat_ticks(&idle))
     );
     Ok(())
 }

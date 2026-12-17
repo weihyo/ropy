@@ -32,7 +32,7 @@ but do not substitute for native clipboard/hotkey E2E evidence.
 
 ## Verify and launch
 
-Download the matching `.dmg` to a temporary directory and verify it against the release digest:
+Download the matching `.dmg` to a temporary directory and calculate its SHA-256. DMGs do not ship a `.dmg.sha256` sidecar file (only `ropy-<target>-app.tar.xz` has a `.sha256` sidecar), so compare the calculated digest against the GitHub Release asset digest or `SHA256SUMS` from a `desktop-test.yml` artifact before mounting:
 
 ```bash
 shasum -a 256 /path/to/ropy-apple-darwin.dmg
@@ -49,7 +49,7 @@ Use a plain-text editor such as TextEdit in plain-text mode for the marker copy/
 
 ## Collect and clean up
 
-- Collect JSONL logs from the verified test account data directory on failure.
+- Collect JSONL logs from `~/Library/Application Support/ropy/logs` in the verified test account on failure.
 - Quit only the Ropy instance launched for this test.
 - Eject the mounted DMG with `hdiutil detach` and remove the temporary download.
 - Confirm all test processes and mounts are gone; leave the everyday account's clipboard, history and Login Items untouched. Retain evidence separately before disposing of the test account through the authorized account-management workflow.

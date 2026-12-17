@@ -29,9 +29,11 @@ class PortalFixtureTests(unittest.TestCase):
         self.stopped = threading.Event()
         self.worker_errors = []
 
+        self.dbus_objects = []
+
         class Object:
-            def __init__(self, *args):
-                pass
+            def __init__(object_self, *args):
+                self.dbus_objects.append(object_self)
 
         service = ModuleType("dbus.service")
         service.Object = Object
@@ -40,6 +42,13 @@ class PortalFixtureTests(unittest.TestCase):
         dbus = ModuleType("dbus")
         dbus.service = service
         dbus.SessionBus = Mock(return_value=SimpleNamespace(add_signal_receiver=Mock()))
+        dbus.Array = lambda items, **_: list(items)
+        dbus.Dictionary = lambda items, **_: dict(items)
+        dbus.ObjectPath = str
+        dbus.String = str
+        dbus.Struct = tuple
+        dbus.UInt32 = int
+        dbus.UInt64 = int
         mainloop = ModuleType("dbus.mainloop.glib")
         mainloop.DBusGMainLoop = Mock()
         repository = ModuleType("gi.repository")
@@ -77,20 +86,50 @@ class PortalFixtureTests(unittest.TestCase):
         return report
 
     def test_portal_fixture_relative_output_passes_absolute_isolated_config(self):
-        self.environment.write_text("DISPLAY=:1\nWAYLAND_DISPLAY=wayland-fixture\nDBUS_SESSION_BUS_ADDRESS=wrong\n")
+        self.environment.write_text(
+            "DISPLAY=:1\nWAYLAND_DISPLAY=wayland-fixture\n"
+            "DBUS_SESSION_BUS_ADDRESS=wrong\nXDG_DATA_HOME=/leaked/data\n"
+        )
         self.output = Path(os.path.relpath(self.output))
         child = Mock()
         child.poll.return_value = 0
         with patch.object(self.fixture.subprocess, "Popen", return_value=child) as launch, \
              patch.object(self.fixture.time, "sleep", side_effect=RuntimeError("scenario stopped")), \
-             patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "private-bus"}):
+             patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "private-bus", "XDG_DATA_HOME": "/host/data"}):
             self.run_fixture()
         env = launch.call_args.kwargs["env"]
         self.assertEqual(env["XDG_CONFIG_HOME"], str((self.work / "output/config").resolve()))
         self.assertTrue((Path(env["XDG_CONFIG_HOME"]) / "ropy/config.toml").is_file())
+        self.assertEqual(env["XDG_DATA_HOME"], str((self.work / "output/data").resolve()))
+        self.assertTrue(Path(env["XDG_DATA_HOME"]).is_dir())
         self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], "private-bus")
         self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-fixture")
         self.assertNotIn("DISPLAY", env)
+
+    def test_portal_fixture_bind_populates_trigger_and_description_atomically(self):
+        child = Mock()
+        child.poll.return_value = 0
+
+        def bind_during_launch(*args, **kwargs):
+            portal = next(obj for obj in self.dbus_objects if hasattr(obj, "BindShortcuts"))
+            session = portal.CreateSession(
+                {"handle_token": "req1", "session_handle_token": "sess1"},
+                sender=":1.42",
+            )
+            portal.BindShortcuts(
+                session,
+                [("show", {"preferred_trigger": "CTRL+SHIFT+D", "description": "Show Ropy"})],
+                "",
+                {"handle_token": "req2"},
+                sender=":1.42",
+            )
+            return child
+
+        with patch.object(self.fixture.subprocess, "Popen", side_effect=bind_during_launch), \
+             patch.object(self.fixture.time, "sleep", side_effect=RuntimeError("after bind assertions")):
+            report = self.run_fixture()
+        self.assertIn("portal received binding request", report["checks"])
+        self.assertEqual(report["error"], "after bind assertions")
 
     def test_portal_fixture_failed_launch_reports_and_exits(self):
         report = self.run_fixture()

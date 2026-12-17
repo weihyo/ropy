@@ -26,16 +26,21 @@ class ArchitectureTests(unittest.TestCase):
                     self.assertNotRegex(imports, rf"\b{dependency}\b")
                     self.assertNotRegex(source, rf"\b{dependency}\s*::")
 
-    def test_repository_dependencies_exclude_desktop_and_clipboard(self):
-        paths = [ROOT / "crates/ropy-core/src/repository.rs", *sorted((ROOT / "crates/ropy-core/src/repository").rglob("*.rs"))]
-        self.assert_dependencies_exclude(
-            paths, ("gpui_kit", "clipkit", "clipboard_rs", "gui", "clipboard", "app", "i18n", "config", "utils")
-        )
+    def test_repository_dependencies_exclude_config(self):
+        # Cross-crate presentation/clipboard boundaries for ropy-core are enforced
+        # transitively by scripts/check/check_core_dependencies.py.
+        paths = [
+            ROOT / "crates/ropy-core/src/repository.rs",
+            *sorted((ROOT / "crates/ropy-core/src/repository").rglob("*.rs")),
+        ]
+        self.assert_dependencies_exclude(paths, ("config",))
 
-    def test_settings_dependencies_exclude_presentation(self):
-        paths = [ROOT / "crates/ropy-core/src/config/settings.rs"]
-        paths.extend((ROOT / "crates/ropy-core/src/config").glob("*_id.rs"))
-        self.assert_dependencies_exclude(paths, ("gpui_kit", "gui", "i18n", "rust_embed"))
+    def test_desktop_config_dependencies_exclude_presentation(self):
+        paths = [
+            ROOT / "src/config.rs",
+            *sorted((ROOT / "src/config").rglob("*.rs")),
+        ]
+        self.assert_dependencies_exclude(paths, ("gpui_kit", "gui", "i18n", "rust_embed", "app"))
 
     def test_clipboard_dependencies_exclude_gpui_runtime(self):
         paths = [ROOT / "src/clipboard.rs", *sorted((ROOT / "src/clipboard").rglob("*.rs"))]

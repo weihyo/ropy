@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -21,10 +22,19 @@ ROOT = Path(__file__).resolve().parents[1]
 BASELINES = ROOT / "docs" / "benchmarks"
 TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu",
            "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc")
+PACKAGE_SUFFIXES = (".tar.xz", ".tar.gz", ".zip", ".dmg")
+
+
+def package_format(path):
+    """Return the known archive suffix without capturing dots from a version string."""
+    for suffix in PACKAGE_SUFFIXES:
+        if path.name.endswith(suffix):
+            return suffix
+    return path.suffix
 
 
 def output(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+    return subprocess.check_output(args, cwd=ROOT, text=True, encoding="utf-8").strip()
 
 
 def sha256(path):
@@ -41,7 +51,7 @@ def select_baseline(current, directory=BASELINES):
     """Select an older clean run from another commit in the same environment."""
     candidates = []
     for path in sorted(directory.glob("*.json")):
-        candidate = json.loads(path.read_text())
+        candidate = json.loads(path.read_text(encoding="utf-8"))
         if (candidate.get("dirty") is False and candidate["commit"] != current["commit"]
                 and compatible_environment(current, candidate)
                 and datetime.fromisoformat(candidate["collected_at"]) < datetime.fromisoformat(current["collected_at"])):
@@ -51,67 +61,101 @@ def select_baseline(current, directory=BASELINES):
 
 def record_result(source, directory=BASELINES):
     """Archive measured provenance and raw samples without replacing prior results."""
-    current = json.loads(source.read_text())
+    current = json.loads(source.read_text(encoding="utf-8"))
     if current.get("dirty") is not False:
         raise ValueError("only measurements from a clean commit can be recorded")
     current["criterion_samples"] = {
-        name: json.loads((source.parent / "criterion" / name / "new" / "sample.json").read_text())
+        name: json.loads(
+            (source.parent / "criterion" / name / "new" / "sample.json").read_text(encoding="utf-8")
+        )
         for name in ("insert", "dedup", "read_100")
     }
     serialized = json.dumps(current, indent=2) + "\n"
-    digest = hashlib.sha256(serialized.encode()).hexdigest()[:8]
+    digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:8]
     environment = current["environment"]
     stem = "-".join(str(value) for value in (current["version"], environment["os"],
                                            environment["arch"], current["commit"][:12], digest))
     destination = directory / (re.sub(r"[^a-zA-Z0-9._-]", "_", stem) + ".json")
+    markdown_path = destination.with_suffix(".md")
     markdown = report(current, select_baseline(current, directory))
     markdown += f"\n[Full result and raw samples]({destination.name})\n"
-    if destination.exists() or destination.with_suffix(".md").exists():
+    if destination.exists() or markdown_path.exists():
         raise FileExistsError(f"baseline already recorded: {destination}")
     directory.mkdir(parents=True, exist_ok=True)
-    with destination.open("x") as stream:
-        stream.write(serialized)
-    with destination.with_suffix(".md").open("x") as stream:
-        stream.write(markdown)
+    created = []
+    try:
+        with destination.open("x", encoding="utf-8") as stream:
+            created.append(destination)
+            stream.write(serialized)
+        with markdown_path.open("x", encoding="utf-8") as stream:
+            created.append(markdown_path)
+            stream.write(markdown)
+    except BaseException:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
     return destination
 
 
+def format_metric(metric):
+    if not metric:
+        return "not measured"
+    scale, unit = 1, metric["unit"]
+    if unit == "bytes":
+        scale, unit = 1024 ** 2, "MiB"
+    elif unit == "ns" and metric["value"] >= 1_000_000:
+        scale, unit = 1_000_000, "ms"
+    elif unit == "ns" and metric["value"] >= 1000:
+        scale, unit = 1000, "µs"
+    value = f"{metric['value'] / scale:.2f} {unit}"
+    if "confidence_interval" in metric:
+        low, high = metric["confidence_interval"]
+        value += f" (95% CI {low / scale:.2f}–{high / scale:.2f} {unit})"
+    return value
+
+
+def format_delta(old, new, has_baseline, compatible):
+    if not has_baseline:
+        return "—"
+    if (
+        compatible
+        and old
+        and new
+        and old["unit"] == new["unit"]
+        and old.get("context") == new.get("context")
+        and old["value"] > 0
+    ):
+        return f"{(new['value'] / old['value'] - 1) * 100:+.1f}%"
+    return "not comparable"
+
+
 def report(current, baseline=None):
-    lines = [f"# Ropy {current['version']} benchmark", "",
-             f"Commit: `{current['commit']}`; dirty: {current['dirty']}", "",
-             "Informational only. Lower is better. RSS is an isolated hidden desktop,",
-             "without clipboard monitoring, tray, hotkeys, updater or autostart.",
-             f"Memory: {current.get('memory_status', 'not measured')}; package: {'measured' if 'package_bytes' in current['metrics'] else 'not measured'}.", "",
-             "| Metric | Previous | Current | Change |", "|---|---:|---:|---:|"]
-    provenance = (f"Baseline: {baseline['version']} at `{baseline['commit']}`."
-                  if baseline else "No earlier compatible baseline from another commit; this is a starting point.")
-    lines[4:4] = [provenance, ""]
+    provenance = (
+        f"Baseline: {baseline['version']} at `{baseline['commit']}`."
+        if baseline
+        else "No earlier compatible baseline from another commit; this is a starting point."
+    )
+    package_status = "measured" if "package_bytes" in current["metrics"] else "not measured"
+    lines = [
+        f"# Ropy {current['version']} benchmark",
+        "",
+        f"Commit: `{current['commit']}`; dirty: {current['dirty']}",
+        "",
+        provenance,
+        "",
+        "Informational only. Lower is better. RSS is an isolated hidden desktop,",
+        "without clipboard monitoring, tray, hotkeys, updater or autostart.",
+        f"Memory: {current.get('memory_status', 'not measured')}; package: {package_status}.",
+        "",
+        "| Metric | Previous | Current | Change |",
+        "|---|---:|---:|---:|",
+    ]
     compatible = baseline is not None and compatible_environment(current, baseline)
     before = baseline.get("metrics", {}) if baseline else {}
     for name in sorted(current["metrics"].keys() | before.keys()):
         old, new = before.get(name), current["metrics"].get(name)
-        def display(metric):
-            if not metric:
-                return "not measured"
-            scale, unit = 1, metric["unit"]
-            if unit == "bytes":
-                scale, unit = 1024 ** 2, "MiB"
-            elif unit == "ns" and metric["value"] >= 1_000_000:
-                scale, unit = 1_000_000, "ms"
-            elif unit == "ns" and metric["value"] >= 1000:
-                scale, unit = 1000, "µs"
-            value = f"{metric['value'] / scale:.2f} {unit}"
-            if "confidence_interval" in metric:
-                low, high = metric["confidence_interval"]
-                value += f" (95% CI {low / scale:.2f}–{high / scale:.2f} {unit})"
-            return value
-        delta = "—"
-        if baseline:
-            delta = "not comparable"
-            if (compatible and old and new and old["unit"] == new["unit"]
-                    and old.get("context") == new.get("context") and old["value"] > 0):
-                delta = f"{(new['value'] / old['value'] - 1) * 100:+.1f}%"
-        lines.append(f"| {name} | {display(old)} | {display(new)} | {delta} |")
+        delta = format_delta(old, new, baseline is not None, compatible)
+        lines.append(f"| {name} | {format_metric(old)} | {format_metric(new)} | {delta} |")
     lines += ["", "Environment:", "", "```json", json.dumps(current["environment"], indent=2), "```", ""]
     return "\n".join(lines)
 
@@ -120,7 +164,7 @@ def release_sizes(directory, version):
     artifacts = []
     for path in sorted(directory.iterdir()):
         target = next((target for target in TARGETS if target in path.name), None)
-        if not target or not path.name.endswith((".tar.xz", ".tar.gz", ".zip", ".dmg")):
+        if not target or not path.name.endswith(PACKAGE_SUFFIXES):
             continue
         item = {"name": path.name, "target": target, "package_bytes": path.stat().st_size,
                 "sha256": sha256(path)}
@@ -145,7 +189,7 @@ def memory_samples(binary):
         raise ValueError("RSS collection currently requires macOS; use --skip-memory elsewhere")
     with tempfile.TemporaryDirectory(prefix="ropy-bench-") as directory:
         ready = Path(directory) / "ready.json"
-        with (Path(directory) / "desktop.log").open("w+") as log:
+        with (Path(directory) / "desktop.log").open("w+", encoding="utf-8") as log:
             process = subprocess.Popen([str(binary), "--bench-memory", str(ready)], stdout=log, stderr=log)
             try:
                 deadline = time.monotonic() + 60
@@ -154,7 +198,7 @@ def memory_samples(binary):
                         log.seek(0)
                         raise RuntimeError("benchmark desktop failed to become ready:\n" + log.read())
                     time.sleep(0.1)
-                state = json.loads(ready.read_text())
+                state = json.loads(ready.read_text(encoding="utf-8"))
                 if state != {"stored_records": 200, "loaded_records": 100}:
                     raise RuntimeError(f"unexpected desktop fixture: {state}")
                 time.sleep(10)
@@ -182,7 +226,7 @@ def build_binary():
     # Cargo chooses target directories from config/environment. Read its actual
     # executable path rather than risking a stale target/release binary.
     build = subprocess.run(["cargo", "build", "--locked", "--release", "-p", "ropy",
-                            "--message-format=json"], cwd=ROOT, stdout=subprocess.PIPE, text=True)
+                            "--message-format=json"], cwd=ROOT, stdout=subprocess.PIPE, text=True, encoding="utf-8")
     binary = None
     for line in build.stdout.splitlines():
         message = json.loads(line)
@@ -217,57 +261,61 @@ def build_provenance(rustc_version):
         seen.add(config)
         data = config.read_bytes()
         sources.append({"path": str(config), "sha256": hashlib.sha256(data).hexdigest()})
-        target = tomllib.loads(data.decode()).get("build", {}).get("target", target)
+        target = tomllib.loads(data.decode("utf-8")).get("build", {}).get("target", target)
     return {"effective_target": os.environ.get("CARGO_BUILD_TARGET", target), "cargo_config": sources}
 
 
 def run(args):
     if platform.system() != "Darwin" and not args.skip_memory:
         raise ValueError("RSS requires macOS; use --skip-memory for core-only measurement")
-    manifest = tomllib.loads((ROOT / "Cargo.toml").read_text())
+    manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     version = manifest["package"]["version"]
     destination = (args.output or ROOT / "target" / "bench" / version).resolve()
     # Preserve previous samples rather than silently overwriting a release baseline.
     destination.mkdir(parents=True, exist_ok=False)
-    environment = {"os": platform.system(), "os_version": platform.release(),
-                   "arch": platform.machine(), "machine": platform.node(),
-                   "cpu": output("sysctl", "-n", "machdep.cpu.brand_string") if platform.system() == "Darwin" else platform.processor(),
-                   "rustc": output("rustc", "-Vv"), "profile": manifest["profile"],
-                   "build_overrides": {key: value for key, value in os.environ.items()
-                                       if key.startswith(("CARGO_PROFILE_", "CARGO_TARGET_", "CARGO_BUILD_"))
-                                       or key in ("CARGO_INCREMENTAL", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")},
-                   "rustflags": os.environ.get("CARGO_ENCODED_RUSTFLAGS", os.environ.get("RUSTFLAGS", ""))}
-    environment.update(build_provenance(environment["rustc"]))
-    result = {"schema_version": 1, "suite_version": 1, "fixture_version": 1,
-              "collected_at": datetime.now(timezone.utc).isoformat(),
-              "version": version, "commit": output("git", "rev-parse", "HEAD"),
-              "dirty": bool(output("git", "status", "--porcelain")),
-              "environment": environment, "metrics": {}}
-    binary = build_binary()
-    result["binary_sha256"] = sha256(binary)
-    result["metrics"]["binary_bytes"] = {"value": binary.stat().st_size, "unit": "bytes"}
-    criterion_dir = destination / "criterion"
-    env = dict(os.environ, CRITERION_HOME=str(criterion_dir))
-    subprocess.run(["cargo", "bench", "--locked", "-p", "ropy-core", "--bench", "repository", "--", "--noplot"],
-                   cwd=ROOT, env=env, check=True)
-    for name in ("insert", "dedup", "read_100"):
-        estimates = json.loads((criterion_dir / name / "new" / "estimates.json").read_text())
-        median = estimates["median"]
-        interval = median["confidence_interval"]
-        result["metrics"][name + "_ns"] = {
-            "value": median["point_estimate"], "unit": "ns",
-            "confidence_interval": [interval["lower_bound"], interval["upper_bound"]]}
-    if not args.skip_memory:
-        result["metrics"]["idle_rss_bytes"] = memory_samples(binary)
-    result["memory_status"] = "skipped" if args.skip_memory else "measured"
-    if args.package:
-        result["package"] = {"name": args.package.name, "sha256": sha256(args.package)}
-        result["metrics"]["package_bytes"] = {"value": args.package.stat().st_size, "unit": "bytes",
-                                               "context": {"format": "".join(args.package.suffixes),
-                                                           "target": next((target for target in TARGETS if target in args.package.name), "unknown"),
-                                                           "app_bundle": "-app." in args.package.name}}
-    (destination / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-    (destination / "report.md").write_text(report(result, select_baseline(result)))
+    try:
+        environment = {"os": platform.system(), "os_version": platform.release(),
+                       "arch": platform.machine(), "machine": platform.node(),
+                       "cpu": output("sysctl", "-n", "machdep.cpu.brand_string") if platform.system() == "Darwin" else platform.processor(),
+                       "rustc": output("rustc", "-Vv"), "profile": manifest["profile"],
+                       "build_overrides": {key: value for key, value in os.environ.items()
+                                           if key.startswith(("CARGO_PROFILE_", "CARGO_TARGET_", "CARGO_BUILD_"))
+                                           or key in ("CARGO_INCREMENTAL", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")},
+                       "rustflags": os.environ.get("CARGO_ENCODED_RUSTFLAGS", os.environ.get("RUSTFLAGS", ""))}
+        environment.update(build_provenance(environment["rustc"]))
+        result = {"schema_version": 1, "suite_version": 1, "fixture_version": 1,
+                  "collected_at": datetime.now(timezone.utc).isoformat(),
+                  "version": version, "commit": output("git", "rev-parse", "HEAD"),
+                  "dirty": bool(output("git", "status", "--porcelain")),
+                  "environment": environment, "metrics": {}}
+        binary = build_binary()
+        result["binary_sha256"] = sha256(binary)
+        result["metrics"]["binary_bytes"] = {"value": binary.stat().st_size, "unit": "bytes"}
+        criterion_dir = destination / "criterion"
+        env = dict(os.environ, CRITERION_HOME=str(criterion_dir))
+        subprocess.run(["cargo", "bench", "--locked", "-p", "ropy-core", "--bench", "repository", "--", "--noplot"],
+                       cwd=ROOT, env=env, check=True)
+        for name in ("insert", "dedup", "read_100"):
+            estimates = json.loads((criterion_dir / name / "new" / "estimates.json").read_text(encoding="utf-8"))
+            median = estimates["median"]
+            interval = median["confidence_interval"]
+            result["metrics"][name + "_ns"] = {
+                "value": median["point_estimate"], "unit": "ns",
+                "confidence_interval": [interval["lower_bound"], interval["upper_bound"]]}
+        if not args.skip_memory:
+            result["metrics"]["idle_rss_bytes"] = memory_samples(binary)
+        result["memory_status"] = "skipped" if args.skip_memory else "measured"
+        if args.package:
+            result["package"] = {"name": args.package.name, "sha256": sha256(args.package)}
+            result["metrics"]["package_bytes"] = {"value": args.package.stat().st_size, "unit": "bytes",
+                                                   "context": {"format": package_format(args.package),
+                                                               "target": next((target for target in TARGETS if target in args.package.name), "unknown"),
+                                                               "app_bundle": "-app." in args.package.name}}
+        (destination / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        (destination / "report.md").write_text(report(result, select_baseline(result)), encoding="utf-8")
+    except BaseException:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
     print(destination / "report.md")
 
 
@@ -291,16 +339,16 @@ def main():
     if args.command == "run":
         run(args)
     elif args.command in ("compare", "record"):
-        version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+        version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
         current = args.current or ROOT / "target" / "bench" / version / "result.json"
         if args.command == "record":
             print(record_result(current))
         else:
-            result = json.loads(current.read_text())
-            baseline = json.loads(args.baseline.read_text()) if args.baseline else select_baseline(result)
+            result = json.loads(current.read_text(encoding="utf-8"))
+            baseline = json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline else select_baseline(result)
             print(report(result, baseline))
     else:
-        args.output.write_text(json.dumps(release_sizes(args.directory, args.version), indent=2) + "\n")
+        args.output.write_text(json.dumps(release_sizes(args.directory, args.version), indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

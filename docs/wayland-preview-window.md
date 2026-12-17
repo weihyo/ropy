@@ -1,6 +1,6 @@
 # Native preview popup on Wayland
 
-Status: implemented in the working tree for [Issue #346](https://github.com/weihyo/ropy/issues/346), November 2026; not released. The implementation uses gpui-kit 0.9.1 and the locked gpui-pre 0.3.12 backend. Native acceptance is separate from the headless regression tests below.
+Status: shipped in Ropy 0.7.1 ([PR #347](https://github.com/weihyo/ropy/pull/347)) for [Issue #346](https://github.com/weihyo/ropy/issues/346), November 2026. Originally implemented on `gpui-kit` 0.9.1 and the locked `gpui-pre` 0.3.12 backend; the current source uses `gpui-kit` 1.0.0 (`gpui` 0.3.0, `gpui_platform_linux` 0.3.0). Native acceptance across compositors remains separate from the headless regression tests below.
 
 The hold-key and hover preview of a clipboard record opens a second native window. Wayland now uses a non-grabbing `WindowKind::AnchoredPopup` parented to the history window. X11, macOS and Windows keep `WindowKind::PopUp` and the existing absolute-bounds placement. This page records the original problem, the placement decision and the remaining native acceptance checks.
 
@@ -20,9 +20,9 @@ The preview window was created in [preview_window.rs](../src/gui/board/preview_w
 
 | Platform | `WindowKind::PopUp` | Result |
 | --- | --- | --- |
-| X11 | `override_redirect = true` (`gpui-pre-linux`, `src/linux/x11/window.rs`) | Unmanaged window, application-chosen position, never tiled |
+| X11 | `override_redirect = true` (originally `gpui-pre-linux`, `src/linux/x11/window.rs`; now `gpui_platform_linux`) | Unmanaged window, application-chosen position, never tiled |
 | macOS | Floating panel level | Uses the main popup's level; Ropy requests `focus: false` at creation |
-| Wayland | Falls through to a plain `xdg_toplevel` (`gpui-pre-linux`, `src/linux/wayland/window.rs`) | Ordinary application window managed by the compositor |
+| Wayland | Falls through to a plain `xdg_toplevel` (originally `gpui-pre-linux`, `src/linux/wayland/window.rs`; now `gpui_platform_linux`) | Ordinary application window managed by the compositor |
 
 The Wayland backend only sets `xdg_toplevel.app_id` when `WindowOptions::app_id` is `Some`, so the old preview window had no application ID that a compositor rule could match. The main popup sets `com.ropy.app` and installs a Hyprland floating rule before mapping ([app.rs](../src/gui/app.rs), [hyprland.rs](../src/linux/hyprland.rs)); the preview had no equivalent.
 

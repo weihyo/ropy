@@ -15,6 +15,7 @@ Exit code is non-zero when any link or anchor cannot be resolved.
 """
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -32,20 +33,32 @@ IGNORED_TARGET_PREFIXES = ("http://", "https://", "mailto:", "/", "//")
 LINK = re.compile(r"\[[^\]]*\]\(\s*<?([^()\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 INLINE_CODE = re.compile(r"`[^`]*`")
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
-FENCE = re.compile(r"^\s*(```|~~~)")
+FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 
 
 def markdown_files(root: Path) -> list[Path]:
     """Return Markdown files in a stable order, skipping vendored snapshots."""
     files: list[Path] = []
-    for path in sorted(root.rglob("*.md")):
-        relative = path.relative_to(root).as_posix()
-        if SKIPPED_DIRECTORIES & set(path.parts):
-            continue
-        if any(relative.startswith(prefix) for prefix in SKIPPED_PREFIXES):
-            continue
-        files.append(path)
-    return files
+    for dirpath, dirnames, filenames in os.walk(root):
+        current = Path(dirpath)
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if name not in SKIPPED_DIRECTORIES
+            and not any(
+                f"{(current / name).relative_to(root).as_posix()}/".startswith(prefix)
+                for prefix in SKIPPED_PREFIXES
+            )
+        )
+        for filename in sorted(filenames):
+            if not filename.endswith(".md"):
+                continue
+            path = current / filename
+            relative = path.relative_to(root).as_posix()
+            if any(relative.startswith(prefix) for prefix in SKIPPED_PREFIXES):
+                continue
+            files.append(path)
+    return sorted(files, key=lambda path: path.relative_to(root).as_posix())
 
 
 def strip_inline_code(line: str) -> str:
@@ -56,13 +69,21 @@ def strip_inline_code(line: str) -> str:
 def meaningful_lines(text: str) -> list[tuple[int, str]]:
     """Return (line number, line) pairs outside fenced code blocks."""
     lines: list[tuple[int, str]] = []
-    in_fence = False
+    fence: tuple[str, int] | None = None
     for number, line in enumerate(text.splitlines(), start=1):
-        if FENCE.match(line):
-            in_fence = not in_fence
+        if fence is not None:
+            fence_char, fence_len = fence
+            stripped = line.strip()
+            if len(stripped) >= fence_len and set(stripped) == {fence_char}:
+                fence = None
             continue
-        if not in_fence:
-            lines.append((number, line))
+        match = FENCE_OPEN.match(line)
+        if match:
+            marker, info = match.groups()
+            if not (marker[0] == "`" and "`" in info):
+                fence = (marker[0], len(marker))
+                continue
+        lines.append((number, line))
     return lines
 
 
@@ -82,10 +103,14 @@ def anchors(path: Path) -> set[str]:
     }
 
 
-def check_file(root: Path, path: Path) -> list[str]:
+def check_file(
+    root: Path,
+    path: Path,
+    anchor_cache: dict[Path, set[str]] | None = None,
+) -> list[str]:
     """Return human-readable problems for one Markdown file."""
     problems: list[str] = []
-    cache: dict[Path, set[str]] = {}
+    cache = anchor_cache if anchor_cache is not None else {}
     for number, line in meaningful_lines(path.read_text(encoding="utf-8")):
         for target in LINK.findall(strip_inline_code(line)):
             if target.startswith(IGNORED_TARGET_PREFIXES):
@@ -120,15 +145,17 @@ def main() -> int:
     )
     root = Path(parser.parse_args().root).resolve()
 
+    files = markdown_files(root)
+    anchor_cache: dict[Path, set[str]] = {}
     problems = [
-        problem for path in markdown_files(root) for problem in check_file(root, path)
+        problem for path in files for problem in check_file(root, path, anchor_cache)
     ]
     if problems:
         for problem in problems:
             print(problem)
         print(f"\n{len(problems)} broken Markdown link(s) or anchor(s).")
         return 1
-    print(f"markdown: {len(markdown_files(root))} files, links and anchors resolve")
+    print(f"markdown: {len(files)} files, links and anchors resolve")
     return 0
 
 

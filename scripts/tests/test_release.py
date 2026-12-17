@@ -6,9 +6,12 @@ import json
 import os
 import plistlib
 import shutil
+import signal
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import time
 import tomllib
 import unittest
 
@@ -49,6 +52,13 @@ class ReleaseTests(unittest.TestCase):
         self.bin = self.work / "bin"
         self.bin.mkdir()
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
+        self.command("python3", f'exec "{sys.executable}" "$@"\n')
+
+    def require_xz(self):
+        real_xz = shutil.which("xz")
+        if real_xz is None:
+            self.skipTest("xz is not installed")
+        return real_xz
 
     def command(self, name, body):
         path = self.bin / name
@@ -119,15 +129,98 @@ fi
 
     def test_release_preparation_rejects_empty_unreleased_changelog(self):
         empty_changelog = "# Changelog\n\n## Unreleased\n\n## [0.1.0] - 2026-01-01\n"
-        script, _, _, changelog, env = self.prepare_release_fixture(empty_changelog)
+        script, manifest, original, changelog, env = self.prepare_release_fixture(empty_changelog)
         result = subprocess.run(
             ["bash", str(script)], cwd=self.work,
             env=env, input="y", capture_output=True, text=True,
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unreleased", result.stderr)
+        self.assertEqual(manifest.read_text(), original)
         self.assertEqual(changelog.read_text(), empty_changelog)
-        self.assertEqual((self.work / "steps").read_text().splitlines(), ["preparation"])
+        self.assertFalse((self.work / "steps").exists())
+
+    def test_release_preparation_missing_bundle_version_leaves_files_untouched(self):
+        initial_changelog = (
+            "# Changelog\n\n"
+            "## Unreleased\n\n"
+            "### Bug fixes\n\n"
+            "- Fix startup focus.\n\n"
+            "## [0.1.0] - 2026-01-01\n"
+        )
+        manifests = (
+            '[package]\nversion = "0.1.0"\n\n[workspace.dependencies]\nfoo = { version = "0.1.0" }\n',
+            '[package]\nversion = "0.1.0"\n\n[package.metadata.bundle.bin.ropy]\nname = "Ropy"\n\n'
+            '[workspace.dependencies]\nfoo = { version = "0.1.0" }\n',
+        )
+        for bad_manifest in manifests:
+            with self.subTest(manifest=bad_manifest):
+                script, manifest, _, changelog, env = self.prepare_release_fixture(initial_changelog)
+                manifest.write_text(bad_manifest)
+                result = subprocess.run(
+                    ["bash", str(script)], cwd=self.work,
+                    env=env, input="y", capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("[package.metadata.bundle.bin.ropy]", result.stderr)
+                self.assertEqual(manifest.read_text(), bad_manifest)
+                self.assertEqual(changelog.read_text(), initial_changelog)
+                self.assertFalse((self.work / "steps").exists())
+
+    def test_release_preparation_missing_dist_aborts_before_mutations(self):
+        initial_changelog = (
+            "# Changelog\n\n"
+            "## Unreleased\n\n"
+            "### Bug fixes\n\n"
+            "- Fix startup focus.\n\n"
+            "## [0.1.0] - 2026-01-01\n"
+        )
+        script, manifest, original, changelog, env = self.prepare_release_fixture(initial_changelog)
+        minimal_bin = self.work / "minimal-bin"
+        minimal_bin.mkdir(exist_ok=True)
+        for name in ("bash", "dirname"):
+            target = minimal_bin / name
+            if not target.exists():
+                target.symlink_to(shutil.which(name))
+        py_shim = minimal_bin / "python3"
+        py_shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        py_shim.chmod(0o755)
+        env = dict(env, PATH=str(minimal_bin))
+        result = subprocess.run(
+            ["bash", str(script)], cwd=self.work,
+            env=env, input="y", capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("dist is required", result.stderr)
+        self.assertEqual(manifest.read_text(), original)
+        self.assertEqual(changelog.read_text(), initial_changelog)
+        self.assertFalse((self.work / "steps").exists())
+
+    def test_release_preparation_precheck_sees_promoted_changelog_and_manifest(self):
+        initial_changelog = (
+            "# Changelog\n\n"
+            "## Unreleased\n\n"
+            "### Bug fixes\n\n"
+            "- Fix startup focus.\n\n"
+            "## [0.1.0] - 2026-01-01\n"
+        )
+        script, _, _, _, env = self.prepare_release_fixture(initial_changelog)
+        precheck = self.work / "scripts/precheck.sh"
+        precheck.write_text(
+            '#!/bin/sh\n'
+            'cp CHANGELOG.md precheck-changelog.md\n'
+            'cp Cargo.toml precheck-cargo.toml\n'
+            'printf "%s\\n" preparation >> steps\n'
+        )
+        precheck.chmod(0o755)
+        result = subprocess.run(
+            ["bash", str(script)], cwd=self.work,
+            env=env, input="y", capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("## Unreleased\n\n## [0.1.1] - ", (self.work / "precheck-changelog.md").read_text())
+        self.assertIn('version = "0.1.1"', (self.work / "precheck-cargo.toml").read_text())
+        self.assertEqual((self.work / "steps").read_text().splitlines(), ["preparation", "plan"])
 
     def test_release_preparation_preserves_existing_release_section(self):
         precooked = (
@@ -160,6 +253,7 @@ fi
         self.assertNotIn("--execute", args)
 
     def test_dmg_builds_locked_then_bundles_exact_prebuilt_binary(self):
+        self.require_xz()
         target = "aarch64-apple-darwin"
         self.env["BUNDLE_TEST_TARGET_DIR"] = str(self.work / "custom target")
         self.command("cargo", '''
@@ -194,6 +288,7 @@ cp "$2" "$app/binary"
         self.assertFalse((self.work / "target/distrib").exists())
 
     def test_dmg_selected_target_ignores_other_architecture(self):
+        self.require_xz()
         for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
             with self.subTest(target=target):
                 other = self.work / "target/stale/release/bundle/osx/Ropy.app"
@@ -230,7 +325,7 @@ printf metadata > target/aarch64-apple-darwin/release/bundle/osx/Ropy.app/Conten
         self.command("hdiutil", "exit 0\n")
         # Observe the real compressor, including inherited options that would
         # otherwise change release size or resource use on a developer machine.
-        self.env["REAL_XZ"] = shutil.which("xz")
+        self.env["REAL_XZ"] = self.require_xz()
         self.env["XZ_OPT"] = "-0"
         self.env["XZ_DEFAULTS"] = "-T0"
         self.command("xz", '''
@@ -258,9 +353,13 @@ printf binary > target/aarch64-apple-darwin/release/bundle/osx/Ropy.app/binary
         self.command("xz", 'printf partial\nexit 7\n')
         result = self.bundle("aarch64-apple-darwin")
         self.assertEqual(result.returncode, 7, result.stderr)
-        self.assertFalse((self.work / "target/distrib/ropy-aarch64-apple-darwin-app.tar.xz.sha256").exists())
+        distrib = self.work / "target/distrib"
+        self.assertFalse((distrib / "ropy-aarch64-apple-darwin-app.tar.xz").exists())
+        self.assertFalse((distrib / "ropy-aarch64-apple-darwin-app.tar.xz.sha256").exists())
+        self.assertEqual(list(distrib.glob(".archive.*")), [])
 
     def test_dmg_custom_target_directory_ignores_stale_default_bundle(self):
+        self.require_xz()
         target = "aarch64-apple-darwin"
         stale = self.work / f"target/{target}/release/bundle/osx/Ropy.app"
         stale.mkdir(parents=True)
@@ -305,6 +404,49 @@ exit 7
         result = self.bundle("aarch64-apple-darwin")
         self.assertEqual(result.returncode, 7, result.stderr)
         self.assertFalse(Path((self.work / "stage-path").read_text()).exists())
+
+    def test_dmg_signal_interruption_cleans_up_staging_directory(self):
+        self.command("cargo", '''
+mkdir -p target/aarch64-apple-darwin/release/bundle/osx/Ropy.app
+''')
+        self.command("hdiutil", '''
+while [[ "$1" != "-srcfolder" ]]; do shift; done
+printf '%s' "$2" > stage-path
+: > stage-ready
+sleep 30
+''')
+        for sig, expected_exit in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
+            with self.subTest(signal=sig.name):
+                (self.work / "stage-path").unlink(missing_ok=True)
+                (self.work / "stage-ready").unlink(missing_ok=True)
+                process = subprocess.Popen(
+                    ["bash", str(ROOT / "scripts/build_macos_dmg.sh"), "aarch64-apple-darwin"],
+                    cwd=self.work,
+                    env=self.env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                )
+                try:
+                    deadline = time.monotonic() + 5
+                    while not (self.work / "stage-ready").exists():
+                        if process.poll() is not None:
+                            _, stderr = process.communicate(timeout=5)
+                            self.fail(f"script exited before staging ({process.returncode}): {stderr}")
+                        if time.monotonic() > deadline:
+                            self.fail("timed out waiting for staging directory")
+                        time.sleep(0.02)
+                    stage_dir = Path((self.work / "stage-path").read_text())
+                    self.assertTrue(stage_dir.is_dir())
+                    os.killpg(process.pid, sig)
+                    _, stderr = process.communicate(timeout=5)
+                    self.assertEqual(process.returncode, expected_exit, stderr)
+                    self.assertFalse(stage_dir.exists())
+                finally:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait(timeout=5)
 
     def manifest(self, archives=None):
         plan = self.work / "plan.json"
@@ -358,6 +500,21 @@ exit 7
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Missing update archive", result.stderr)
         self.assertFalse((self.work / "latest.json").exists())
+
+    def test_manifest_empty_archive_or_checksum_fails_without_writing(self):
+        windows = "ropy-x86_64-pc-windows-msvc.zip"
+        for archive_bytes, checksum_bytes, expected_error in (
+            (b"", b"checksum", "Empty update archive"),
+            (b"archive", b"", "Empty checksum"),
+        ):
+            with self.subTest(expected_error=expected_error):
+                (self.work / "latest.json").unlink(missing_ok=True)
+                (self.work / windows).write_bytes(archive_bytes)
+                (self.work / f"{windows}.sha256").write_bytes(checksum_bytes)
+                result = self.manifest([windows])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected_error, result.stderr)
+                self.assertFalse((self.work / "latest.json").exists())
 
 
 if __name__ == "__main__":

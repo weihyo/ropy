@@ -97,7 +97,7 @@ cargo test --locked -p ropy-core search
 
 ## 历史测量摘要
 
-正式基线提交为 `d61925f9fb84`，优化提交为 `e389351e7bf3`。两次均在干净提交上使用相同基准源码完成 47 组测量。完整的逐场景中位数、95% 置信区间、原型取舍和复测见[测量报告](benchmarks/search/2026-10-20-macos-arm64.md)，原始样本和环境信息见[JSON 记录](benchmarks/search/2026-10-20-macos-arm64.json)。
+正式基线提交为 `d61925f9fb84`，优化提交为 `e389351e7bf3`（两者均为 PR #293 压缩合并为 `403cb7f` 前的分支提交）。两次均在干净提交上使用相同基准源码完成 47 组测量。完整的逐场景中位数、95% 置信区间、原型取舍和复测见[测量报告](benchmarks/search/2026-10-20-macos-arm64.md)，原始样本和环境信息见[JSON 记录](benchmarks/search/2026-10-20-macos-arm64.json)。
 
 | 场景 | 基线中位数 | 优化中位数 | 比值 |
 | --- | --- | --- | --- |

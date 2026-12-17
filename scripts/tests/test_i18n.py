@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -20,7 +21,7 @@ class I18nTests(unittest.TestCase):
                 (locales / f"{name}.toml").write_text(english if name == "en" or chinese is None else chinese, encoding="utf-8")
             (root / "src" / "main.rs").write_text(source, encoding="utf-8")
             return subprocess.run(
-                ["python3", str(CHECKER), "--root", str(root)],
+                [sys.executable, str(CHECKER), "--root", str(root)],
                 capture_output=True, text=True, check=False,
             )
 
@@ -58,9 +59,43 @@ class I18nTests(unittest.TestCase):
                                    'known = "%{count} 个文件"\n')
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_i18n_ignores_non_translation_key_fields_while_checking_label_key(self):
+        passing = self.check_source(
+            't!("known"); let s = Entry { activation_key: "ignored_a", preview_key: "ignored_b" };'
+        )
+        self.assertEqual(passing.returncode, 0, passing.stdout + passing.stderr)
+
+        unused = self.check_source(
+            'let s = Entry { activation_key: "known", preview_key: "known" };'
+        )
+        self.assertNotEqual(unused.returncode, 0, unused.stdout)
+        self.assertIn("UNUSED", unused.stdout)
+
+        label_key_pass = self.check_source('let s = Entry { label_key: "known" };')
+        self.assertEqual(label_key_pass.returncode, 0, label_key_pass.stdout + label_key_pass.stderr)
+
     def test_i18n_invalid_toml_fails(self):
         result = self.check_source('t!("known")', 'known = "unterminated\n')
         self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("ERROR:", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_i18n_invalid_utf8_toml_fails_without_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            locales = root / "assets" / "locales"
+            locales.mkdir(parents=True)
+            (root / "src").mkdir()
+            (locales / "en.toml").write_bytes(b'known = "\xff\xfe"\n')
+            (locales / "zh-CN.toml").write_text('known = "Known"\n', encoding="utf-8")
+            (root / "src" / "main.rs").write_text('t!("known");', encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(CHECKER), "--root", str(root)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("ERROR:", result.stdout)
+            self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

@@ -37,4 +37,4 @@ Packaging regressions exercise real tar/XZ payloads and checksums with stubbed C
 
 Full local `scripts/precheck.sh --check`, pinned cargo-dist generation and plan checks passed. The initial implementation also passed Linux, macOS and Windows CI checks. Those builds/tests do not certify native macOS packaging or experimental-profile GUI performance. No experimental source patch, profile override or vendor tree is part of the production change.
 
-See [issue #331](https://github.com/StudentWeis/ropy/issues/331) and [PR #332](https://github.com/StudentWeis/ropy/pull/332).
+See [issue #331](https://github.com/weihyo/ropy/issues/331) and [PR #332](https://github.com/weihyo/ropy/pull/332).

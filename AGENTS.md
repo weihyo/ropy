@@ -11,11 +11,12 @@
 - Build new UI components with the `component` module from `gpui-kit` (`gpui_kit::component`). Do not add a direct `gpui-component` dependency; follow the `ropy-gpui` adapter for API differences.
 - Localize all user-facing strings — no hardcoded display text in source files.
 - Follow the guidelines in [Testing](./docs/testing.md) for test design, naming and precheck usage.
-- Log files can be viewed when troubleshooting problems.
+- For native desktop GUI E2E, smoke, or clipboard/hotkey/tray/window regressions, follow [`cross-platform-gui-e2e-test`](./.agents/skills/cross-platform-gui-e2e-test/SKILL.md) in an isolated session (never launch Ropy against an everyday profile or clipboard).
+- View daily rolling JSONL logs in `<config_dir>/ropy/logs` (see [logging.rs](./src/utils/logging.rs)) when troubleshooting problems.
 
 ## AI Collaboration Workflow
 
-Any code change in this repository — by a human or an AI agent — MUST follow the contribution SOP defined in the [`contribution-flow`](./.agents/skills/contribution-flow/SKILL.md) skill.
+Any repository change intended for commit — by a human or an AI agent — MUST follow the contribution SOP defined in the [`contribution-flow`](./.agents/skills/contribution-flow/SKILL.md) skill.
 
 That skill owns the process: when to open an Issue, branch naming, changelog updates, gate selection, commit and PR conventions, `scripts/precheck.sh` usage, pre-merge squash-rebase and rebase merge authorization. It does not own the checklists: `.github/ISSUE_TEMPLATE/` holds the Issue forms and `.github/PULL_REQUEST_TEMPLATE.md` holds the PR self-check, so change both together with the skill.
 

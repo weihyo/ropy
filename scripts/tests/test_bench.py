@@ -1,4 +1,5 @@
 """Benchmark reports must not imply comparisons across incompatible runs."""
+from contextlib import contextmanager
 import importlib.util
 import json
 import os
@@ -11,6 +12,22 @@ from pathlib import Path
 SPEC = importlib.util.spec_from_file_location("bench", Path(__file__).parents[1] / "bench.py")
 bench = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bench)
+
+
+@contextmanager
+def isolate_cargo_ancestors(temp_root: Path):
+    """Hide ancestor .cargo/config* files outside temp_root (e.g. when TMPDIR is under $HOME)."""
+    boundary = temp_root.resolve()
+    original_is_file = Path.is_file
+
+    def bounded_is_file(path: Path, *args, **kwargs):
+        resolved = path.resolve()
+        if (path.parent.name == ".cargo" or resolved.parent.name == ".cargo") and not resolved.is_relative_to(boundary):
+            return False
+        return original_is_file(path, *args, **kwargs)
+
+    with patch.object(Path, "is_file", bounded_is_file):
+        yield
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -107,7 +124,8 @@ class BenchmarkTests(unittest.TestCase):
             config = project.parent / ".cargo/config.toml"
             config.parent.mkdir()
             config.write_text('[build]\ntarget="aarch64-apple-darwin"\nrustflags=["-C", "opt-level=2"]\n')
-            with patch.object(bench, "ROOT", project), patch.dict(os.environ, {"CARGO_HOME": str(home)}, clear=True):
+            with isolate_cargo_ancestors(root), patch.object(bench, "ROOT", project), \
+                 patch.dict(os.environ, {"CARGO_HOME": str(home)}, clear=True):
                 before = bench.build_provenance("host: x86_64-apple-darwin\n")
                 self.assertEqual(before["effective_target"], "aarch64-apple-darwin")
                 # Compare resolved paths: macOS temp directories live behind a
@@ -153,7 +171,8 @@ class BenchmarkTests(unittest.TestCase):
             def output(*args):
                 return {"rustc": "host: x86_64-unknown-linux-gnu", "git": ""}[args[0]]
 
-            with patch.object(bench, "ROOT", root), patch.object(bench, "select_baseline", return_value=None), \
+            with isolate_cargo_ancestors(root), patch.object(bench, "ROOT", root), \
+                 patch.object(bench, "select_baseline", return_value=None), \
                  patch.object(bench, "output", side_effect=output), \
                  patch.object(bench.platform, "system", return_value="Linux"), \
                  patch.object(bench.platform, "processor", return_value="fixture CPU"), \
@@ -231,6 +250,77 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(result["artifacts"][0]["binary_bytes"], 123)
             self.assertEqual(result["artifacts"][0]["package_bytes"], archive.stat().st_size)
             self.assertEqual(result["artifacts"][0]["target"], "aarch64-apple-darwin")
+
+    def test_package_format_preserves_compound_suffixes_with_dotted_versions(self):
+        for name, expected in (
+            ("ropy-0.8.0-x86_64.tar.xz", ".tar.xz"),
+            ("ropy-0.8.0-x86_64.tar.gz", ".tar.gz"),
+            ("ropy-0.8.0-x86_64.zip", ".zip"),
+            ("ropy-0.8.0-aarch64.dmg", ".dmg"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(bench.package_format(Path(name)), expected)
+
+    def test_run_cleans_up_partial_output_without_deleting_existing_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text('[package]\nversion="0.8.0"\n[profile.release]\nopt-level=3\n')
+            binary = root / "ropy"
+            binary.write_bytes(b"fixture")
+            partial = root / "partial-measurement"
+
+            def fail_after_partial_write(*args, **kwargs):
+                (partial / "criterion").mkdir(parents=True, exist_ok=True)
+                (partial / "criterion" / "partial.txt").write_text("incomplete")
+                raise RuntimeError("cargo bench failed")
+
+            def output(*args):
+                return {"rustc": "host: x86_64-unknown-linux-gnu", "git": ""}[args[0]]
+
+            with isolate_cargo_ancestors(root), patch.object(bench, "ROOT", root), \
+                 patch.object(bench, "output", side_effect=output), \
+                 patch.object(bench.platform, "system", return_value="Linux"), \
+                 patch.object(bench.platform, "processor", return_value="fixture CPU"), \
+                 patch.object(bench, "build_binary", return_value=binary), \
+                 patch.object(bench.subprocess, "run", side_effect=fail_after_partial_write), \
+                 patch.dict(os.environ, {"CARGO_HOME": str(root / "cargo-home")}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, "cargo bench failed"):
+                    bench.run(SimpleNamespace(skip_memory=True, output=partial, package=None))
+            self.assertFalse(partial.exists())
+
+            existing = root / "existing-measurement"
+            existing.mkdir()
+            sentinel = existing / "result.json"
+            sentinel.write_text("keep")
+            with isolate_cargo_ancestors(root), patch.object(bench, "ROOT", root), \
+                 patch.object(bench.platform, "system", return_value="Linux"):
+                with self.assertRaises(FileExistsError):
+                    bench.run(SimpleNamespace(skip_memory=True, output=existing, package=None))
+            self.assertTrue(existing.is_dir())
+            self.assertEqual(sentinel.read_text(), "keep")
+
+    def test_record_result_removes_new_json_if_markdown_write_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "result.json"
+            source.write_text(json.dumps(self.result() | {"collected_at": "2026-10-10T10:00:00+00:00"}))
+            for name in ("insert", "dedup", "read_100"):
+                sample = root / "criterion" / name / "new" / "sample.json"
+                sample.parent.mkdir(parents=True)
+                sample.write_text(json.dumps({"iters": [1], "times": [100]}))
+            archive = root / "archive"
+            original_open = Path.open
+
+            def fail_markdown_open(path, mode="r", *args, **kwargs):
+                if path.suffix == ".md" and "x" in mode:
+                    raise OSError("disk full")
+                return original_open(path, mode, *args, **kwargs)
+
+            with patch.object(Path, "open", fail_markdown_open):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    bench.record_result(source, archive)
+            self.assertEqual(list(archive.glob("*.json")), [])
+            self.assertEqual(list(archive.glob("*.md")), [])
 
 
 if __name__ == "__main__":

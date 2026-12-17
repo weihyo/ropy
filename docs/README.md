@@ -22,7 +22,7 @@ Start with the [English README](../README.md) or [Chinese README](../README.zh-C
 | Evaluate search snippets, storage controls and paste failure handling | [Clipboard history proposal](history-improvements.md) |
 | Review automatic history paging, full-history search and migration to a single retention limit | [History pagination design](history-pagination.md) |
 | Trace a copy from native capture to history and back | [Ropy and `clipkit`](clipkit.md) |
-| Evaluate the native preview window on Wayland | [Native preview popup on Wayland](wayland-preview-window.md) |
+| Understand and validate the native preview popup on Wayland | [Native preview popup on Wayland](wayland-preview-window.md) |
 | Choose tests, reproduce CI, or collect native regression evidence | [Testing](testing.md) |
 | Capture isolated promotional screenshots on macOS | [Promotional screenshots](promo-screenshots.md) |
 | Exercise the history popup, settings and preview with disposable data | [Interactive demo and GPUI Kit Driver](gpui-kit-driver.md) |

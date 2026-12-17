@@ -12,10 +12,17 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
-from test_window_drag import geometry, xdo
+try:
+    from scripts.test_window_drag import find_visible_windows, geometry, xdo
+except ImportError:
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    from test_window_drag import find_visible_windows, geometry, xdo
 
 
 def main():
@@ -26,7 +33,7 @@ def main():
     if not os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         parser.error("requires an isolated X11 DISPLAY with WAYLAND_DISPLAY unset")
     args.output.mkdir(parents=True, exist_ok=True)
-    windows = xdo("search", "--onlyvisible", "--class", r"^com\.ropy\.app$").splitlines()
+    windows = find_visible_windows()
     if len(windows) != 1:
         raise RuntimeError(f"expected one visible Ropy window, got {windows}")
     window = windows[0]
@@ -51,7 +58,8 @@ def main():
             else:
                 stable_since = None
             time.sleep(0.05)
-        raise AssertionError(f"{stage}: expected visible/focused={visible}, got {observations[-1]}")
+        last = observations[-1] if observations else None
+        raise AssertionError(f"{stage}: expected visible/focused={visible}, got {last}")
 
     try:
         wait_for_state("initial", True)
@@ -68,7 +76,8 @@ def main():
     finally:
         (args.output / "observations.json").write_text(
             json.dumps({"display": os.environ["DISPLAY"], "window": window,
-                        "observations": observations}, indent=2) + "\n"
+                        "observations": observations}, indent=2) + "\n",
+            encoding="utf-8",
         )
     print("PASS: pointer-inside Escape/hotkey dismissal and reactivation (3 cycles)", flush=True)
 

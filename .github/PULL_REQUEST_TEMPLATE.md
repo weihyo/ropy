@@ -30,7 +30,7 @@ If the user explicitly requested skipping the Issue, record that request here. -
 ## Self-Check
 
 - [ ] PR title describes the observable outcome and follows repository commit rules
-- [ ] The selected gate passes locally: `scripts/precheck.sh`, or `scripts/precheck.sh --check --light` for Markdown-only changes
+- [ ] The selected gate passes locally: `scripts/precheck.sh`, or `scripts/precheck.sh --check --light` for Markdown and agent instructions only
 - [ ] Branch is rebased onto latest `origin/main` and intermediate commits are squashed into clean, atomic commit(s) before merge
 - [ ] No hardcoded user-facing strings — i18n keys added to all locale files
 - [ ] Errors defined with `thiserror` (no manual `impl Display/Error`)

@@ -33,7 +33,7 @@ Run `make` or `make help` for the available targets. [Makefile](../Makefile) own
 | `make run` | Build and launch the debug application |
 | `make check` | Check all workspace targets with all features enabled |
 | `make clippy` | Lint all workspace targets with default features, then with all features. Fail on warnings in either run |
-| `make test` | Run workspace tests for all targets and features |
+| `make test` | Run workspace unit, integration and doc tests with all features enabled |
 | `make fmt` / `make fmt-check` | Format or check Rust across the workspace |
 | `make doc` | Generate workspace rustdoc with warnings treated as errors |
 | `make precheck` | Format locally, then run the complete pre-commit gate |
@@ -53,12 +53,12 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) before run
 make setup
 ```
 
-[scripts/init.sh](../scripts/init.sh) installs cargo-binstall, the hk version declared by `min_hk_version` in [hk.pkl](../hk.pkl), the configured cargo-dist version, cargo-release and cargo-outdated. Keep `min_hk_version` and the Pkl config package URLs on the same release so the builtin definitions match the installed binary. It replaces the existing pre-commit hook; review the script before running it in a checkout with custom hooks.
+[scripts/init.sh](../scripts/init.sh) installs cargo-binstall, the hk version declared by `min_hk_version` in [hk.pkl](../hk.pkl), the configured cargo-dist version, cargo-release and cargo-outdated. `hk.pkl` loads `hk:/Config.pkl` and `hk:/Builtins.pkl` directly from the `hk` binary pinned by `min_hk_version`. The script replaces the existing pre-commit hook; review it before running in a checkout with custom hooks.
 
 YAML, TOML and JSON hooks use `uvx` with pinned parsers. Run `hk check --all` to check files or `hk fix --all` to fix them. Hooks leave fixes unstaged and fail the commit so you can review and stage them before retrying. The official GPUI skill snapshots are excluded from formatting fixes.
 
 ## Before submitting
 
-Choose the gate by what the change contains. Code, checks, templates, configuration and assets need `./scripts/precheck.sh`; Markdown and agent instructions alone use `./scripts/precheck.sh --check --light`. Use the `--check` variants for non-mutating CI reproduction. The light and Rust phases, required CI checks and native tests are described in [Testing](testing.md).
+Select the precheck gate and non-mutating `--check` options using [Precheck and CI](testing.md#precheck-and-ci), which owns the light and Rust phases, required CI checks and native test pointers.
 
 Precheck's lightweight phase validates relative Markdown links and heading anchors, and it verifies the vendored GPUI Kit skill snapshots against `.agents/official-snapshots.json`. It does not check prose, code fences or external URLs, so still review those and run `git diff --check`; the documentation step builds Rust API documentation, not native GUI acceptance. Documentation ownership and evidence requirements live in [project-doc](../.agents/skills/project-doc/SKILL.md).

@@ -103,6 +103,13 @@ fi
         self.assertFalse(any("clippy" in c or "cargo test" in c for c in commands))
         self.assertFalse(any(c.startswith("shfmt -w") for c in commands))
 
+    def test_precheck_local_mode_formats_scripts_directory_with_shfmt(self):
+        result, commands = self.run_precheck("--light")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cargo fmt --all", commands)
+        self.assertIn("shfmt -w scripts", commands)
+        self.assertFalse(any(c.startswith("shfmt") and c != "shfmt -w scripts" for c in commands))
+
     def test_precheck_script_failure_stops_before_compilation(self):
         result, commands = self.run_precheck(
             "--check", fail_command="python3 -m unittest discover -s scripts/tests"

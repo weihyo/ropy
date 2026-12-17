@@ -151,7 +151,7 @@ Record the contribution branch as `<branch>` and the checked head as `<head-sha>
 
 After an authorized merge, finish local cleanup by default without a second confirmation unless asked to retain the branch.
 
-Recheck Git status and active coordination sessions before cleanup. Require a clean worktree, no unfinished Git operation, no session or linked worktree depending on `<branch>` or this worktree's current `HEAD`, and verified preservation of all commits in the merged PR (`gh pr view "<pr>" --json state,headRefOid` shows `MERGED` at the local `<branch>` tip SHA, and `git cherry origin/main "<branch>"` shows every commit prefixed with `-`). For managed coordination worktrees, use the coordinator's cleanup procedure instead of manually deleting the branch or directory.
+Recheck Git status and active coordination sessions before cleanup. Require a clean worktree, no unfinished Git operation, no session or linked worktree depending on `<branch>` or this worktree's current `HEAD`, and verified preservation of all commits in the merged PR (`gh pr view "<pr>" --json state,headRefOid` shows `MERGED` at the local `<branch>` tip SHA, and after `git fetch origin main`, `git cherry origin/main "<branch>"` shows every commit prefixed with `-`). For managed coordination worktrees, use the coordinator's cleanup procedure instead of manually deleting the branch or directory.
 
 For an ordinary worktree that meets these conditions:
 

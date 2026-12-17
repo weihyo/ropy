@@ -16,8 +16,30 @@ import time
 from pathlib import Path
 
 
+ROPY_WM_CLASS = r"^com\.ropy\.app$"
+
+
 def xdo(*args):
     return subprocess.check_output(["xdotool", *map(str, args)], text=True).strip()
+
+
+def find_visible_windows(window_class=ROPY_WM_CLASS):
+    completed = subprocess.run(
+        ["xdotool", "search", "--onlyvisible", "--class", window_class],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode == 1 and not completed.stdout.strip() and not completed.stderr.strip():
+        return []
+    if completed.returncode != 0:
+        raise subprocess.CalledProcessError(
+            completed.returncode,
+            completed.args,
+            output=completed.stdout,
+            stderr=completed.stderr,
+        )
+    return [line for line in completed.stdout.splitlines() if line.strip()]
 
 
 def geometry(window):
@@ -25,8 +47,13 @@ def geometry(window):
     info = subprocess.check_output(["xwininfo", "-id", window], text=True)
     fields = {"X": "Absolute upper-left X", "Y": "Absolute upper-left Y",
               "WIDTH": "Width", "HEIGHT": "Height"}
-    return {key: int(re.search(rf"{label}:\s+(-?\d+)", info)[1])
-            for key, label in fields.items()}
+    parsed = {}
+    for key, label in fields.items():
+        match = re.search(rf"{label}:\s+(-?\d+)", info)
+        if match is None:
+            raise RuntimeError(f"missing {label!r} in xwininfo output for window {window}")
+        parsed[key] = int(match.group(1))
+    return parsed
 
 
 def screenshot(path):
@@ -36,9 +63,12 @@ def screenshot(path):
     from gi.repository import Gdk
 
     root = Gdk.get_default_root_window()
-    Gdk.pixbuf_get_from_window(root, 0, 0, root.get_width(), root.get_height()).savev(
-        str(path), "png", [], []
-    )
+    if root is None:
+        raise RuntimeError("Gdk.get_default_root_window() returned None")
+    pixbuf = Gdk.pixbuf_get_from_window(root, 0, 0, root.get_width(), root.get_height())
+    if pixbuf is None:
+        raise RuntimeError(f"Gdk.pixbuf_get_from_window() returned None for {path}")
+    pixbuf.savev(str(path), "png", [], [])
 
 
 def main():
@@ -52,7 +82,7 @@ def main():
     if not os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         parser.error("requires an isolated X11 DISPLAY with WAYLAND_DISPLAY unset")
     args.output.mkdir(parents=True, exist_ok=True)
-    windows = xdo("search", "--onlyvisible", "--name", "^Ropy$").splitlines()
+    windows = find_visible_windows()
     if len(windows) != 1:
         raise RuntimeError(f"expected one visible Ropy window, got {windows}")
     window = windows[0]
@@ -61,6 +91,7 @@ def main():
     start_x, start_y = before["X"] + args.header_x, before["Y"] + args.header_y
     xdo("mousemove", "--sync", start_x, start_y)
     xdo("mousedown", 1)
+    released = False
     try:
         time.sleep(0.3)  # Allow the asynchronous WM move request to acquire its grab.
         # Several real pointer events let the WM acquire its move grab.
@@ -68,8 +99,11 @@ def main():
             xdo("mousemove", start_x + round(step * args.delta_x / 12),
                 start_y + round(step * args.delta_y / 12))
             time.sleep(0.05)
-    finally:
         xdo("mouseup", 1)
+        released = True
+    finally:
+        if not released:
+            subprocess.run(["xdotool", "mouseup", "1"], check=False)
     time.sleep(0.3)
     after = geometry(window)
     screenshot(args.output / "after.png")
@@ -80,12 +114,16 @@ def main():
         "before": before, "after": after, "visible": visible,
         "delta": [after["X"] - before["X"], after["Y"] - before["Y"]],
     }
-    (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result), flush=True)
-    assert visible, "dragging hid the window"
-    assert abs(result["delta"][0] - args.delta_x) <= 15, "window did not follow horizontal drag"
-    assert abs(result["delta"][1] - args.delta_y) <= 15, "window did not follow vertical drag"
-    assert (before["WIDTH"], before["HEIGHT"]) == (after["WIDTH"], after["HEIGHT"]), "drag resized the window"
+    if not visible:
+        raise AssertionError("dragging hid the window")
+    if abs(result["delta"][0] - args.delta_x) > 15:
+        raise AssertionError("window did not follow horizontal drag")
+    if abs(result["delta"][1] - args.delta_y) > 15:
+        raise AssertionError("window did not follow vertical drag")
+    if (before["WIDTH"], before["HEIGHT"]) != (after["WIDTH"], after["HEIGHT"]):
+        raise AssertionError("drag resized the window")
 
 
 if __name__ == "__main__":
