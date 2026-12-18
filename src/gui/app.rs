@@ -269,7 +269,9 @@ pub(crate) fn set_app_theme(
         theme.colors.list = theme.background;
         // Highlighted match text is foreground, not a translucent window surface.
         theme.colors.list_highlight_foreground = rgb(palette.primary).into();
-        theme.scrollbar = theme.background;
+        // Scrollbar tracks overlay scrolled content, so keep them transparent to
+        // avoid stacking an extra backdrop strip over translucent windows or cards.
+        theme.scrollbar = gpui_kit::transparent_black();
         theme.scrollbar_thumb_hover = theme.scrollbar_thumb;
         theme.status_bar = theme.secondary;
         theme.status_bar_border = theme.border;
@@ -392,6 +394,94 @@ mod tests {
             assert!(
                 !danger_hover_quads.is_empty(),
                 "delete button hover must not multiply danger opacity twice"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "test window setup and update must succeed"
+    )]
+    fn test_settings_scrollbar_track_is_transparent_at_reduced_opacity(cx: &mut TestAppContext) {
+        use std::sync::{Arc, Mutex, RwLock};
+
+        use gpui_kit::{
+            AppContext,
+            component::{ActiveTheme, scroll::ScrollbarMode, theme::Theme},
+            px, size,
+            test::TestWindowExt,
+        };
+
+        use crate::{
+            clipboard::CopyTracker,
+            config::Settings,
+            gui::{board::RopyBoard, repository::GlobalRepository, settings::GlobalSettings},
+        };
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let mut settings = Settings::default();
+            settings.window.opacity_percent = 50;
+            cx.set_global(GlobalSettings::new(settings));
+            cx.set_global(GlobalRepository::new(None));
+        });
+        let (handle, _) = super::wait_for_test_window(cx, |cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |window, cx| {
+                set_app_theme(window, cx, &crate::gui::theme::ThemeId::default(), 50);
+                Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+                let (tx, _) = async_channel::bounded(1);
+                cx.new(|cx| {
+                    let mut board = RopyBoard::new(
+                        Arc::new(RwLock::new(Vec::new())),
+                        Arc::new(Mutex::new(CopyTracker::default())),
+                        tx,
+                        window,
+                        cx,
+                    );
+                    board.activated = true;
+                    board.pinned = true;
+                    board
+                })
+            })
+        })
+        .unwrap();
+        cx.simulate_window_resize(handle, size(px(400.), px(400.)));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("settings-button", cx);
+            window.render_frame(cx);
+
+            let body = window.find("settings-content").bounds();
+            let scale = window.scale_factor();
+            let track_width = f32::from(gpui_kit::component::scroll::Scrollbar::width()) * scale;
+            let track_right = f32::from(body.right()) * scale;
+            let track_left = track_right - track_width;
+            let body_height = f32::from(body.size.height) * scale;
+            let expected_thumb = cx.theme().scrollbar_thumb;
+
+            let quads = window.painted_quads();
+            assert!(
+                quads.iter().any(|quad| {
+                    quad.bounds.left().as_f32() >= track_left - 1.0
+                        && quad.bounds.right().as_f32() <= track_right + 1.0
+                        && quad.background.as_solid() == Some(expected_thumb)
+                }),
+                "expected visible scrollbar thumb in settings viewport"
+            );
+
+            let track_quads: Vec<_> = quads
+                .iter()
+                .filter(|quad| {
+                    (quad.bounds.left().as_f32() - track_left).abs() < 1.5
+                        && (quad.bounds.size.width.as_f32() - track_width).abs() < 1.5
+                        && (quad.bounds.size.height.as_f32() - body_height).abs() < 1.5
+                })
+                .collect();
+            assert!(
+                track_quads.is_empty(),
+                "scrollbar track must stay transparent, found {track_quads:?}"
             );
         })
         .unwrap();
@@ -568,7 +658,6 @@ mod tests {
                     (component.tokens.slider_bar, palette.primary),
                     (component.tokens.slider_thumb, palette.primary_foreground),
                     (component.tokens.list, palette.background),
-                    (component.tokens.scrollbar, palette.background),
                     (
                         component.tokens.scrollbar_thumb_hover,
                         palette.scrollbar_thumb,
@@ -581,6 +670,16 @@ mod tests {
                         "{theme_id:?} at {opacity}%"
                     );
                 }
+                assert_eq!(
+                    component.scrollbar,
+                    gpui_kit::transparent_black(),
+                    "{theme_id:?} at {opacity}%"
+                );
+                assert_eq!(
+                    component.tokens.scrollbar.background,
+                    solid_background(gpui_kit::transparent_black()),
+                    "{theme_id:?} at {opacity}%"
+                );
                 assert_eq!(
                     component.status_bar_border,
                     surface_with_opacity(rgb(palette.border).into(), opacity),

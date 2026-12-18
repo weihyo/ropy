@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Bug fixes
 
+- Scrollbars no longer paint a track backdrop over scrolled content or translucent windows.
 - Preview windows now follow the configured window opacity setting, including the status bar; main and preview windows no longer stack a second translucent backdrop over the root surface; client-decorated window borders and the opacity slider match the active theme and opacity; and delete icons, error alerts, and error notifications keep opaque danger foregrounds.
 - Popup dismissal no longer enters a macOS show/hide focus loop or blocks global shortcut reactivation when closing a preview window or switching focus rapidly, and closing or reloading a preview window after losing focus no longer leaves an unpinned popup open or steals focus back.
 
