@@ -6,18 +6,19 @@ mod image_viewport;
 use std::{ops::ControlFlow, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext, AsKeystroke, Bounds, Context, Entity,
+    AnyElement, AnyWindowHandle, App, AppContext, AsKeystroke, Bounds, Context, DisplayId, Entity,
     FocusHandle, KeyDownEvent, KeyUpEvent, ListAlignment, ListState, MouseButton, Pixels, Point,
     Render, SharedString, Size, StyledImage, Subscription, Task, WeakEntity, Window, WindowBounds,
     WindowKind, WindowOptions,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Disableable, IconName, Sizable, WindowExt,
+        ActiveTheme, Disableable, IconName, Root, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         notification::Notification,
         scroll::Scrollbar,
         spinner::Spinner,
         status_bar::StatusBar,
+        window_corner_radii,
     },
     div, img, list, point,
     popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
@@ -299,6 +300,24 @@ fn preview_placement(
             offset: point(offset_x, px(0.)),
             grab: false,
         }),
+    }
+}
+
+fn preview_window_options(
+    placement: &PreviewPlacement,
+    display_id: DisplayId,
+    opacity_percent: u8,
+) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(placement.bounds)),
+        display_id: Some(display_id),
+        kind: placement.kind.clone(),
+        titlebar: None,
+        focus: false,
+        is_movable: false,
+        is_minimizable: false,
+        window_background: crate::gui::app::background_appearance_for_opacity(opacity_percent),
+        ..Default::default()
     }
 }
 
@@ -757,19 +776,12 @@ impl RopyBoard {
         let request = std::rc::Rc::new(());
         self.preview_open_request = Some(request.clone());
         let preview_owner = cx.weak_entity();
+        let window_opacity_percent = GlobalSettings::read(cx, |s| s.window.opacity_percent);
         let opening = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(placement.bounds)),
-                display_id: Some(display.id()),
-                kind: placement.kind.clone(),
-                titlebar: None,
-                focus: false,
-                is_movable: false,
-                is_minimizable: false,
-                ..Default::default()
-            },
+            preview_window_options(&placement, display.id(), window_opacity_percent),
             cx,
             move |window, cx| {
+                crate::gui::app::apply_window_opacity(window, window_opacity_percent);
                 cx.new(|cx| PreviewWindow::new(preview_owner, parent, mode, content, window, cx))
             },
         );
@@ -831,6 +843,14 @@ impl RopyBoard {
         };
         match result {
             Ok((handle, entity)) => {
+                if let Some(root) = handle.downcast::<Root>() {
+                    let _ = root.update(cx, |root, _, cx| {
+                        // PreviewWindow paints the full-window popover surface itself;
+                        // clearing Root's background avoids double-stacking window opacity.
+                        root.style().background = Some(gpui_kit::transparent_black().into());
+                        cx.notify();
+                    });
+                }
                 if mode == PreviewMode::Hover && preview_active {
                     window.activate_window();
                 }
@@ -1314,7 +1334,11 @@ impl PreviewWindow {
             )
     }
 
-    fn render_footer(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn render_footer(
+        &self,
+        radii: gpui_kit::Corners<Pixels>,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
         let image_content = matches!(self.content, Content::Image { .. });
         let image_ready = matches!(
             self.content,
@@ -1337,6 +1361,8 @@ impl PreviewWindow {
             .child(
                 StatusBar::new()
                     .w_full()
+                    .rounded_bl(radii.bottom_left)
+                    .rounded_br(radii.bottom_right)
                     .when_some(release_hint, |bar, hint| {
                         bar.left(div().truncate().child(hint))
                     })
@@ -1382,14 +1408,19 @@ impl PreviewWindow {
 impl Render for PreviewWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let image_content = matches!(self.content, Content::Image { .. });
+        let radii = window_corner_radii(window, cx);
         div()
             .id("preview-root")
             .test_support()
             .size_full()
             .flex()
             .flex_col()
-            .bg(cx.theme().popover)
+            .bg(cx.theme().tokens.popover)
             .text_color(cx.theme().popover_foreground)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .track_focus(&self.focus)
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 let owner = this.owner.clone();
@@ -1473,7 +1504,7 @@ impl Render for PreviewWindow {
                     })
                     .child(self.render_content(cx)),
             )
-            .child(self.render_footer(cx))
+            .child(self.render_footer(radii, cx))
     }
 }
 
@@ -1703,5 +1734,28 @@ mod tests {
                 px(PREVIEW_IMAGE_FALLBACK_HEIGHT_PX)
             )
         );
+    }
+
+    #[rstest::rstest]
+    #[case(40, gpui_kit::WindowBackgroundAppearance::Transparent)]
+    #[case(99, gpui_kit::WindowBackgroundAppearance::Transparent)]
+    #[case(100, gpui_kit::WindowBackgroundAppearance::Opaque)]
+    fn test_preview_window_options_follow_window_opacity(
+        #[case] opacity_percent: u8,
+        #[case] expected: gpui_kit::WindowBackgroundAppearance,
+    ) {
+        let placement = PreviewPlacement {
+            bounds: Bounds::new(point(px(610.), px(120.)), size(px(380.), px(320.))),
+            kind: WindowKind::PopUp,
+        };
+        let options = preview_window_options(&placement, DisplayId::new(1), opacity_percent);
+        assert_eq!(options.window_background, expected);
+        assert_eq!(options.kind, WindowKind::PopUp);
+        assert_eq!(
+            options.window_bounds,
+            Some(WindowBounds::Windowed(placement.bounds))
+        );
+        assert_eq!(options.display_id, Some(DisplayId::new(1)));
+        assert!(!options.focus);
     }
 }

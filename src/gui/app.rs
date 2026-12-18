@@ -148,7 +148,27 @@ pub(crate) fn wait_for_test_window<T: 'static>(
     }
 }
 
-const fn background_appearance_for_opacity(opacity_percent: u8) -> WindowBackgroundAppearance {
+#[cfg(test)]
+pub(crate) fn full_window_solid_backgrounds(window: &Window) -> Vec<gpui_kit::Hsla> {
+    let viewport = window.viewport_size();
+    let scale = window.scale_factor();
+    let target_w = f32::from(viewport.width) * scale;
+    let target_h = f32::from(viewport.height) * scale;
+    window
+        .painted_quads()
+        .into_iter()
+        .filter(|quad| {
+            (quad.bounds.size.width.as_f32() - target_w).abs() < 1.0
+                && (quad.bounds.size.height.as_f32() - target_h).abs() < 1.0
+        })
+        .filter_map(|quad| quad.background.as_solid())
+        .filter(|color| color.a > 0.0)
+        .collect()
+}
+
+pub(crate) const fn background_appearance_for_opacity(
+    opacity_percent: u8,
+) -> WindowBackgroundAppearance {
     if opacity_percent < 100 {
         WindowBackgroundAppearance::Transparent
     } else {
@@ -206,7 +226,9 @@ pub(crate) fn set_app_theme(
         theme.primary_foreground = rgb(palette.primary_foreground).into();
         theme.primary_hover = surface(rgb(palette.primary_hover).into());
         theme.primary_active = surface(rgb(palette.primary_active).into());
-        theme.danger = surface(rgb(palette.danger).into());
+        // Danger is read directly as error text and icon foreground by Alert,
+        // Notification, and action icons; filled danger buttons use button_danger.
+        theme.danger = rgb(palette.danger).into();
         theme.danger_foreground = rgb(palette.danger_foreground).into();
         theme.popover = surface(rgb(palette.popover).into());
         theme.popover_foreground = rgb(palette.popover_foreground).into();
@@ -233,9 +255,10 @@ pub(crate) fn set_app_theme(
         theme.button_secondary_foreground = theme.secondary_foreground;
         theme.button_secondary_hover = theme.secondary_hover;
         theme.button_secondary_active = theme.secondary_active;
-        theme.danger_hover = theme.danger.darken(0.05);
-        theme.danger_active = theme.danger.darken(0.1);
-        theme.button_danger = theme.danger;
+        let button_danger = surface(rgb(palette.danger).into());
+        theme.danger_hover = button_danger.darken(0.05);
+        theme.danger_active = button_danger.darken(0.1);
+        theme.button_danger = button_danger;
         theme.button_danger_foreground = theme.danger_foreground;
         theme.button_danger_hover = theme.danger_hover;
         theme.button_danger_active = theme.danger_active;
@@ -248,6 +271,9 @@ pub(crate) fn set_app_theme(
         theme.colors.list_highlight_foreground = rgb(palette.primary).into();
         theme.scrollbar = theme.background;
         theme.scrollbar_thumb_hover = theme.scrollbar_thumb;
+        theme.status_bar = theme.secondary;
+        theme.status_bar_border = theme.border;
+        theme.window_border = theme.border;
         theme.drag_border = theme.ring;
         // A caret is foreground, not a translucent window surface.
         theme.caret = rgb(palette.primary).into();
@@ -324,6 +350,12 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.hover("search-case-sensitive-btn", cx);
+            let full_window_backgrounds = super::full_window_solid_backgrounds(window);
+            assert_eq!(
+                full_window_backgrounds,
+                vec![cx.theme().background],
+                "main window background must be painted once"
+            );
             let quads = window.painted_quads();
             for (expected, minimum_surfaces) in [
                 (cx.theme().background, 1),
@@ -348,6 +380,19 @@ mod tests {
                     );
                 }
             }
+            window.hover(("delete-btn", 1_u64), cx);
+            let danger_hover_quads: Vec<_> = window
+                .painted_quads()
+                .into_iter()
+                .filter_map(|quad| quad.background.as_solid())
+                .filter(|color| {
+                    color.alpha(1.) == cx.theme().danger.alpha(1.) && (color.a - 0.12).abs() < 0.01
+                })
+                .collect();
+            assert!(
+                !danger_hover_quads.is_empty(),
+                "delete button hover must not multiply danger opacity twice"
+            );
         })
         .unwrap();
     }
@@ -422,6 +467,7 @@ mod tests {
                         p.accent,
                         p.muted,
                         p.popover,
+                        p.status_bar,
                         p.list_hover,
                         p.list_active,
                         p.selection,
@@ -527,6 +573,7 @@ mod tests {
                         component.tokens.scrollbar_thumb_hover,
                         palette.scrollbar_thumb,
                     ),
+                    (component.tokens.status_bar, palette.secondary),
                 ] {
                     assert_eq!(
                         token.background,
@@ -534,10 +581,21 @@ mod tests {
                         "{theme_id:?} at {opacity}%"
                     );
                 }
+                assert_eq!(
+                    component.status_bar_border,
+                    surface_with_opacity(rgb(palette.border).into(), opacity),
+                    "{theme_id:?} at {opacity}%"
+                );
+                assert_eq!(
+                    component.window_border,
+                    surface_with_opacity(rgb(palette.border).into(), opacity),
+                    "{theme_id:?} at {opacity}%"
+                );
                 for (actual, color) in [
                     (component.secondary_foreground, palette.secondary_foreground),
                     (component.accent_foreground, palette.accent_foreground),
                     (component.muted_foreground, palette.muted_foreground),
+                    (component.danger, palette.danger),
                     (component.danger_foreground, palette.danger_foreground),
                     (component.popover_foreground, palette.popover_foreground),
                     (component.button_foreground, palette.secondary_foreground),

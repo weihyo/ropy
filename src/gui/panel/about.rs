@@ -182,7 +182,7 @@ fn render_update_section(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl
     // under dark themes when the window is in transparent mode, where
     // `muted_foreground` blends into the translucent background.
     let status_color = match &board.update_manager.status {
-        UpdateStatus::Error(_) => cx.theme().danger.alpha(1.0),
+        UpdateStatus::Error(_) => cx.theme().danger,
         _ => cx.theme().foreground,
     };
 

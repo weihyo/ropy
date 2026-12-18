@@ -1485,3 +1485,124 @@ fn test_hover_preview_reopen_after_main_deactivation_does_not_steal_focus(cx: &m
         assert!(board.read(cx).preview_window.is_none());
     });
 }
+
+fn assert_preview_surfaces_at_half_opacity(
+    window: &gpui_kit::Window,
+    cx: &gpui_kit::App,
+    expect_image: bool,
+) {
+    use gpui_kit::component::ActiveTheme;
+
+    assert_eq!(
+        crate::gui::app::full_window_solid_backgrounds(window),
+        vec![cx.theme().popover],
+        "preview window background must be painted once (expect_image={expect_image})"
+    );
+    let quads = window.painted_quads();
+    for quad in &quads {
+        if let Some(color) = quad.background.as_solid()
+            && color.a > 0.0
+        {
+            assert!(
+                color.a <= 0.501,
+                "preview quad background exceeded 50% opacity (expect_image={expect_image}): {color:?}"
+            );
+        }
+        if quad.border_widths != gpui_kit::Edges::default() && quad.border_color.a > 0.0 {
+            assert!(
+                quad.border_color.a <= 0.501,
+                "preview quad border exceeded 50% opacity (expect_image={expect_image}): {:?}",
+                quad.border_color
+            );
+        }
+    }
+    let mut expected_surfaces = vec![cx.theme().popover, cx.theme().status_bar];
+    if expect_image {
+        expected_surfaces.push(cx.theme().muted);
+    }
+    for expected in expected_surfaces {
+        let matching: Vec<_> = quads
+            .iter()
+            .filter_map(|quad| quad.background.as_solid())
+            .filter(|color| color.alpha(1.) == expected.alpha(1.))
+            .collect();
+        assert!(
+            !matching.is_empty(),
+            "expected preview surface {expected:?} (expect_image={expect_image})"
+        );
+        for color in matching {
+            assert!(
+                (color.a - 0.5).abs() < 0.001,
+                "50% preview surface became {} (expect_image={expect_image})",
+                color.a
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+#[expect(
+    clippy::future_not_send,
+    reason = "GPUI UI tests run on the foreground executor"
+)]
+async fn test_preview_window_surfaces_apply_window_opacity(cx: &mut TestAppContext) {
+    let fixture = tempfile::tempdir().unwrap();
+    let image_path = fixture.path().join("preview.png");
+    image::RgbaImage::new(64, 48).save(&image_path).unwrap();
+    let image_record = ClipboardRecord::new(
+        2,
+        image_path.to_string_lossy().into_owned(),
+        chrono::Local::now(),
+        crate::repository::ContentType::Image,
+    );
+
+    let mut settings = Settings::default();
+    settings.window.opacity_percent = 50;
+    settings.preview.space_preview_enabled = true;
+    settings.preview.hover_preview_enabled = false;
+    let (main, _, _) =
+        open_board_with_preview_settings(cx, vec![record(1), image_record], settings);
+    cx.simulate_window_resize(main, size(px(400.), px(550.)));
+    cx.update_window(main, |_, window, cx| {
+        crate::gui::app::set_app_theme(
+            window,
+            cx,
+            &crate::gui::theme::ThemeId::new("ropy-dark"),
+            50,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    for expect_image in [false, true] {
+        cx.update_window(main, |_, window, cx| {
+            if expect_image {
+                window.press("down", cx);
+                window.render_frame(cx);
+            }
+            window.key_down("space", false, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let preview = cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .find(|handle| *handle != main)
+                .expect("preview window should open")
+        });
+        if expect_image {
+            cx.wait_for(preview, Duration::from_secs(3), |window, _| {
+                window.try_find("preview-image").is_some()
+            })
+            .await;
+        }
+        cx.update_window(preview, |_, window, cx| {
+            window.render_frame(cx);
+            assert_preview_surfaces_at_half_opacity(window, cx, expect_image);
+            window.key_up("space", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(cx.windows(), vec![main]));
+    }
+}

@@ -110,7 +110,7 @@ fn unknown_shortcut_row(id: &str, disabled: bool, cx: &Context<'_, RopyBoard>) -
         .child(
             div()
                 .text_sm()
-                .text_color(cx.theme().danger.alpha(1.0))
+                .text_color(cx.theme().danger)
                 .child(t!("keybindings_unknown_action", action = id)),
         )
         .child(
@@ -222,7 +222,7 @@ fn shortcut_row(
                         .test_support()
                         .aria_label(message.clone())
                         .text_sm()
-                        .text_color(cx.theme().danger.alpha(1.0))
+                        .text_color(cx.theme().danger)
                         .child(message),
                 )
             },
@@ -252,7 +252,7 @@ fn shortcut_footer(
                     .test_support()
                     .aria_label(message.clone())
                     .text_sm()
-                    .text_color(cx.theme().danger.alpha(1.0))
+                    .text_color(cx.theme().danger)
                     .child(message),
             )
         })

@@ -60,7 +60,7 @@ pub(crate) fn render_themes(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                 .children(workspace.error.iter().map(|error| {
                     div()
                         .text_sm()
-                        .text_color(cx.theme().danger.alpha(1.0))
+                        .text_color(cx.theme().danger)
                         .child(error.clone())
                 }))
                 .when(
