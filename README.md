@@ -3,15 +3,12 @@
 <h2 align="center"><em><strong>R</strong>opy <strong>O</strong>rganizes <strong>P</strong>revious <strong>Y</strong>anks</em></h2>
 
 <p align="center">
-<a href="https://github.com/weihyo/ropy/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
 <a href="https://github.com/weihyo/ropy/releases"><img src="https://img.shields.io/github/v/release/weihyo/ropy" alt="Release"></a>
-<a href="https://rust-lang.org"><img src="https://img.shields.io/badge/language-Rust-orange" alt="Language"></a>
-<br>
-<a href="https://github.com/weihyo/ropy"><img src="https://img.shields.io/github/stars/weihyo/ropy?style=social" alt="Stars"></a>
-<a href="https://github.com/weihyo/ropy/issues"><img src="https://img.shields.io/github/issues/weihyo/ropy" alt="Issues"></a>
+<a href="https://github.com/weihyo/ropy/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
+<a href="https://github.com/weihyo/ropy"><img src="https://img.shields.io/github/stars/weihyo/ropy" alt="Stars"></a>
 </p>
 
-<p align="center">Cross-platform, lightweight clipboard manager written in Rust and GPUI.</p>
+<p align="center">Cross-platform native clipboard manager written in Rust and GPUI.</p>
 
 <p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
@@ -21,15 +18,11 @@
 
 ## Features
 
-- Native desktop application built with Zed's GPUI.
-- Cross-platform support for Windows, macOS, and Linux (X11 and native [Wayland](docs/wayland.md)), with compositor-dependent clipboard and shortcut capabilities.
-- Tracks text, rich text (HTML/RTF), image, and file path clipboard history with content-based deduplication.
-- Switchable list and grid layout modes for browsing history.
-- Search all saved records with case-sensitive and whole-word options, even before you scroll to them.
-- Favorite and pin records; automatic cleanup preserves pinned and favorited items.
-- Preview text and images via configurable hover delay or by holding `Space`.
-- Configurable global hotkey, theme, language, autostart, and confirm mode.
-- System tray integration plus in-app update check, download, and install flow.
+- Tracks text, rich text (HTML/RTF), images, and file paths with content-based deduplication.
+- Switchable list and grid layouts, with full-history search (case-sensitive, whole-word, and content-type filters).
+- Hover or hold `Space` to preview text and images; pin or favorite records to keep them out of automatic cleanup.
+- Runs on macOS, Windows, and Linux (X11 and native [Wayland](docs/wayland.md), compositor-dependent), with system tray integration and in-app updates.
+- Configurable global hotkey, history shortcuts, custom themes, language, autostart, and confirmation mode.
 
 ## Installation
 
@@ -37,26 +30,22 @@ Download pre-built binaries from [Releases](https://github.com/weihyo/ropy/relea
 
 ### macOS
 
-Install with the self-hosted [Homebrew tap](https://github.com/weihyo/homebrew-tap) (`brew upgrade --cask ropy` to update; updates are managed by Homebrew, while in-app update checks remain available):
+Install with the self-hosted [Homebrew tap](https://github.com/weihyo/homebrew-tap) (`brew upgrade --cask ropy` to update):
 
 ```sh
 brew install --cask weihyo/tap/ropy
 ```
 
-For a manual DMG install, verify that you trust the download source and drag `Ropy.app` to Applications.
-
 > [!NOTE]
-> Current releases are unsigned and not notarized. The Homebrew Cask removes `com.apple.quarantine` automatically; for manual DMG installs, allow Ropy in **System Settings → Privacy & Security** or run:
+> Current releases are unsigned and not notarized. Homebrew Cask removes `com.apple.quarantine` automatically. For manual DMG installs, verify the download source, drag `Ropy.app` to Applications, and allow Ropy in **System Settings → Privacy & Security** or run (prefix with `sudo` on permission errors):
 >
 > ```sh
 > xattr -r -d com.apple.quarantine /Applications/Ropy.app
 > ```
->
-> Prefix with `sudo` if you see a permission error.
 
 ### Windows
 
-Install with [Scoop](https://scoop.sh/) (`scoop update ropy` to update; Ropy detects standard Scoop installations and leaves updates to Scoop, while in-app update checks remain available):
+Install with [Scoop](https://scoop.sh/) (`scoop update ropy` to update):
 
 ```powershell
 scoop bucket add extras
@@ -65,55 +54,46 @@ scoop install ropy
 
 ### Linux (X11 and Wayland)
 
-- **Arch Linux (x86_64)**: Install [`ropy-bin` from AUR](https://aur.archlinux.org/packages/ropy-bin). See the [Arch installation guide](packaging/aur/README.md#install-from-aur) for commands.
-- **Wayland**: Current source supports native Wayland without XWayland or `DISPLAY` (check release notes for pre-built binaries) and opens the window via `ropy --show`. Native clipboard capture uses `data-control` events, so two image-only copies can be recorded even when they offer identical formats. Without data-control, Ropy tries an available X11 display at startup. Auto-paste requires `virtual-keyboard`; native Sway is tested, while GNOME, KDE, and Niri are unvalidated. See the [Wayland guide](docs/wayland.md) for activation, floating rules, and capability limits.
+- **Arch Linux (`x86_64`)**: Install [`ropy-bin`](https://aur.archlinux.org/packages/ropy-bin) from AUR; see the [Arch installation guide](packaging/aur/README.md#install-from-aur).
+- **Wayland**: Current source supports native Wayland without XWayland or `DISPLAY` (open with `ropy --show`; check release notes for pre-built binaries). Background capture and immediate paste depend on compositor protocols — native Sway is tested, while GNOME, KDE, and Niri are unvalidated. See the [Wayland guide](docs/wayland.md) for activation, floating rules, and capability limits.
 
-### Build from source
-
-See [Development](docs/development.md) for prerequisites, locked source builds, Make targets, and optional Git hooks. Source builds reflect the current checkout rather than a specific release.
+Package-manager installs update through their package manager, while in-app update checks remain available. To build from source, see [Development](docs/development.md) (source builds reflect the current checkout rather than a specific release).
 
 ## Usage
 
-Ropy starts hidden in the system tray and records clipboard history. Use the global hotkey or the tray icon to open the history window.
+Ropy starts hidden in the system tray and records clipboard history (200 ordinary records by default; pinned and favorited items do not count toward the [storage limit](docs/configuration.md#history-retention)). Open the history window with your global hotkey, the tray icon, or `ropy --show` on Linux, and scroll down to load older records automatically.
 
-### Search and preview
-
-Scroll down in the list or grid to load older records automatically. By default, Ropy keeps 200 ordinary records. Pinned records and favorites don’t count toward the [storage limit](docs/configuration.md#history-retention).
-
-1. Press `/` to search. Turn on **Whole word** to match `review` in `Design review` but not in `preview`. You can also match case or filter by content type.
-2. In the search box, press `Enter` to return to the results without clearing your search. Use `Up`/`Down` or `J`/`K` to select a record.
-3. Hold `Space` to preview the selected record. Release it to close the preview.
+1. Press `/` to search all saved records, with options for case sensitivity, whole-word matching, and content-type filters.
+2. Press `Enter` in the search box to return to results without clearing your search, then select with `Up`/`Down` or `J`/`K` (`H`/`L` across grid columns).
+3. Hold `Space` to preview the selected record; release to close.
+4. Press `Enter` (or `1`–`5`) to confirm, or `Shift+Enter` to paste rich text as plain text.
 
 <p align="center">
 <img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-12-15/ropy-search-preview.png" alt="Search results for “review” with the full meeting agenda open beside the selected note" width="80%">
 </p>
 
-### Confirm and manage records
-
-- In the results, press `Enter` to confirm the selection or `1`–`5` to confirm a numbered record.
-- Press `Shift+Enter` to paste as plain text when a rich-text record is selected.
-- In grid mode, use `H`/`L` to move between columns.
-- Press `F` to add or remove a favorite. Press `Delete` or `D` to delete the selected record.
-- Use row actions to pin records so they are excluded from storage cleanup.
-- Choose between `copy_to_clipboard` and `paste_immediately` confirm modes in Settings.
-
-History shortcuts can be [customized in Settings or Help](docs/keybindings.md), including disabling individual aliases such as `D` for deletion. Use [custom themes](docs/themes.md) to preview, duplicate and edit a palette without changing bundled themes.
+Switch between copying to the clipboard and pasting immediately in Settings. Open **Help** in the app or read [History shortcuts](docs/keybindings.md) for all shortcuts and customization, and see [Custom themes](docs/themes.md) to create or edit palettes.
 
 ## Documentation
 
-Use the [documentation index](docs/README.md) to find user guides, development and testing commands, architecture, release acceptance and historical measurements. Start with [configuration and recovery](docs/configuration.md) for settings files or load errors, or [Contributing](CONTRIBUTING.md) to submit a change.
+- [Configuration and recovery](docs/configuration.md): settings file paths, confirmation modes, retention limits, and load-error recovery
+- [History shortcuts](docs/keybindings.md): full shortcut list, customization, and conflict handling
+- [Custom themes](docs/themes.md): personal palette files, live editing, and reload/fallback behavior
+- [Native Wayland support](docs/wayland.md): activation, floating rules, and compositor capability limits
+- [Development](docs/development.md) and [Contributing](CONTRIBUTING.md): building from source, tests, and PR workflow
+- [Documentation index](docs/README.md): architecture, release acceptance, and benchmarks
 
 ## Limitations and scope
 
-- The system clipboard does not expose the original application source for copied items.
-- Plugin/extension system: no current plans — Ropy focuses on simplicity and small footprint.
-- Cloud sync: not supported at this time.
-- Full command-line history management: Ropy is primarily a GUI application; Linux `ropy --show` opens that GUI.
+- Source application is not recorded: system clipboards do not expose which app copied an item.
+- No plugin or extension system is planned; Ropy focuses on simplicity and a small footprint.
+- Cloud sync is not supported at this time.
+- GUI-first: no full CLI history management (`ropy --show` on Linux opens the GUI).
 
 ## Acknowledgements
 
-- Inspired by clipboard managers such as Ditto, Maccy and CopyQ.
-- Thanks to the Rust community and all upstream projects used by Ropy: [GPUI Kit](https://github.com/longbridge/gpui-kit), [clipkit](https://github.com/weihyo/clipkit), [redb](https://github.com/cberner/redb) and others.
+- Inspired by clipboard managers such as Ditto, Maccy, and CopyQ.
+- Thanks to the Rust community and upstream projects used by Ropy: [GPUI Kit](https://github.com/longbridge/gpui-kit), [clipkit](https://github.com/weihyo/clipkit), [redb](https://github.com/cberner/redb), and others.
 
 ## Star History
 

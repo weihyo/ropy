@@ -3,19 +3,14 @@
 <h2 align="center"><em><strong>R</strong>opy <strong>O</strong>rganizes <strong>P</strong>revious <strong>Y</strong>anks</em></h2>
 
 <p align="center">
-<a href="https://github.com/weihyo/ropy/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
 <a href="https://github.com/weihyo/ropy/releases"><img src="https://img.shields.io/github/v/release/weihyo/ropy" alt="Release"></a>
-<a href="https://rust-lang.org"><img src="https://img.shields.io/badge/language-Rust-orange" alt="Language"></a>
-<br>
-<a href="https://github.com/weihyo/ropy"><img src="https://img.shields.io/github/stars/weihyo/ropy?style=social" alt="Stars"></a>
-<a href="https://github.com/weihyo/ropy/issues"><img src="https://img.shields.io/github/issues/weihyo/ropy" alt="Issues"></a>
+<a href="https://github.com/weihyo/ropy/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
+<a href="https://github.com/weihyo/ropy"><img src="https://img.shields.io/github/stars/weihyo/ropy" alt="Stars"></a>
 </p>
 
 <p align="center">使用 Rust 和 GPUI 编写的跨平台原生剪贴板管理器。</p>
 
-<p align="center">
-<a href="README.md">English</a> | 简体中文
-</p>
+<p align="center"><a href="README.md">English</a> | 简体中文</p>
 
 <p align="center">
 <img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-12-15/ropy-hero.png" alt="Ropy 剪贴板历史的浅色列表和深色网格视图" width="80%">
@@ -23,42 +18,34 @@
 
 ## 特性
 
-- 使用 Zed 的 GPUI 构建的原生桌面应用。
-- 跨平台支持：Windows、macOS 和 Linux（X11 与原生 [Wayland](docs/wayland.md)）；剪贴板和快捷键能力取决于合成器支持。
-- 追踪文本、富文本（HTML/RTF）、图片和文件路径剪贴板历史，并基于内容进行去重。
-- 支持列表和网格布局模式切换，灵活浏览历史记录。
-- 搜索全部已保存的记录，无需先滚动到目标位置。可区分大小写或开启全词匹配。
-- 支持收藏和置顶记录；自动清理时会保留已置顶和已收藏的内容。
-- 支持通过可配置的悬浮延迟或按住 `Space` 预览文本和图片。
-- 可配置全局快捷键、主题、语言、开机自启和确认模式。
-- 提供系统托盘集成，以及应用内检查更新、下载和安装更新的流程。
+- 追踪文本、富文本（HTML/RTF）、图片和文件路径历史，并基于内容去重。
+- 支持列表和网格布局切换，以及覆盖全部已保存记录的搜索（支持区分大小写、全词匹配和内容类型筛选）。
+- 悬浮或按住 `Space` 预览文本和图片；置顶或收藏的记录不会被自动清理。
+- 支持 macOS、Windows 和 Linux（X11 与原生 [Wayland](docs/wayland.md)，能力取决于合成器支持），提供系统托盘集成和应用内更新。
+- 可配置全局快捷键、列表快捷键、自定义主题、语言、开机自启和确认模式。
 
 ## 安装
 
-从 [Releases](https://github.com/weihyo/ropy/releases) 下载预编译二进制文件，或通过以下包管理器安装。
+从 [Releases](https://github.com/weihyo/ropy/releases) 下载预编译包，或通过以下包管理器安装。
 
 ### macOS
 
-通过自建 [Homebrew tap](https://github.com/weihyo/homebrew-tap) 安装（使用 `brew upgrade --cask ropy` 升级；安装交由 Homebrew 管理，应用内仍可检查更新）：
+通过自建 [Homebrew tap](https://github.com/weihyo/homebrew-tap) 安装（使用 `brew upgrade --cask ropy` 升级）：
 
 ```sh
 brew install --cask weihyo/tap/ropy
 ```
 
-手动安装 DMG 时，先确认下载来源可信，再将 `Ropy.app` 拖到应用程序文件夹。
-
 > [!NOTE]
-> 当前发布尚未签名和公证。Homebrew Cask 会自动移除 `com.apple.quarantine`；手动安装 DMG 时，请在 **系统设置 → 隐私与安全性** 中允许 Ropy 运行，或执行：
+> 当前发布尚未签名和公证。Homebrew Cask 会自动移除 `com.apple.quarantine`。手动安装 DMG 时，请确认下载来源可信，将 `Ropy.app` 拖到应用程序文件夹，并在 **系统设置 → 隐私与安全性** 中允许运行，或执行以下命令（提示权限不足时加 `sudo`）：
 >
 > ```sh
 > xattr -r -d com.apple.quarantine /Applications/Ropy.app
 > ```
->
-> 若提示权限不足，在命令前加上 `sudo` 后重试。
 
 ### Windows
 
-使用 [Scoop](https://scoop.sh/) 安装（运行 `scoop update ropy` 升级；Ropy 会识别标准路径下的 Scoop 安装并交由 Scoop 更新，应用内仍可检查更新）：
+使用 [Scoop](https://scoop.sh/) 安装（运行 `scoop update ropy` 升级）：
 
 ```powershell
 scoop bucket add extras
@@ -67,57 +54,46 @@ scoop install ropy
 
 ### Linux（X11 与 Wayland）
 
-- **Arch Linux（x86_64）**：从 AUR 安装 [`ropy-bin`](https://aur.archlinux.org/packages/ropy-bin)。具体命令见 [Arch 安装说明](packaging/aur/README.md#install-from-aur)。
-- **Wayland**：当前源码支持原生 Wayland 窗口，无需 XWayland 或 `DISPLAY`（预编译包以对应发布说明为准），运行 `ropy --show` 可打开历史窗口。原生剪贴板监听使用 `data-control` 事件，连续复制两张格式相同的图片也能分别捕获。缺少该协议时，Ropy 在启动时尝试使用可用的 X11 显示服务。自动粘贴需要 `virtual-keyboard` 协议；已完成原生 Sway 实测，GNOME、KDE 和 Niri 尚未逐一验证。唤起方式、浮动窗口规则和能力限制见 [Wayland 指南](docs/wayland.md)。
+- **Arch Linux（`x86_64`）**：从 AUR 安装 [`ropy-bin`](https://aur.archlinux.org/packages/ropy-bin)，命令见 [Arch 安装说明](packaging/aur/README.md#install-from-aur)。
+- **Wayland**：当前源码支持原生 Wayland 窗口，无需 XWayland 或 `DISPLAY`（通过 `ropy --show` 打开；预编译包以对应发布说明为准）。剪贴板捕获和自动粘贴依赖合成器协议；已完成原生 Sway 实测，GNOME、KDE 和 Niri 尚未逐一验证。唤起方式、浮动窗口规则和能力限制见 [Wayland 指南](docs/wayland.md)。
 
-### 从源码构建
-
-按照[开发指南](docs/development.md)准备工具链和平台依赖，并执行锁定依赖的源码构建（含 Make 命令和可选 Git hooks）。源码构建反映当前工作区，而非特定预编译版本。
+通过包管理器安装的版本由对应包管理器升级，应用内仍可检查更新。从源码构建见[开发指南](docs/development.md)（源码构建反映当前工作区，而非特定预编译版本）。
 
 ## 使用
 
-Ropy 启动后隐藏在系统托盘中，开始记录剪贴板历史。使用全局快捷键或托盘图标打开历史窗口。
+Ropy 启动后隐藏在系统托盘中并开始记录历史（默认保留 200 条普通记录，置顶和收藏的记录不计入[存储上限](docs/configuration.md#history-retention)）。使用全局快捷键、托盘图标或 Linux 下的 `ropy --show` 打开窗口，向下滚动会自动加载更早的记录。
 
-### 搜索与预览
-
-在列表或网格中向下滚动，Ropy 会自动加载更早的记录。默认保留 200 条普通记录，置顶和收藏的记录不计入[存储上限](docs/configuration.md#history-retention)。
-
-1. 按 `/` 搜索。开启「全词」后，搜索 `review` 能找到 `Design review`，但不会匹配 `preview`。还可以区分大小写或按内容类型筛选。
-2. 在搜索框中按 `Enter` 返回结果列表，搜索条件会保留。用 `Up`/`Down` 或 `J`/`K` 选择记录。
-3. 按住 `Space` 预览选中的记录，松开即可关闭预览。
+1. 按 `/` 搜索全部已保存记录，可切换区分大小写、全词匹配或按内容类型筛选。
+2. 在搜索框中按 `Enter` 返回结果列表并保留当前条件，用 `Up`/`Down` 或 `J`/`K` 选择记录（网格模式下用 `H`/`L` 切换列）。
+3. 按住 `Space` 预览选中的记录，松开关闭。
+4. 按 `Enter` 或 `1`–`5` 确认，按 `Shift+Enter` 以纯文本粘贴富文本记录。
 
 <p align="center">
 <img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-12-15/ropy-search-preview.png" alt="搜索“review”后，选中笔记的右侧显示完整会议议程" width="80%">
 </p>
 
-### 确认与管理记录
-
-- 在结果列表中按 `Enter` 确认选择，或按 `1`–`5` 直接确认对应编号的记录。
-- 按 `Shift+Enter` 以纯文本格式粘贴富文本记录。
-- 在网格模式下，使用 `H`/`L` 在列之间移动。
-- 按 `F` 收藏或取消收藏，按 `Delete` 或 `D` 删除选中的记录。
-- 使用行内操作置顶记录，使其排除在存储清理之外。
-- 在设置中选择 `copy_to_clipboard` 或 `paste_immediately` 确认模式。
-
-列表快捷键支持[在设置或帮助页中自定义](docs/keybindings.md)，例如保留 `Delete`、禁用 `D` 删除。点击“应用”后立即生效；也可以编辑 `config.toml`，文件修改需重启生效。
-
-支持[用户自定义主题](docs/themes.md)：在设置中打开“自定义主题”，选择主题预览，复制或编辑配色后点击“保存并使用”。常用颜色直接调整，更多颜色可展开；取消编辑不会改变正在使用的主题。
+可在设置中切换复制到剪贴板或立即粘贴。完整快捷键与自定义方式见应用内 **帮助** 或[快捷键指南](docs/keybindings.md)，创建和编辑配色见[自定义主题](docs/themes.md)。
 
 ## 文档
 
-通过[文档索引](docs/README.md)查找用户指南、开发与测试命令、架构、发布验收和历史测量。设置文件或加载错误见[配置与恢复](docs/configuration.md)，提交修改见[贡献指南](CONTRIBUTING.zh-CN.md)。
+- [配置与恢复](docs/configuration.md)：配置文件路径、确认模式、存储上限与加载错误恢复
+- [快捷键指南](docs/keybindings.md)：完整键位、自定义方法与冲突处理
+- [自定义主题](docs/themes.md)：个人配色文件、应用内编辑与重载回退
+- [原生 Wayland 支持](docs/wayland.md)：唤起方式、浮动规则与合成器能力限制
+- [开发指南](docs/development.md)与[贡献指南](CONTRIBUTING.zh-CN.md)：从源码构建、测试与 PR 流程
+- [文档索引](docs/README.md)：架构说明、发布验收与基准数据
 
 ## 局限性与范围
 
-- 系统剪贴板不会暴露复制条目的原始应用程序来源。
-- 插件/扩展系统：目前没有计划 —— Ropy 专注于简洁和小体积。
-- 云同步：目前不支持。
-- 完整的命令行历史管理：Ropy 主要提供 GUI；Linux 下的 `ropy --show` 用于打开图形窗口。
+- 不记录来源应用：系统剪贴板不会暴露复制条目的原始应用程序。
+- 无插件或扩展系统计划：Ropy 专注于简洁和小体积。
+- 暂不支持云同步。
+- 以 GUI 为主，不提供完整的命令行历史管理（Linux 下的 `ropy --show` 用于打开窗口）。
 
 ## 致谢
 
-- 灵感来自其他剪贴板管理器，如 Ditto、Maccy 和 CopyQ。
-- 感谢 Rust 社区以及 Ropy 使用的所有上游项目：[GPUI Kit](https://github.com/longbridge/gpui-kit)、[clipkit](https://github.com/weihyo/clipkit)、[redb](https://github.com/cberner/redb) 以及其他依赖项目。
+- 灵感来自 Ditto、Maccy 和 CopyQ 等剪贴板管理器。
+- 感谢 Rust 社区及 Ropy 使用的上游项目：[GPUI Kit](https://github.com/longbridge/gpui-kit)、[clipkit](https://github.com/weihyo/clipkit)、[redb](https://github.com/cberner/redb) 等。
 
 ## Star 历史
 
