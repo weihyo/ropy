@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.8.0-beta] - 2026-12-18
+
 ### Improvements
 
 - Replace the system tray icon with a minimalist vector Ropy dog-eared note icon (soft-framed monochrome template on macOS and teal/cream badge rasterized per DPI on Windows and Linux), add a Show Ropy entry and separator to the tray menu, preserve tray identity across platforms, and tear down the tray icon cleanly on quit.
