@@ -1302,6 +1302,10 @@ fn test_board_controls_expose_localized_accessible_names(cx: &mut TestAppContext
                 t!("update_include_prerelease", locale = "en"),
             ),
             (
+                "max-storage-info-button",
+                t!("settings_max_storage_info", locale = "en"),
+            ),
+            (
                 "max-storage-input",
                 t!("settings_max_storage", locale = "en"),
             ),
@@ -1585,6 +1589,139 @@ fn test_settings_keyboard_reveals_limit_and_preserves_invalid_edit(cx: &mut Test
     })
     .unwrap();
     cx.run_until_parked();
+    assert_eq!(
+        Settings::load_from_dir(directory.path())
+            .unwrap()
+            .storage
+            .max_storage_records,
+        80
+    );
+}
+
+#[gpui_kit::test]
+fn test_settings_storage_info_popover_toggles_and_escapes_cleanly(cx: &mut TestAppContext) {
+    let (handle, board, _) = open_board(cx, vec![]);
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(550.)),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("settings-button", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("max-storage-info-content").is_none());
+        focus_control(window, cx, "max-storage-info-button");
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let help = t!("settings_storage_help", locale = "en");
+        window.press("enter", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let content = window.find("max-storage-info-content");
+        assert!(content.visible());
+        assert_eq!(content.label(), Some(help.as_ref()));
+        let viewport = window.viewport_size();
+        let popup = content.bounds();
+        let input = window.find("max-storage-input").bounds();
+        assert!(
+            popup.left() >= gpui_kit::px(0.)
+                && popup.right() <= viewport.width
+                && popup.top() >= gpui_kit::px(0.)
+                && popup.bottom() <= viewport.height,
+            "info popover {popup:?} must fit within {viewport:?}"
+        );
+        assert!(
+            popup.bottom() <= input.top(),
+            "info popover {popup:?} must not cover input {input:?}"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("max-storage-info-content").is_none());
+        assert_eq!(board.read(cx).active_panel, ActivePanel::Settings);
+
+        window.click("max-storage-info-button", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.find("max-storage-info-content").visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("max-storage-info-content").is_none());
+        assert_eq!(board.read(cx).active_panel, ActivePanel::Settings);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(board.read(cx).active_panel, ActivePanel::ClipboardList);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_settings_storage_trim_warning_shows_only_when_lowering_limit(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("config.toml");
+    let (handle, _, _) = open_board(cx, vec![]);
+    cx.update(|cx| {
+        cx.set_global(GlobalSettings::at_path(
+            Settings::default(),
+            Some(file.clone()),
+        ));
+    });
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(400.)),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("settings-button", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("max-storage-trim-warning").is_none());
+        focus_control(window, cx, "max-storage-input");
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("300", cx);
+        window.render_frame(cx);
+        assert_ne!(
+            window.find("max-storage-save-button").disabled(),
+            Some(true)
+        );
+        assert!(window.try_find("max-storage-trim-warning").is_none());
+
+        window.press("secondary-a", cx);
+        window.input("800000", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("max-storage-trim-warning").is_none());
+
+        window.press("secondary-a", cx);
+        window.input("80", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let warning_text = t!("settings_storage_trim_warning", locale = "en");
+        let warning = window.find("max-storage-trim-warning");
+        let body = window.find("settings-content").bounds();
+        assert!(warning.visible());
+        assert_eq!(warning.label(), Some(warning_text.as_ref()));
+        assert!(
+            warning.bounds().bottom() <= body.bottom(),
+            "trim warning {:?} outside {body:?}",
+            warning.bounds()
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("max-storage-trim-warning").is_none());
+    })
+    .unwrap();
     assert_eq!(
         Settings::load_from_dir(directory.path())
             .unwrap()

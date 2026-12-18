@@ -11,10 +11,21 @@ use crate::gui::settings::GlobalSettings;
 pub(in crate::gui) enum LimitEdit {
     Unchanged,
     Invalid { min: usize, max: usize },
-    Changed(usize),
+    Changed { value: usize, lowers_limit: bool },
 }
 
 impl LimitEdit {
+    pub(in crate::gui) const fn shows_feedback(&self) -> bool {
+        matches!(
+            self,
+            Self::Invalid { .. }
+                | Self::Changed {
+                    lowers_limit: true,
+                    ..
+                }
+        )
+    }
+
     fn validate(input: &str, current: usize) -> Self {
         let input = input.trim();
         if input.is_empty() {
@@ -23,7 +34,10 @@ impl LimitEdit {
         let range = StorageSettings::STORAGE_RANGE;
         match input.parse::<usize>() {
             Ok(value) if value == current => Self::Unchanged,
-            Ok(value) if range.contains(&value) => Self::Changed(value),
+            Ok(value) if range.contains(&value) => Self::Changed {
+                value,
+                lowers_limit: value < current,
+            },
             _ => Self::Invalid {
                 min: *range.start(),
                 max: *range.end(),
@@ -49,7 +63,7 @@ impl RopyBoard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let LimitEdit::Changed(value) = self.storage_edit(cx) else {
+        let LimitEdit::Changed { value, .. } = self.storage_edit(cx) else {
             return;
         };
         if let Err(message) = Self::persist_settings_update(cx, |settings| {
@@ -89,7 +103,23 @@ mod tests {
                 }
             );
         }
-        assert_eq!(LimitEdit::validate(" 1 ", 200), Changed(1));
-        assert_eq!(LimitEdit::validate("100000", 200), Changed(100_000));
+        assert_eq!(
+            LimitEdit::validate(" 1 ", 200),
+            Changed {
+                value: 1,
+                lowers_limit: true,
+            }
+        );
+        assert!(LimitEdit::validate(" 1 ", 200).shows_feedback());
+        assert_eq!(
+            LimitEdit::validate("100000", 200),
+            Changed {
+                value: 100_000,
+                lowers_limit: false,
+            }
+        );
+        assert!(!LimitEdit::validate("100000", 200).shows_feedback());
+        assert!(!LimitEdit::validate("200", 200).shows_feedback());
+        assert!(LimitEdit::validate("0", 200).shows_feedback());
     }
 }

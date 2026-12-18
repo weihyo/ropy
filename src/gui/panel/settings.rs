@@ -1,11 +1,13 @@
 use gpui_kit::{
-    Context,
+    Anchor, Context, StatefulInteractiveElement,
+    base::TestSupportExt,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable, StyledExt,
+        ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
         button::{Button, ButtonVariants},
         form::field,
         h_flex,
         input::{Input, InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton},
+        popover::Popover,
         select::Select,
         separator::Separator,
         slider::Slider,
@@ -326,13 +328,22 @@ fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> imp
 
 fn render_limit_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let label = t!("settings_max_storage");
+    let info_label = t!("settings_max_storage_info");
     let save_label = t!("settings_max_storage_save");
     let edit = board.storage_edit(cx);
-    let can_save = matches!(edit, LimitEdit::Changed(_));
+    let can_save = matches!(edit, LimitEdit::Changed { .. });
     let error = match edit {
         LimitEdit::Invalid { min, max } => Some(t!("settings_limit_range", min = min, max = max)),
-        LimitEdit::Unchanged | LimitEdit::Changed(_) => None,
+        LimitEdit::Unchanged | LimitEdit::Changed { .. } => None,
     };
+    let trim_warning = matches!(
+        edit,
+        LimitEdit::Changed {
+            lowers_limit: true,
+            ..
+        }
+    )
+    .then(|| t!("settings_storage_trim_warning"));
     let save = InputGroupButton::new("max-storage-save-button")
         .icon(Icon::empty().path("icons/check.svg"))
         .accessibility_label(save_label.clone())
@@ -344,16 +355,39 @@ fn render_limit_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl Into
             board.save_storage_limit(window, cx);
         }));
     let input = &board.settings_editor.settings_max_storage_input;
+    let info = Popover::new(("max-storage-info-popover", input.entity_id()))
+        .anchor(Anchor::BottomCenter)
+        .trigger(
+            Button::new("max-storage-info-button")
+                .xsmall()
+                .ghost()
+                .icon(Icon::empty().path("icons/info.svg"))
+                .text_color(cx.theme().muted_foreground)
+                .accessibility_label(info_label),
+        )
+        .content(|_, _, cx| {
+            let help = t!("settings_storage_help");
+            div()
+                .id("max-storage-info-content")
+                .test_support()
+                .aria_label(help.clone())
+                .w(rems(16.))
+                .text_xs()
+                .text_color(cx.theme().popover_foreground)
+                .child(help)
+        });
+    let label_row = h_flex()
+        .items_center()
+        .gap_1()
+        .min_w_0()
+        .child(div().min_w_0().child(label.clone()))
+        .child(div().flex_shrink_0().child(info));
     let control = InputGroup::new(("limit", input.entity_id()))
         .w_32()
         .small()
         .invalid(error.is_some())
         .when_some(error.clone(), InputGroup::aria_label)
-        .input(
-            Input::new(input)
-                .id("max-storage-input")
-                .aria_label(label.clone()),
-        )
+        .input(Input::new(input).id("max-storage-input").aria_label(label))
         .addon(
             InputGroupAddon::new("actions")
                 .align(InputGroupAddonAlignment::InlineEnd)
@@ -362,18 +396,29 @@ fn render_limit_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl Into
 
     let row = field()
         .label_indent(false)
-        .child(settings_row(label, control, cx))
-        .when_some(error, |field, message| field.pb_2().error(message));
-    v_flex()
-        .id(("field", input.entity_id()))
-        .gap_1()
-        .child(row)
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("settings_storage_help")),
-        )
+        .child(settings_row(label_row, control, cx))
+        .when_some(error, |field, message| field.pb_2().error(message))
+        .when_some(trim_warning, |field, message| {
+            field.pb_2().description_fn(move |_, cx| {
+                h_flex()
+                    .id("max-storage-trim-warning")
+                    .test_support()
+                    .aria_label(message.clone())
+                    .items_start()
+                    .min_w_0()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .xsmall()
+                            .mt_0p5()
+                            .flex_shrink_0(),
+                    )
+                    .child(div().min_w_0().child(message.clone()))
+            })
+        });
+    div().id(("field", input.entity_id())).child(row)
 }
 
 fn render_autostart_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {

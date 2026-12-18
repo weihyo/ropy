@@ -8,7 +8,7 @@ use gpui_kit::{
     },
 };
 
-use super::{LimitEdit, RopyBoard};
+use super::RopyBoard;
 use crate::config::{LayoutMode, language_id::Language};
 
 pub(in crate::gui) mod theme;
@@ -195,8 +195,8 @@ impl SettingsEditor {
             window,
             |board, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change | InputEvent::Focus => {
-                    // Tab reveals the input, but not the error below it.
-                    if matches!(board.storage_edit(cx), LimitEdit::Invalid { .. }) {
+                    // Tab reveals the input, but not validation or trim feedback below it.
+                    if board.storage_edit(cx).shows_feedback() {
                         board
                             .settings_editor
                             .scroll

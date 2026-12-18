@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+- Move the storage-limit explanation in Settings into an info popover next to the label, and show an inline deletion notice only when entering a lower limit.
+
 ## [0.8.0-beta] - 2026-12-18
 
 ### Improvements
