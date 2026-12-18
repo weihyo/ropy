@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.png" alt="Ropy Logo" width="20%"></p>
+<p align="center"><img src="assets/logo.svg" alt="Ropy Logo" width="20%"></p>
 
 <h2 align="center"><em><strong>R</strong>opy <strong>O</strong>rganizes <strong>P</strong>revious <strong>Y</strong>anks</em></h2>
 

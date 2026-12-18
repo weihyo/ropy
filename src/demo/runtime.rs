@@ -22,6 +22,7 @@ use crate::{
         self, Assets,
         app::OpenedPopup,
         board::{RopyBoard, bind_application_keys},
+        icons::{BRAND_LOGO_PATH, SvgRenderError, render_svg_rgba},
         repository::GlobalRepository,
         settings::GlobalSettings,
         theme::{ThemeCatalog, ThemeId},
@@ -45,12 +46,12 @@ pub(super) enum DemoError {
     Timestamp,
     #[error("missing bundled logo")]
     Logo,
+    #[error("demo logo render: {0}")]
+    LogoRender(#[from] SvgRenderError),
     #[error("demo profile: {0}")]
     Io(#[from] std::io::Error),
     #[error("demo settings: {0}")]
     Settings(#[from] ropy_core::config::settings::SettingsError),
-    #[error("demo image: {0}")]
-    Image(#[from] image::ImageError),
     #[error("demo thumbnail: {0}")]
     Encode(#[from] ImageSaveError),
     #[error("demo repository: {0}")]
@@ -195,9 +196,12 @@ fn seed(
     )?;
     repo.toggle_favorite(rich.id)?;
 
-    let logo = Assets::get("logo.png").ok_or(DemoError::Logo)?;
-    let image = image::load_from_memory(&logo.data)?;
-    let pending = PendingImage::encode(&image, seahash::hash(&logo.data), repo.images_dir())?;
+    let logo = Assets::get(BRAND_LOGO_PATH).ok_or(DemoError::Logo)?;
+    let (rgba, width, height) = render_svg_rgba(logo, 256)?;
+    let image = image::RgbaImage::from_raw(width, height, rgba)
+        .map(image::DynamicImage::ImageRgba8)
+        .ok_or(DemoError::Logo)?;
+    let pending = PendingImage::encode(&image, seahash::hash(logo), repo.images_dir())?;
     let saved = repo.save_pending_image_at(pending, earlier(3))?;
 
     // Two files keep the displayed list independent of the temporary directory.

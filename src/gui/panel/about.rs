@@ -2,7 +2,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     Context, ImageSource, Resource,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable,
+        ActiveTheme, Disableable, Icon, IconName, Sizable,
         button::{Button, ButtonVariants},
         h_flex, v_flex,
     },
@@ -14,6 +14,7 @@ use rust_i18n::t;
 use crate::{
     gui::{
         board::RopyBoard,
+        icons::{BRAND_LOGO_PATH, CustomIcon},
         panel::common::{panel_back_button, panel_header_with_back, panel_scroll},
     },
     updater::models::UpdateStatus,
@@ -77,11 +78,13 @@ pub(crate) fn render_about_content(
                     .gap_3()
                     // Logo
                     .child(
-                        img(ImageSource::Resource(Resource::Embedded("logo.png".into())))
-                            .id("about-logo")
-                            .test_support()
-                            .size_20()
-                            .rounded_md(),
+                        img(ImageSource::Resource(Resource::Embedded(
+                            BRAND_LOGO_PATH.into(),
+                        )))
+                        .id("about-logo")
+                        .test_support()
+                        .size_20()
+                        .rounded_md(),
                     )
                     // Version text
                     .child(
@@ -121,14 +124,14 @@ pub(crate) fn render_about_content(
                             .gap_2()
                             .child(render_social_link_button(
                                 "github-button",
-                                Icon::empty().path("icons/github.svg").size_8(),
+                                Icon::new(IconName::Github),
                                 t!("about_github_tooltip").into_owned(),
                                 GITHUB_URL,
                                 crate::demo::active(cx),
                             ))
                             .child(render_social_link_button(
                                 "xiaohongshu-button",
-                                Icon::empty().path("icons/xiaohongshu.svg").size_8(),
+                                Icon::new(CustomIcon::Xiaohongshu),
                                 t!("about_xiaohongshu_tooltip").into_owned(),
                                 XIAOHONGSHU_URL,
                                 crate::demo::active(cx),

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_ICON = REPO_ROOT / "assets" / "logo.png"
+DEFAULT_ICON = REPO_ROOT / "assets" / "logo.svg"
 DEFAULT_DESKTOP = REPO_ROOT / "packaging" / "aur" / "ropy-bin" / "ropy.desktop"
 STABLE_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA256_DIGEST_RE = re.compile(r"sha256:([0-9a-f]{64})")
@@ -67,7 +67,7 @@ optdepends=('xdg-desktop-portal: desktop-approved global shortcuts (requires a c
 provides=("ropy=$pkgver")
 conflicts=('ropy')
 options=('!strip' '!debug')
-source=("ropy-$pkgver.png::$url/raw/refs/tags/$pkgver/assets/logo.png"
+source=("ropy-$pkgver.svg::$url/raw/refs/tags/$pkgver/assets/logo.svg"
         'ropy.desktop')
 source_x86_64=("ropy-$pkgver-x86_64.tar.xz::$url/releases/download/$pkgver/ropy-x86_64-unknown-linux-gnu.tar.xz")
 sha256sums=('{icon_sha256}'
@@ -79,7 +79,7 @@ package() {{
     install -Dm755 "$release_dir/ropy" "$pkgdir/usr/bin/ropy"
     install -Dm644 "$release_dir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 "$srcdir/ropy.desktop" "$pkgdir/usr/share/applications/ropy.desktop"
-    install -Dm644 "$srcdir/ropy-$pkgver.png" "$pkgdir/usr/share/pixmaps/ropy.png"
+    install -Dm644 "$srcdir/ropy-$pkgver.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/ropy.svg"
 }}
 """
 

@@ -12,7 +12,6 @@ use gpui_kit::{
     component::{Colorize, Root, ThemeMode as ComponentThemeMode, theme::Theme},
     rgb,
 };
-use rust_embed::RustEmbed;
 
 use crate::{
     clipboard::CopyTracker,
@@ -20,6 +19,7 @@ use crate::{
         SharedRecords,
         board::RopyBoard,
         constants::default_window_size,
+        icons::{CUSTOM_ASSETS, ExtraLucideAssets},
         settings::GlobalSettings,
         surface_with_opacity,
         theme::{ThemeDefinition, ThemeId, ThemeMode},
@@ -31,22 +31,42 @@ pub(crate) const MAIN_WINDOW_TITLE: &str = "Ropy";
 #[cfg(target_os = "linux")]
 impl gpui_kit::Global for crate::linux::hyprland::PopupRules {}
 
-#[derive(RustEmbed)]
-#[folder = "assets"]
-#[exclude = "locales/*"]
+/// Application asset source combining explicit custom assets, selectively
+/// bundled Lucide icons, and GPUI Kit's default component icon bundle.
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Assets;
+
+impl Assets {
+    /// Return raw bytes for an explicit Ropy-specific embedded asset.
+    pub(crate) fn get(path: &str) -> Option<&'static [u8]> {
+        CUSTOM_ASSETS
+            .iter()
+            .find_map(|&(asset_path, data)| (asset_path == path).then_some(data))
+    }
+}
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
-        Ok(Self::get(path)
-            .or_else(|| gpui_kit::assets::Assets::get(path))
-            .map(|data| data.data))
+        if let Some(data) = Self::get(path) {
+            return Ok(Some(Cow::Borrowed(data)));
+        }
+        if let Some(data) = ExtraLucideAssets.load(path)? {
+            return Ok(Some(data));
+        }
+        Ok(gpui_kit::assets::Assets::get(path).map(|data| data.data))
     }
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
-        let mut paths: Vec<_> = Self::iter()
-            .chain(gpui_kit::assets::Assets::iter())
-            .filter_map(|p| p.starts_with(path).then(|| p.into()))
+        let mut paths: Vec<_> = CUSTOM_ASSETS
+            .iter()
+            .map(|&(asset_path, _)| asset_path)
+            .filter(|asset_path| asset_path.starts_with(path))
+            .map(Into::into)
+            .chain(ExtraLucideAssets.list(path)?)
+            .chain(
+                gpui_kit::assets::Assets::iter()
+                    .filter_map(|p| p.starts_with(path).then(|| p.into())),
+            )
             .collect();
         paths.sort();
         paths.dedup();
@@ -500,6 +520,87 @@ mod tests {
             Assets
                 .list("icons/")
                 .is_ok_and(|paths| paths.iter().any(|p| p == path))
+        );
+    }
+
+    #[test]
+    fn test_extra_and_custom_icons_load_without_shadowing_or_orphans() {
+        use std::{collections::BTreeSet, path::Path};
+
+        use gpui_kit::component::IconNamed;
+
+        use crate::gui::icons::{
+            BRAND_LOGO_PATH, CUSTOM_ASSETS, ExtraIcon, ExtraLucideAssets, render_svg_rgba,
+        };
+
+        let listed: BTreeSet<String> = Assets
+            .list("icons/")
+            .map_or_default(|paths| paths.into_iter().map(String::from).collect());
+
+        for icon in ExtraIcon::ALL {
+            let path = icon.path();
+            assert_matches!(Assets.load(path.as_ref()), Ok(Some(_)), "missing {path}");
+            assert!(
+                listed.contains(path.as_ref()),
+                "extra icon {path} missing from list"
+            );
+        }
+
+        for &(path, bytes) in CUSTOM_ASSETS {
+            assert_matches!(Assets.load(path), Ok(Some(_)), "missing custom {path}");
+            assert!(
+                gpui_kit::assets::Assets::get(path).is_none(),
+                "custom asset {path} must not shadow gpui_kit::assets::Assets"
+            );
+            assert_matches!(
+                ExtraLucideAssets.load(path),
+                Ok(None),
+                "custom asset {path} must not shadow ExtraLucideAssets"
+            );
+            if Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+            {
+                let rendered = render_svg_rgba(bytes, 32);
+                assert!(rendered.is_ok(), "{path} failed to rasterize: {rendered:?}");
+            }
+        }
+
+        assert!(Assets::get(BRAND_LOGO_PATH).is_some());
+
+        // Guard against stale or unreferenced graphic files left in `assets/`.
+        let assets_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let graphic_exts = ["svg", "png", "ico", "icns", "jpg", "jpeg", "webp"];
+        let mut on_disk = BTreeSet::new();
+        let mut stack = vec![assets_root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if path.file_name().and_then(|n| n.to_str()) != Some("locales") {
+                        stack.push(path);
+                    }
+                    continue;
+                }
+                let is_graphic = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| graphic_exts.contains(&ext.to_ascii_lowercase().as_str()));
+                if is_graphic && let Ok(rel) = path.strip_prefix(&assets_root) {
+                    on_disk.insert(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let expected: BTreeSet<String> = CUSTOM_ASSETS
+            .iter()
+            .map(|&(path, _)| path.to_owned())
+            .collect();
+        assert_eq!(
+            on_disk, expected,
+            "graphic assets on disk must match CUSTOM_ASSETS exactly"
         );
     }
 

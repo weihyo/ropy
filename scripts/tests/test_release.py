@@ -53,6 +53,28 @@ class ReleaseTests(unittest.TestCase):
         self.bin.mkdir()
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
         self.command("python3", f'exec "{sys.executable}" "$@"\n')
+        (self.work / "assets").mkdir()
+        (self.work / "assets/logo.svg").write_text("<svg/>")
+        self.command("swift", '''
+cat >/dev/null
+shift
+printf '%s' "$2" > iconset-path
+mkdir -p "$2"
+: > "$2/icon_16x16.png"
+''')
+        self.command("iconutil", '''
+out=""
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "-o" ]]; then
+        out="$2"
+        shift 2
+    else
+        shift
+    fi
+done
+mkdir -p "$(dirname "$out")"
+printf 'icns' > "$out"
+''')
 
     def require_xz(self):
         real_xz = shutil.which("xz")
@@ -314,6 +336,8 @@ cp "$stage/Ropy.app/binary" "${@: -1}"
                 self.assertEqual(
                     (self.work / f"target/distrib/ropy-{target}.dmg").read_text(), target
                 )
+                self.assertEqual((self.work / "target/bundle/Ropy.icns").read_text(), "icns")
+                self.assertFalse(Path((self.work / "iconset-path").read_text()).exists())
                 self.assertFalse(Path((self.work / "stage-path").read_text()).exists())
 
     def test_bundle_update_archive_contains_complete_application_and_checksum(self):

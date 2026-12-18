@@ -22,6 +22,7 @@ use rust_i18n::t;
 
 use crate::gui::{
     board::{LimitEdit, RopyBoard, filtering::ClearConfirmAction},
+    icons::ExtraIcon,
     panel::common::{panel_back_button, panel_header_with_back, tracked_panel_scroll},
     settings::GlobalSettings,
 };
@@ -284,7 +285,7 @@ fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> imp
                 .disabled(crate::demo::active(cx))
                 .xsmall()
                 .compact()
-                .icon(Icon::empty().path("icons/hotkey-record.svg"))
+                .icon(ExtraIcon::HotkeyRecord)
                 .accessibility_label(record_tooltip.clone())
                 .tooltip(record_tooltip)
                 .on_click(cx.listener(|board, _, window, cx| {
@@ -302,7 +303,7 @@ fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> imp
             save_button
                 .xsmall()
                 .compact()
-                .icon(Icon::empty().path("icons/check.svg"))
+                .icon(IconName::Check)
                 .disabled(crate::demo::active(cx) || hotkey.saving || hotkey.recording || !is_dirty)
                 .loading(hotkey.saving)
                 .accessibility_label(t!("settings_hotkey_save"))
@@ -343,7 +344,7 @@ fn render_limit_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl Into
     )
     .then(|| t!("settings_storage_trim_warning"));
     let save = InputGroupButton::new("max-storage-save-button")
-        .icon(Icon::empty().path("icons/check.svg"))
+        .icon(IconName::Check)
         .accessibility_label(save_label.clone())
         .tooltip(save_label)
         .ghost()
@@ -359,7 +360,7 @@ fn render_limit_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl Into
             Button::new("max-storage-info-button")
                 .xsmall()
                 .ghost()
-                .icon(Icon::empty().path("icons/info.svg"))
+                .icon(IconName::Info)
                 .text_color(cx.theme().muted_foreground)
                 .accessibility_label(info_label),
         )

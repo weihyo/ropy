@@ -38,7 +38,7 @@ use super::{
 };
 use crate::{
     config::LayoutMode,
-    gui::{SharedRecords, settings::GlobalSettings},
+    gui::{SharedRecords, icons::ExtraIcon, settings::GlobalSettings},
     repository::{ClipboardRecord, ContentType, assets::thumb_path_for},
     utils::read_or_recover,
 };
@@ -158,7 +158,7 @@ fn render_file_record(
         .into_any_element()
 }
 
-fn render_content_type_badge(cx: &App, icon: &'static str) -> Tag {
+fn render_content_type_badge(cx: &App, icon: Icon) -> Tag {
     let accent = cx.theme().accent;
     Tag::new()
         .small()
@@ -167,15 +167,15 @@ fn render_content_type_badge(cx: &App, icon: &'static str) -> Tag {
             foreground: cx.theme().accent_foreground,
             border: accent,
         })
-        .child(Icon::empty().path(icon).size_3())
+        .child(icon.size_3())
 }
 
 fn render_rich_text_badge(cx: &App) -> Tag {
-    render_content_type_badge(cx, "icons/filter-text.svg")
+    render_content_type_badge(cx, Icon::new(IconName::FileText))
 }
 
 fn render_file_badge(cx: &App) -> Tag {
-    render_content_type_badge(cx, "icons/filter-files.svg")
+    render_content_type_badge(cx, Icon::new(ExtraIcon::FilterFiles))
 }
 
 struct RenderContext<'a> {
@@ -419,7 +419,11 @@ fn render_record_actions(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
     let view = ctx.state.view.clone();
     let favorite_button = button(
         "favorite-btn",
-        Icon::empty().path("icons/filter-star.svg"),
+        Icon::new(if favorite {
+            IconName::StarFill
+        } else {
+            IconName::Star
+        }),
         if favorite {
             &labels.remove_favorite
         } else {
@@ -437,7 +441,7 @@ fn render_record_actions(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
     let view = ctx.state.view.clone();
     let pin_button = button(
         "pin-btn",
-        Icon::empty().path("icons/record-pin.svg"),
+        Icon::new(ExtraIcon::RecordPin),
         if pinned { &labels.unpin } else { &labels.pin },
     )
     .custom(action_style)
@@ -449,18 +453,22 @@ fn render_record_actions(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
 
     let view = ctx.state.view.clone();
     let danger = cx.theme().danger;
-    let delete_button = button("delete-btn", Icon::new(IconName::Close), &labels.delete)
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .foreground(danger)
-                .hover(danger.opacity(0.12))
-                .active(danger.opacity(0.20)),
-        )
-        .on_click(move |_, window, cx| {
-            let _ = view.update(cx, |this, cx| {
-                this.request_delete_record(record_id, window, cx)
-            });
+    let delete_button = button(
+        "delete-btn",
+        Icon::new(ExtraIcon::RecordDelete),
+        &labels.delete,
+    )
+    .custom(
+        ButtonCustomVariant::new(cx)
+            .foreground(danger)
+            .hover(danger.opacity(0.12))
+            .active(danger.opacity(0.20)),
+    )
+    .on_click(move |_, window, cx| {
+        let _ = view.update(cx, |this, cx| {
+            this.request_delete_record(record_id, window, cx)
         });
+    });
 
     if compact {
         h_flex()

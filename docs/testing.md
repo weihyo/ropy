@@ -20,7 +20,7 @@ The full gate formats locally, checks resources, Markdown links and script tests
 
 CI uses the same script without modifying files:
 
-- `./scripts/precheck.sh --check --light` verifies Rust formatting, i18n, icons, themes, Markdown links and anchors, the vendored GPUI Kit skill snapshots and script tests before compilation.
+- `./scripts/precheck.sh --check --light` verifies Rust formatting, i18n, themes, Markdown links and anchors, the vendored GPUI Kit skill snapshots and script tests before compilation.
 - `./scripts/precheck.sh --check --rust` runs core dependency-boundary checks (`check_core_dependencies.py`), Clippy, tests, the isolated Linux tray regression and documentation checks.
 - `./scripts/precheck.sh --check --clippy` or `make clippy` runs only Clippy. It checks every workspace target with default features first, then with all features. Both runs deny warnings. Enabling Demo and Driver can hide unused code in the default build.
 - `./scripts/precheck.sh --check` runs both phases for local CI reproduction.

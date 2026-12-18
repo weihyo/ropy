@@ -21,7 +21,7 @@ class AurTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             archive = tmp / "ropy-x86_64-unknown-linux-gnu.tar.xz"
-            icon = tmp / "logo.png"
+            icon = tmp / "logo.svg"
             desktop = tmp / "ropy.desktop"
             archive_bytes = b"archive-bytes"
             icon_bytes = b"icon-bytes"
@@ -44,6 +44,8 @@ class AurTests(unittest.TestCase):
                 pkgbuild,
             )
             self.assertIn(f"sha256sums_x86_64=('{archive_sha}')\n", pkgbuild)
+            self.assertIn("assets/logo.svg", pkgbuild)
+            self.assertIn("/usr/share/icons/hicolor/scalable/apps/ropy.svg", pkgbuild)
             self.assertNotIn("SKIP", pkgbuild)
 
     def test_prerelease_and_injected_versions_fail(self):
@@ -74,7 +76,7 @@ class AurTests(unittest.TestCase):
     def test_release_uses_published_digest_and_resolves_pkgrel(self):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
-            icon = tmp / "logo.png"
+            icon = tmp / "logo.svg"
             desktop = tmp / "ropy.desktop"
             icon_bytes = b"icon-v1"
             desktop_bytes = b"desktop-v1"

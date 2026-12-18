@@ -33,7 +33,7 @@ tray-icon = { version = "0.27.0", default-features = false }
 raw-window-handle = "0.6.2"
 async-channel = "2.5.0"
 rust-i18n = "4.2.4"
-rust-embed = { version = "8.14.0", features = ["include-exclude"] }
+rust-embed = "8.14.0"
 seahash.workspace = true
 sha2 = { version = "0.11.3", default-features = false }
 semver = "1.0.28"
@@ -89,6 +89,7 @@ xz2 = { version = "0.1.7", features = ["static"] }
 # Target-specific build dependencies are selected for the build-script host.
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winres = "0.1.12"
+resvg = { version = "0.49.0", default-features = false }
 image = { version = "0.25.10", default-features = false, features = [
     "ico",
     "png",
@@ -191,7 +192,7 @@ pre-release-hook = ["bash", "scripts/release_prepare.sh"]
 [package.metadata.bundle]
 name = "Ropy"
 identifier = "com.ropy.app"
-icon = ["assets/logo.png"]
+icon = ["target/bundle/Ropy.icns"]
 
 [package.metadata.bundle.macos]
 minimum_system_version = "10.15"

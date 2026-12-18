@@ -67,7 +67,7 @@ When updating dependencies or packaging metadata (`depends` in `scripts/generate
 
 For manual AUR updates or recovery:
 
-1. Confirm that the new GitHub Release contains the x86_64 Linux archive and the tagged source contains `assets/logo.png`.
+1. Confirm that the new GitHub Release contains the x86_64 Linux archive and the tagged source contains `assets/logo.svg`.
 2. Regenerate `PKGBUILD` locally with `scripts/generate_aur_pkgbuild.py` (or clone `ssh://aur@aur.archlinux.org/ropy-bin.git` and update `pkgver`, `pkgrel`, and checksums; never use `SKIP`).
 3. Build and validate the package on Arch Linux, including the installed desktop behavior, and regenerate `.SRCINFO` with `makepkg --printsrcinfo > .SRCINFO`.
 4. Review, commit, and push `PKGBUILD`, `.SRCINFO`, and `ropy.desktop` to the AUR repository.

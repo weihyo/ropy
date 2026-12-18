@@ -302,8 +302,8 @@ fn test_promo_arguments_valid_capture_accepted(#[case] theme: &str, #[case] lang
 #[gpui_kit::test]
 fn test_promo_readiness_after_image_load_and_render_writes_child_pid(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
-    let logo = temp.path().join("logo.png");
-    std::fs::write(&logo, Assets::get("logo.png").unwrap().data).unwrap();
+    let logo = temp.path().join(LOGO);
+    std::fs::write(&logo, Assets::get(LOGO).unwrap()).unwrap();
     let ready = temp.path().join("ready");
     let failure = CaptureFailure::default();
     let window = cx.add_empty_window();

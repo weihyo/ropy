@@ -12,6 +12,7 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use super::RopyBoard;
+use crate::gui::icons::ExtraIcon;
 pub(crate) use ropy_core::search::{ContentFilter, SearchOptions, filter_records_by_query};
 
 /// Cycle to the adjacent `ContentFilter` in display order.
@@ -94,7 +95,7 @@ fn render_search_field(
                 .min_w_0()
                 .px_1()
                 .py_1()
-                .prefix(Icon::empty().path("icons/search.svg").size_4())
+                .prefix(Icon::new(IconName::Search).size_4())
                 .suffix(
                     h_flex()
                         .key_context("RopyCommand")
@@ -157,29 +158,34 @@ fn render_filter_buttons(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl
         .child(content_filter(
             ContentFilter::Text,
             "filter-text-btn",
-            Icon::empty().path("icons/filter-text.svg"),
+            Icon::new(ExtraIcon::FilterText),
             t!("filter_text"),
         ))
         .child(content_filter(
             ContentFilter::Image,
             "filter-image-btn",
-            Icon::empty().path("icons/filter-image.svg"),
+            Icon::new(ExtraIcon::FilterImage),
             t!("filter_image"),
         ))
         .child(content_filter(
             ContentFilter::Files,
             "filter-files-btn",
-            Icon::empty().path("icons/filter-files.svg"),
+            Icon::new(ExtraIcon::FilterFiles),
             t!("filter_files"),
         ))
 }
 
 fn render_favorites_button(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+    let favorites_only = board.filter_state.favorites_only;
     search_capsule(cx).key_context("RopyCommand").child(
         filter_button(
             "filter-favorites-btn",
-            Icon::empty().path("icons/filter-star.svg"),
-            board.filter_state.favorites_only,
+            Icon::new(if favorites_only {
+                IconName::StarFill
+            } else {
+                IconName::Star
+            }),
+            favorites_only,
             t!("filter_favorites"),
             cx,
         )

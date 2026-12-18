@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use gpui_kit::{
-    App, AppContext, BorrowAppContext, DevicePixels, Global, ReadGlobal, SvgRenderer, SvgSize, size,
-};
+use gpui_kit::{App, AppContext, BorrowAppContext, Global, ReadGlobal};
 use rust_i18n::t;
 use thiserror::Error;
 use tray_icon::{
@@ -10,6 +8,11 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
+#[cfg(any(test, not(target_os = "macos")))]
+use super::icons::TRAY_COLOR_PATH;
+#[cfg(target_os = "macos")]
+use super::icons::TRAY_MONO_PATH;
+use super::icons::{SvgRenderError, render_svg_rgba};
 use crate::constants::APP_NAME;
 
 /// Stable tray icon identity across restarts and platform panels.
@@ -43,7 +46,7 @@ enum TrayError {
     #[error("embedded tray icon asset {0} is missing")]
     MissingIconAsset(&'static str),
     #[error("failed to render tray icon SVG: {0}")]
-    RenderIcon(String),
+    RenderIcon(#[from] SvgRenderError),
     #[error("failed to create tray icon: {0}")]
     InvalidIcon(#[from] tray_icon::BadIcon),
     #[error("failed to build tray menu: {0}")]
@@ -149,9 +152,9 @@ fn init_tray() -> Result<TrayIcon, TrayError> {
 fn create_icon() -> Result<Icon, TrayError> {
     #[cfg(target_os = "macos")]
     {
-        let asset = super::app::Assets::get("icons/tray-mono.svg")
-            .ok_or(TrayError::MissingIconAsset("icons/tray-mono.svg"))?;
-        let (rgba, width, height) = render_tray_icon_rgba(&asset.data, TRAY_ICON_SIZE)?;
+        let bytes = super::app::Assets::get(TRAY_MONO_PATH)
+            .ok_or(TrayError::MissingIconAsset(TRAY_MONO_PATH))?;
+        let (rgba, width, height) = render_svg_rgba(bytes, TRAY_ICON_SIZE)?;
         Ok(Icon::from_rgba_with_scale(
             rgba,
             width,
@@ -162,13 +165,13 @@ fn create_icon() -> Result<Icon, TrayError> {
 
     #[cfg(not(target_os = "macos"))]
     {
-        let asset = super::app::Assets::get("icons/tray-color.svg")
-            .ok_or(TrayError::MissingIconAsset("icons/tray-color.svg"))?;
+        let bytes = super::app::Assets::get(TRAY_COLOR_PATH)
+            .ok_or(TrayError::MissingIconAsset(TRAY_COLOR_PATH))?;
         #[cfg(target_os = "windows")]
         let target_size = windows_tray_icon_size();
         #[cfg(not(target_os = "windows"))]
         let target_size = TRAY_ICON_SIZE;
-        let (rgba, width, height) = render_tray_icon_rgba(&asset.data, target_size)?;
+        let (rgba, width, height) = render_svg_rgba(bytes, target_size)?;
         Ok(Icon::from_rgba(rgba, width, height)?)
     }
 }
@@ -195,39 +198,6 @@ const fn resolve_windows_tray_icon_size(cx: i32, cy: i32) -> u32 {
     } else {
         size
     }
-}
-
-fn render_tray_icon_rgba(bytes: &[u8], target_size: u32) -> Result<(Vec<u8>, u32, u32), TrayError> {
-    if target_size == 0 {
-        return Err(TrayError::RenderIcon("icon size must be positive".into()));
-    }
-    let target_px = i32::try_from(target_size)
-        .map_err(|_| TrayError::RenderIcon(format!("icon size out of range: {target_size}")))?;
-    let renderer = SvgRenderer::new(Arc::new(()));
-    let parsed = renderer
-        .parse_svg(bytes)
-        .map_err(|error| TrayError::RenderIcon(error.to_string()))?;
-    let image = renderer
-        .render_parsed(
-            &parsed,
-            SvgSize::ExactSize(size(DevicePixels(target_px), DevicePixels(target_px))),
-        )
-        .map_err(|error| TrayError::RenderIcon(error.to_string()))?;
-    let rendered_size = image.size(0);
-    let width = u32::try_from(rendered_size.width.0)
-        .map_err(|_| TrayError::RenderIcon("rendered icon width was negative".into()))?;
-    let height = u32::try_from(rendered_size.height.0)
-        .map_err(|_| TrayError::RenderIcon("rendered icon height was negative".into()))?;
-    let bgra = image
-        .as_bytes(0)
-        .ok_or_else(|| TrayError::RenderIcon("rendered icon contained no frame".into()))?;
-    // `SvgRenderer::render_parsed` outputs unpremultiplied BGRA8; swap back to RGBA8 for `tray_icon`.
-    let mut rgba = bgra.to_vec();
-    for pixel in rgba.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-
-    Ok((rgba, width, height))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -486,11 +456,11 @@ mod tests {
         #[case] expected_size: u32,
         #[case] expect_monochrome_black: bool,
     ) {
-        let Some(asset) = crate::gui::app::Assets::get(asset_path) else {
+        let Some(bytes) = crate::gui::app::Assets::get(asset_path) else {
             panic!("embedded {asset_path} should exist");
         };
 
-        let result = render_tray_icon_rgba(&asset.data, expected_size);
+        let result = render_svg_rgba(bytes, expected_size);
 
         assert!(result.is_ok());
 
@@ -528,11 +498,11 @@ mod tests {
 
     #[test]
     fn test_render_tray_icon_rgba_rejects_invalid_svg_or_zero_size() {
-        assert!(render_tray_icon_rgba(b"not valid svg", 32).is_err());
-        let Some(asset) = crate::gui::app::Assets::get("icons/tray-color.svg") else {
+        assert!(render_svg_rgba(b"not valid svg", 32).is_err());
+        let Some(bytes) = crate::gui::app::Assets::get(TRAY_COLOR_PATH) else {
             panic!("embedded icons/tray-color.svg should exist");
         };
-        assert!(render_tray_icon_rgba(&asset.data, 0).is_err());
+        assert!(render_svg_rgba(bytes, 0).is_err());
     }
 
     #[rstest]

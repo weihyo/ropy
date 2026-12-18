@@ -30,7 +30,7 @@ use crate::{
     repository::{ClipboardRecord, ClipboardRepository, ContentType, errors::RepositoryError},
 };
 
-const LOGO: &str = "logo.png";
+const LOGO: &str = crate::gui::icons::BRAND_LOGO_PATH;
 
 #[cfg(all(feature = "driver", debug_assertions))]
 mod hero;
@@ -418,7 +418,7 @@ fn capture(
         _ => {
             let asset = Assets::get(LOGO)
                 .ok_or_else(|| PromoError::Logo("bundled logo is missing".into()))?;
-            std::fs::write(&logo, asset.data)?;
+            std::fs::write(&logo, asset)?;
             demo_records(&logo, &settings.language)?
         }
     };

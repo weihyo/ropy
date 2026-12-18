@@ -1,7 +1,7 @@
 use gpui_kit::{
     Context,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable,
+        ActiveTheme, Disableable, IconName, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         spinner::Spinner,
@@ -11,7 +11,7 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use super::{ActivePanel, RopyBoard};
-use crate::constants::APP_NAME;
+use crate::{constants::APP_NAME, gui::icons::ExtraIcon};
 
 pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let is_pinned = board.pinned;
@@ -56,7 +56,7 @@ pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                     }
                     .toggled(is_pinned)
                     .disabled(!can_toggle_window_pin)
-                    .icon(Icon::empty().path("icons/pin-to-top.svg"))
+                    .icon(ExtraIcon::WindowPin)
                     .accessibility_label(pin_tooltip.clone())
                     .tooltip(pin_tooltip)
                     .on_click(cx.listener(|this, _event, window, cx| {
@@ -70,7 +70,7 @@ pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                 .child(
                     Button::new("help-button")
                         .ghost()
-                        .icon(Icon::empty().path("icons/help.svg"))
+                        .icon(ExtraIcon::Help)
                         .accessibility_label(t!("help_title"))
                         .tooltip(t!("help_title"))
                         .on_click(cx.listener(|this, _click_event, window, cx| {
@@ -84,7 +84,7 @@ pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                 .child(
                     Button::new("about-button")
                         .ghost()
-                        .icon(Icon::empty().path("icons/info.svg"))
+                        .icon(IconName::Info)
                         .accessibility_label(t!("about_title"))
                         .tooltip(t!("about_title"))
                         .on_click(cx.listener(|this, _click_event, window, cx| {
@@ -98,7 +98,7 @@ pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                 .child(
                     Button::new("settings-button")
                         .ghost()
-                        .icon(Icon::empty().path("icons/settings.svg"))
+                        .icon(IconName::Settings)
                         .accessibility_label(t!("settings_button"))
                         .tooltip(t!("settings_button"))
                         .on_click(cx.listener(|this, _, window, cx| {

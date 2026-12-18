@@ -2,7 +2,7 @@ use gpui_kit::{
     Context, SharedString, StatefulInteractiveElement,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Disableable, Sizable, StyledExt,
+        ActiveTheme, Disableable, IconName, Sizable, StyledExt,
         button::{Button, ButtonVariants},
         h_flex,
         menu::{DropdownMenu, PopupMenuItem},
@@ -347,7 +347,7 @@ fn shortcut_menu(
     Button::new(SharedString::from(format!("shortcuts-menu-{id}")))
         .small()
         .ghost()
-        .label(t!("shortcuts_more"))
+        .icon(IconName::Ellipsis)
         .accessibility_label(t!("shortcuts_action_options", action = shortcut.label))
         .disabled(disabled)
         .dropdown_menu(move |menu, _, _| {
@@ -441,7 +441,7 @@ fn shortcut_controls(
                     Button::new(SharedString::from(format!("shortcuts-remove-{id}-{key}")))
                         .small()
                         .ghost()
-                        .label(t!("shortcuts_remove_symbol"))
+                        .icon(IconName::Close)
                         .accessibility_label(remove_label.clone())
                         .tooltip(remove_label)
                         .disabled(disabled)

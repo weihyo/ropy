@@ -64,7 +64,6 @@ if [[ "$PHASE" != rust ]]; then
 
 	# Fail on inexpensive checks before compiling any application code.
 	python3 scripts/check/check_i18n.py
-	python3 scripts/check/check_icons.py
 	python3 scripts/check/check_themes.py
 	python3 scripts/check/check_markdown.py
 	python3 scripts/check/check_agent_skills.py

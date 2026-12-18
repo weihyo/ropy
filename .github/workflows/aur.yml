@@ -64,7 +64,7 @@ jobs:
           INPUT_PKGREL: ${{ inputs.pkgrel }}
         run: |
           version="$(jq -r .tagName "$RUNNER_TEMP/aur-release.json")"
-          git show "refs/tags/$version:assets/logo.png" > "$RUNNER_TEMP/aur-logo.png"
+          git show "refs/tags/$version:assets/logo.svg" > "$RUNNER_TEMP/aur-logo.svg"
           cp packaging/aur/ropy-bin/ropy.desktop aur-repo/ropy.desktop
 
           extra_args=()
@@ -74,7 +74,7 @@ jobs:
 
           python3 scripts/generate_aur_pkgbuild.py \
             --release-json "$RUNNER_TEMP/aur-release.json" \
-            --icon "$RUNNER_TEMP/aur-logo.png" \
+            --icon "$RUNNER_TEMP/aur-logo.svg" \
             --desktop packaging/aur/ropy-bin/ropy.desktop \
             --existing-pkgbuild aur-repo/PKGBUILD \
             "${extra_args[@]}" \

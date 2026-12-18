@@ -6539,6 +6539,7 @@ dependencies = [
  "image",
  "libc",
  "raw-window-handle",
+ "resvg",
  "ropy-core",
  "rstest",
  "rust-embed",

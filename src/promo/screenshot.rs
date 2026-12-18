@@ -197,17 +197,18 @@ mod tests {
     use image::Rgba;
 
     use super::*;
-    use crate::promo::{GlobalSettings, ThemeId, demo_records, demo_settings, open_promo_window};
+    use crate::promo::{
+        GlobalSettings, LOGO, ThemeId, demo_records, demo_settings, open_promo_window,
+    };
 
     #[test]
     fn test_driver_promo_only_accepts_a_logo_requested_by_the_board() -> Result<(), PromoError> {
         let dir = tempfile::tempdir()?;
-        let logo = dir.path().join("logo.png");
-        let unused = dir.path().join("unused.png");
-        let asset =
-            Assets::get("logo.png").ok_or_else(|| PromoError::Logo("missing logo".into()))?;
-        std::fs::write(&logo, &asset.data)?;
-        std::fs::write(&unused, &asset.data)?;
+        let logo = dir.path().join(LOGO);
+        let unused = dir.path().join("unused.svg");
+        let asset = Assets::get(LOGO).ok_or_else(|| PromoError::Logo("missing logo".into()))?;
+        std::fs::write(&logo, asset)?;
+        std::fs::write(&unused, asset)?;
         let settings = demo_settings(ThemeId::default(), Language::new("en"));
         let records = demo_records(&logo, &settings.language)?;
         let mut cx =

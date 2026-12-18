@@ -6,6 +6,8 @@ pub mod board;
 pub mod constants;
 /// Global hotkey registration and updates.
 pub mod hotkey;
+/// Application icon catalog and SVG rasterization.
+pub mod icons;
 /// Secondary panels embedded in the board UI.
 pub mod panel;
 mod paste;

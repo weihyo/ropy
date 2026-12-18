@@ -1,1 +1,0 @@
-# Icons loaded indirectly by dependencies at runtime.

@@ -96,7 +96,7 @@ fi
         result, commands = self.run_precheck("--check", "--light")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(FORMAT_COMMAND, commands)
-        self.assertIn("python3 scripts/check/check_icons.py", commands)
+        self.assertIn("python3 scripts/check/check_i18n.py", commands)
         self.assertIn("python3 scripts/check/check_themes.py", commands)
         self.assertIn("python3 -m unittest discover -s scripts/tests", commands)
         self.assertFalse(any(".agents/skills/" in c for c in commands))
