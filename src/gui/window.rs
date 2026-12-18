@@ -749,4 +749,58 @@ mod tests {
             );
         });
     }
+
+    #[gpui_kit::test]
+    fn test_tray_about_from_settings_resets_unsaved_preview_and_hotkey_draft(
+        cx: &mut TestAppContext,
+    ) {
+        install_hidden_test_popup(cx);
+        cx.update(crate::gui::tray::send_open_settings);
+        cx.run_until_parked();
+        let handle = cx.update(|cx| window_handle(cx).unwrap());
+        let saved_opacity = cx.read(|cx| GlobalSettings::read(cx, |s| s.window.opacity_percent));
+        let preview_opacity = if saved_opacity == 70 { 80 } else { 70 };
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(
+                !board(cx)
+                    .unwrap()
+                    .read(cx)
+                    .settings_editor
+                    .panel_state
+                    .window_opacity_slider_visible,
+                "opening Settings from tray must defer opacity slider visibility until next frame"
+            );
+            window.render_frame(cx);
+            assert!(window.simulate_next_frame(cx) > 0);
+            window.render_frame(cx);
+            board(cx).unwrap().update(cx, |board, cx| {
+                assert!(
+                    board
+                        .settings_editor
+                        .panel_state
+                        .window_opacity_slider_visible,
+                    "opening Settings from tray must reveal the opacity slider after the next frame"
+                );
+                board.preview_window_opacity(f32::from(preview_opacity), window, cx);
+                board.settings_editor.pending_hotkey = "control+shift+x".to_string();
+                assert_eq!(
+                    board.settings_editor.window_opacity_percent,
+                    preview_opacity
+                );
+            });
+        })
+        .unwrap();
+
+        cx.update(crate::gui::tray::send_open_about);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let board = board(cx).unwrap().read(cx);
+            assert_eq!(board.active_panel, crate::gui::board::ActivePanel::About);
+            assert_eq!(board.settings_editor.window_opacity_percent, saved_opacity);
+            assert_eq!(
+                board.settings_editor.pending_hotkey,
+                GlobalSettings::read(cx, |s| s.hotkey.activation_key.clone())
+            );
+        });
+    }
 }

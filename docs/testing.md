@@ -111,7 +111,7 @@ Linux uses the KSNI backend without GTK or AppIndicator. Run its lifecycle regre
 dbus-run-session -- cargo test --locked -p ropy test_tray_without_gtk_initializes_refreshes_and_drops -- --ignored
 ```
 
-The Rust phase of precheck runs this on Linux, separately from the ordinary unit suite. Install `dbus-run-session` (the `dbus` package on Ubuntu) before running precheck; a missing session-bus tool fails the check rather than skipping tray coverage. It verifies tray creation, icon properties, localized menu labels, all three menu events before and after menu replacement, and teardown without GTK initialization. Real desktop panel rendering, opening application panels from menu actions and panel restart recovery still require GUI validation with a StatusNotifierItem host.
+The Rust phase of precheck runs this on Linux, separately from the ordinary unit suite. Install `dbus-run-session` (the `dbus` package on Ubuntu) before running precheck; a missing session-bus tool fails the check rather than skipping tray coverage. It verifies tray creation, stable identity and title, icon properties, localized menu labels, separator placement, all four menu events before and after menu replacement, and teardown without GTK initialization. Real desktop panel rendering, opening application panels from menu actions and panel restart recovery still require GUI validation with a StatusNotifierItem host.
 
 ## Reproducible CI gates
 

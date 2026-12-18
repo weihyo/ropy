@@ -249,6 +249,11 @@ pub(crate) fn launch(
         bind_application_keys(cx);
         cx.set_global(catalog);
         crate::gui::tray::TrayState::register(cx);
+        cx.on_app_quit(|cx| {
+            crate::gui::tray::TrayState::shutdown(cx);
+            async {}
+        })
+        .detach();
 
         if !settings.is_recovery_required() {
             let autostart_enabled = settings.autostart.enabled;

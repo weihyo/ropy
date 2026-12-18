@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Improvements
 
+- Replace the system tray icon with a minimalist vector Ropy dog-eared note icon (soft-framed monochrome template on macOS and teal/cream badge rasterized per DPI on Windows and Linux), add a Show Ropy entry and separator to the tray menu, preserve tray identity across platforms, and tear down the tray icon cleanly on quit.
 - Check both stable and prerelease updates against static GitHub Pages manifests instead of the rate-limited GitHub API.
 - Raise built-in theme text contrast to meet WCAG AA, keep highlighted list and status text opaque at reduced window opacity, and refine Japanese tray and settings labels.
 - Run clipboard watching on a dedicated background thread and flush buffered log entries on shutdown and startup failures.

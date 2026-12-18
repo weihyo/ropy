@@ -5,6 +5,7 @@ language_name = "日本語"
 # Application
 
 # Tray menu
+tray_show = "Ropy を表示"
 tray_settings = "設定"
 tray_about = "Ropy について"
 tray_quit = "終了"

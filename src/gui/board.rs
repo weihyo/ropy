@@ -291,6 +291,35 @@ impl RopyBoard {
         });
     }
 
+    pub(crate) fn open_panel_from_tray(
+        &mut self,
+        panel: ActivePanel,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            self.activate_popup(window, cx);
+            return;
+        }
+        self.preview_key = preview_window::PreviewKeyState::Released;
+        self.dismiss_preview(cx);
+        self.cancel_shortcut_recording(cx);
+        if self.settings_editor.hotkey.recording {
+            self.cancel_hotkey_recording(window, cx);
+        }
+        if self.active_panel == ActivePanel::Settings && panel != ActivePanel::Settings {
+            crate::gui::panel::settings::reset_settings_dialog(self, window, cx);
+        }
+        if panel == ActivePanel::Settings {
+            if !self.activated || self.active_panel != ActivePanel::Settings {
+                self.open_settings_panel(window, cx);
+            }
+        } else {
+            self.set_active_panel(panel, window, cx);
+        }
+        self.activate_popup(window, cx);
+    }
+
     pub(crate) fn sync_window_opacity_slider(
         &self,
         opacity_percent: u8,

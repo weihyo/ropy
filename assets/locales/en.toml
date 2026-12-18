@@ -4,6 +4,7 @@ language_name = "English"
 # Application
 
 # Tray menu
+tray_show = "Show Ropy"
 tray_settings = "Settings"
 tray_about = "About"
 tray_quit = "Quit"
