@@ -535,12 +535,22 @@ impl RopyBoard {
             cx.background_executor()
                 .timer(PREVIEW_HOVER_CLOSE_DELAY)
                 .await;
-            let _ = this.update(cx, |board, cx| {
+            let _ = this.update_in(cx, |board, window, cx| {
                 if board.is_hover_preview_active()
                     && board.hover_preview.hovered_record_id.is_none()
                     && !board.hover_preview.preview_hovered
                 {
+                    let had_focus_check = board
+                        .preview_window
+                        .as_ref()
+                        .is_some_and(|session| session.focus_check.is_some());
                     board.dismiss_preview(cx);
+                    // Dropping `PreviewSession` cancels its deferred focus check.
+                    // If the main window already lost focus while the hover close
+                    // timer was running, complete focus-loss handling now.
+                    if had_focus_check && !crate::gui::window::has_native_focus(window) {
+                        board.handle_focus_lost(window, cx);
+                    }
                 }
             });
         }));
@@ -679,9 +689,11 @@ impl RopyBoard {
                     return;
                 };
                 if current
+                    && board.activated
                     && board.active_panel == ActivePanel::ClipboardList
                     && !board.ui_state.any_overlay_visible()
                     && !window.has_active_dialog(cx)
+                    && (mode != PreviewMode::Hover || board.has_popup_focus(window, cx))
                 {
                     board.show_prepared_preview(record, mode, dimensions, window, cx);
                 }
@@ -768,30 +780,16 @@ impl RopyBoard {
             cx.update(|cx| {
                 let _ = parent.update(cx, |_, window, cx| {
                     let _ = owner.update(cx, |board, cx| {
-                        if board.accept_preview_open(&request, mode, record_id, window, cx)
-                            && let Some(result) = result.take()
-                        {
-                            match result {
-                                Ok((handle, entity)) => {
-                                    if mode == PreviewMode::Hover {
-                                        window.activate_window();
-                                    }
-                                    board.preview_window = Some(PreviewSession::new(
-                                        handle, &entity, parent, mode, placement, record_id, cx,
-                                    ));
-                                    cx.notify();
-                                }
-                                Err(error) => {
-                                    tracing::error!(%error, "failed to open preview");
-                                    if mode == PreviewMode::Hold {
-                                        window.push_notification(
-                                            Notification::error(t!("preview_open_failed")),
-                                            cx,
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                        board.finish_preview_open(
+                            &request,
+                            mode,
+                            record_id,
+                            parent,
+                            placement,
+                            &mut result,
+                            window,
+                            cx,
+                        );
                     });
                 });
                 if let Some(Ok((handle, _))) = result {
@@ -802,11 +800,72 @@ impl RopyBoard {
         .detach();
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Completing an asynchronous preview open binds the request guard, placement, result slot, and GPUI contexts"
+    )]
+    fn finish_preview_open(
+        &mut self,
+        request: &std::rc::Rc<()>,
+        mode: PreviewMode,
+        record_id: u64,
+        parent: AnyWindowHandle,
+        placement: PreviewPlacement,
+        result: &mut Option<gpui_kit::Result<(AnyWindowHandle, Entity<PreviewWindow>)>>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let preview_active = result
+            .as_ref()
+            .and_then(|res| res.as_ref().ok())
+            .is_some_and(|(handle, _)| {
+                handle
+                    .update(cx, |_, preview, _| preview.is_window_active())
+                    .unwrap_or(false)
+            });
+        if !self.accept_preview_open(request, mode, record_id, preview_active, window, cx) {
+            return;
+        }
+        let Some(result) = result.take() else {
+            return;
+        };
+        match result {
+            Ok((handle, entity)) => {
+                if mode == PreviewMode::Hover && preview_active {
+                    window.activate_window();
+                }
+                self.preview_window = Some(PreviewSession::new(
+                    handle, &entity, parent, mode, placement, record_id, cx,
+                ));
+                cx.notify();
+            }
+            Err(error) => {
+                tracing::error!(%error, "failed to open preview");
+                if mode == PreviewMode::Hold {
+                    window.push_notification(Notification::error(t!("preview_open_failed")), cx);
+                }
+            }
+        }
+    }
+
+    fn has_popup_focus(&self, window: &Window, cx: &mut App) -> bool {
+        if crate::gui::window::has_native_focus(window) {
+            return true;
+        }
+        self.preview_window.as_ref().is_some_and(|session| {
+            session
+                .handle
+                .update(cx, |_, preview, _| preview.is_window_active())
+                .unwrap_or(false)
+        })
+    }
+
     fn accept_preview_open(
         &mut self,
         request: &std::rc::Rc<()>,
         mode: PreviewMode,
         record_id: u64,
+        preview_active: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
@@ -820,9 +879,13 @@ impl RopyBoard {
         self.preview_open_request = None;
         let current = match mode {
             PreviewMode::Hold => self.preview_key == PreviewKeyState::Held,
-            PreviewMode::Hover => self.hover_preview.hovered_record_id == Some(record_id),
+            PreviewMode::Hover => {
+                self.hover_preview.hovered_record_id == Some(record_id)
+                    && (preview_active || crate::gui::window::has_native_focus(window))
+            }
         };
         current
+            && self.activated
             && self.active_panel == ActivePanel::ClipboardList
             && !self.ui_state.any_overlay_visible()
             && !window.has_active_dialog(cx)
@@ -851,6 +914,7 @@ impl RopyBoard {
             self.hover_preview.close_task = None;
             self.hover_preview.preview_hovered = false;
         }
+        let had_pending_focus_check = session.focus_check.is_some();
         let restore_focus = session
             .handle
             .update(cx, |_, window, _| {
@@ -861,10 +925,37 @@ impl RopyBoard {
             .unwrap_or(false);
         if restore_focus {
             // Do not use popup activation: it resets search, selection and geometry.
+            let board = cx.entity().downgrade();
             cx.defer(move |cx| {
+                if !board
+                    .read_with(cx, |board, _| board.activated)
+                    .unwrap_or(false)
+                {
+                    return;
+                }
                 let _ = session
                     .parent
                     .update(cx, |_, window, _| window.activate_window());
+            });
+        } else if restore_parent && had_pending_focus_check {
+            // Dropping `PreviewSession` cancelled its pending focus-loss check
+            // without returning focus to the parent window; finish focus-loss
+            // handling if the popup is still unfocused.
+            let board = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                if !crate::gui::window::should_handle_focus_change(false, cx) {
+                    return;
+                }
+                let _ = session.parent.update(cx, |_, window, cx| {
+                    let _ = board.update(cx, |board, cx| {
+                        if board.activated
+                            && board.preview_window.is_none()
+                            && !crate::gui::window::has_native_focus(window)
+                        {
+                            board.handle_focus_lost(window, cx);
+                        }
+                    });
+                });
             });
         }
         cx.notify();
@@ -883,16 +974,12 @@ impl RopyBoard {
                 .timer(Duration::from_millis(75))
                 .await;
             let _ = this.update_in(cx, |board, window, cx| {
-                let Some(session) = board.preview_window.as_ref() else {
+                if board.preview_window.is_none() {
                     return;
-                };
+                }
                 // On macOS App::active_window uses NSApplication.mainWindow,
                 // which excludes popup panels even when they have keyboard focus.
-                let preview_active = session
-                    .handle
-                    .update(cx, |_, preview, _| preview.is_window_active())
-                    .unwrap_or(false);
-                if preview_active || crate::gui::window::has_native_focus(window) {
+                if board.has_popup_focus(window, cx) {
                     return;
                 }
                 board.dismiss_preview(cx);

@@ -429,8 +429,11 @@ impl RopyBoard {
         if self.settings_editor.hotkey.recording {
             self.cancel_hotkey_recording(window, cx);
         }
-        // When the window loses focus, hide the window (unless pinned).
-        if Self::should_auto_hide_on_focus_out(self.pinned) && !window.has_active_dialog(cx) {
+        // When the window loses focus, hide the window (unless pinned or already hidden).
+        if self.activated
+            && Self::should_auto_hide_on_focus_out(self.pinned)
+            && !window.has_active_dialog(cx)
+        {
             self.invalidate_copy_confirmation();
             self.clear_search(window, cx);
             self.hide_history(window, cx, self.pinned);
@@ -441,23 +444,26 @@ impl RopyBoard {
         // Hide when the OS deactivates the window, not when an inner control
         // changes focus while the popup is being restored.
         cx.observe_window_activation(window, move |this, window, cx| {
-            if window.is_window_active() {
+            let focused = crate::gui::window::has_native_focus(window);
+            if !crate::gui::window::should_handle_focus_change(focused, cx) {
+                return;
+            }
+            if focused {
                 this.refresh_system_appearance(window, cx);
                 // Windows can restore this window from a second process before
                 // a tray or hotkey action has ever initialized the board.
                 if !this.activated {
-                    this.on_active_action(&Active, window, cx);
+                    this.sync_native_activation(window, cx);
                 }
+                return;
             }
-            if !crate::gui::window::has_native_focus(window) {
-                if this.preview_window.is_some() {
-                    // Native activation of the preview can follow main deactivation.
-                    // Reconcile after native focus settles, not between the events.
-                    this.defer_preview_focus_check(window, cx);
-                    return;
-                }
-                this.handle_focus_lost(window, cx);
+            if this.preview_window.is_some() {
+                // Native activation of the preview can follow main deactivation.
+                // Reconcile after native focus settles, not between the events.
+                this.defer_preview_focus_check(window, cx);
+                return;
             }
+            this.handle_focus_lost(window, cx);
         })
     }
 

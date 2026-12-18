@@ -292,27 +292,8 @@ impl RopyBoard {
         }
     }
 
-    pub(crate) fn on_active_action(
-        &mut self,
-        _: &Active,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.activated
-            && self.active_panel == ActivePanel::Settings
-            && self.settings_editor.hotkey.recording
-        {
-            return;
-        }
-
-        if self.pinned && self.activated {
-            self.activate_popup(window, cx);
-            return;
-        }
-
-        // A resident popup can be hidden and reopened with its dialog still alive.
-        if window.has_active_dialog(cx) {
-            self.activate_popup(window, cx);
+    fn reset_for_activation(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if (self.pinned && self.activated) || window.has_active_dialog(cx) {
             return;
         }
 
@@ -332,11 +313,9 @@ impl RopyBoard {
         self.cancel_shortcut_recording(cx);
         self.ui_state.clear_confirm = crate::gui::board::ClearConfirmState::Hidden;
         self.cancel_pending_delete(cx);
-        self.activate_popup(window, cx);
     }
 
-    /// Finish activation after the caller has chosen its panel and reset policy.
-    pub(crate) fn activate_popup(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn resume_board_for_activation(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.invalidate_copy_confirmation();
         if !self.activated {
             self.resume_history(cx);
@@ -345,6 +324,39 @@ impl RopyBoard {
             window.focus(&self.focus_handle, cx);
         }
         cx.notify();
+    }
+
+    /// Initialize or resume board state when the OS activates the window
+    /// directly without re-issuing native window activation back to the OS.
+    pub(super) fn sync_native_activation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.reset_for_activation(window, cx);
+        self.resume_board_for_activation(window, cx);
+    }
+
+    pub(crate) fn on_active_action(
+        &mut self,
+        _: &Active,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.activated
+            && self.active_panel == ActivePanel::Settings
+            && self.settings_editor.hotkey.recording
+        {
+            return;
+        }
+
+        self.reset_for_activation(window, cx);
+        self.activate_popup(window, cx);
+    }
+
+    /// Finish activation after the caller has chosen its panel and reset policy.
+    pub(crate) fn activate_popup(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.resume_board_for_activation(window, cx);
         active_window(window, cx);
     }
 

@@ -4,7 +4,7 @@
 //! resident window; on X11 the native connection refreshes if the window reopens.
 //! Win32 handles below are borrowed from a live GPUI window for each call.
 
-use std::cfg_select;
+use std::{cell::Cell, cfg_select, rc::Rc};
 
 use super::app::OpenedPopup;
 
@@ -64,6 +64,63 @@ enum PopupLifetime {
     Transient,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VisibilityPhase {
+    Idle,
+    Activating(u64),
+    Hiding(u64),
+}
+
+#[derive(Clone, Debug)]
+struct VisibilityTransition {
+    phase: Rc<Cell<VisibilityPhase>>,
+    next_generation: Rc<Cell<u64>>,
+}
+
+impl VisibilityTransition {
+    fn new() -> Self {
+        Self {
+            phase: Rc::new(Cell::new(VisibilityPhase::Idle)),
+            next_generation: Rc::new(Cell::new(0)),
+        }
+    }
+
+    fn begin_activation(&self) -> VisibilityPhase {
+        let generation = self.next_generation.get().wrapping_add(1);
+        self.next_generation.set(generation);
+        let phase = VisibilityPhase::Activating(generation);
+        self.phase.set(phase);
+        phase
+    }
+
+    fn begin_hide(&self) -> VisibilityPhase {
+        let generation = self.next_generation.get().wrapping_add(1);
+        self.next_generation.set(generation);
+        let phase = VisibilityPhase::Hiding(generation);
+        self.phase.set(phase);
+        phase
+    }
+
+    #[cfg(target_os = "macos")]
+    fn phase(&self) -> VisibilityPhase {
+        self.phase.get()
+    }
+
+    fn finish_if(&self, expected: VisibilityPhase) {
+        if self.phase.get() == expected {
+            self.phase.set(VisibilityPhase::Idle);
+        }
+    }
+
+    fn should_handle_focus_change(&self, focused: bool) -> bool {
+        match self.phase.get() {
+            VisibilityPhase::Idle => true,
+            VisibilityPhase::Activating(_) => focused,
+            VisibilityPhase::Hiding(_) => false,
+        }
+    }
+}
+
 type WindowAction = Box<dyn FnOnce(WindowHandle<Root>, &mut App)>;
 
 struct Popup {
@@ -71,6 +128,9 @@ struct Popup {
     board: Entity<super::board::RopyBoard>,
     opening: Option<Vec<WindowAction>>,
     lifetime: PopupLifetime,
+    visibility: VisibilityTransition,
+    #[cfg(target_os = "macos")]
+    platform: Option<Rc<dyn gpui_kit::Platform>>,
     #[cfg(target_os = "linux")]
     activation: Option<crate::linux::activation::Activation>,
 }
@@ -85,6 +145,9 @@ impl Popup {
             board,
             opening: None,
             lifetime,
+            visibility: VisibilityTransition::new(),
+            #[cfg(target_os = "macos")]
+            platform: None,
             #[cfg(target_os = "linux")]
             activation: None,
         });
@@ -99,12 +162,17 @@ impl Popup {
     }
 }
 
+/// Ignore stale asynchronous activation or deactivation callbacks while an
+/// app-initiated show or hide transition is still settling.
+pub(crate) fn should_handle_focus_change(focused: bool, cx: &App) -> bool {
+    cx.try_global::<Popup>()
+        .is_none_or(|popup| popup.visibility.should_handle_focus_change(focused))
+}
+
 /// Exercise the transient popup lifetime with a disposable Driver profile.
 /// No global hotkey, tray, platform clipboard or resident-app hide is involved.
 #[cfg(all(feature = "driver", debug_assertions))]
 pub(crate) fn install_driver_reopen(popup: &OpenedPopup, cx: &mut App) {
-    use std::{cell::Cell, rc::Rc};
-
     Popup::install(
         OpenedPopup {
             handle: popup.handle,
@@ -154,11 +222,11 @@ pub(crate) fn install_driver_reopen(popup: &OpenedPopup, cx: &mut App) {
 /// does not hide/remap a surface, so dismissal closes that window instead.
 pub(crate) fn install(
     popup: OpenedPopup,
-    platform: &std::rc::Rc<dyn gpui_kit::Platform>,
+    platform: &Rc<dyn gpui_kit::Platform>,
     show_on_start: bool,
     cx: &mut App,
 ) {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = platform;
     #[cfg(target_os = "linux")]
     let activation = if crate::linux::is_wayland() {
@@ -187,6 +255,10 @@ pub(crate) fn install(
         _ => PopupLifetime::Resident,
     };
     Popup::install(popup, lifetime, show_on_start, cx);
+    #[cfg(target_os = "macos")]
+    {
+        cx.global_mut::<Popup>().platform = Some(platform.clone());
+    }
     #[cfg(target_os = "linux")]
     {
         cx.global_mut::<Popup>().activation = activation;
@@ -319,11 +391,15 @@ pub(crate) fn activate_from_hotkey(cx: &AsyncApp, token: Option<&str>) {
                 if !has_native_focus(window) {
                     return false;
                 }
-                if let Some(board) = board(cx) {
-                    board.update(cx, |board, cx| {
-                        board.dismiss_from_hotkey(window, cx);
-                    });
+                let Some(board) = board(cx) else {
+                    return false;
+                };
+                if !board.read(cx).activated {
+                    return false;
                 }
+                board.update(cx, |board, cx| {
+                    board.dismiss_from_hotkey(window, cx);
+                });
                 true
             })
             .unwrap_or(false)
@@ -334,40 +410,118 @@ pub(crate) fn activate_from_hotkey(cx: &AsyncApp, token: Option<&str>) {
     });
 }
 
+fn finish_transition_after_drain(
+    transition: Option<(VisibilityTransition, VisibilityPhase)>,
+    cx: &App,
+) {
+    if let Some((visibility, phase)) = transition {
+        cx.foreground_executor()
+            .spawn(async move {
+                visibility.finish_if(phase);
+            })
+            .detach();
+    }
+}
+
+/// Defer `NSApplication` activation/hide off the active `App` borrow so
+/// synchronous `AppKit` key-status/frame/move callbacks cannot collide with a
+/// borrowed `AppCell`, and so queued `MacWindow` tasks (resize,
+/// `makeKeyAndOrderFront`, preview window close) execute in strict FIFO order.
+#[cfg(target_os = "macos")]
+fn schedule_macos_transition(
+    transition: Option<(VisibilityTransition, VisibilityPhase)>,
+    cx: &App,
+    action: impl FnOnce() + 'static,
+) {
+    let executor = cx.foreground_executor().clone();
+    let follow_up = executor.clone();
+    executor
+        .spawn(async move {
+            if let Some((visibility, phase)) = &transition
+                && visibility.phase() != *phase
+            {
+                return;
+            }
+            action();
+            if let Some((visibility, phase)) = transition {
+                follow_up
+                    .spawn(async move {
+                        visibility.finish_if(phase);
+                    })
+                    .detach();
+            }
+        })
+        .detach();
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_macos_hide(transition: Option<(VisibilityTransition, VisibilityPhase)>, cx: &App) {
+    let Some(platform) = cx
+        .try_global::<Popup>()
+        .and_then(|popup| popup.platform.clone())
+    else {
+        // Headless TestPlatform leaves `Platform::hide` unimplemented;
+        // production installs the native macOS platform in `Popup`.
+        finish_transition_after_drain(transition, cx);
+        return;
+    };
+    schedule_macos_transition(transition, cx, move || platform.hide());
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_macos_activate(transition: Option<(VisibilityTransition, VisibilityPhase)>, cx: &App) {
+    let Some(platform) = cx
+        .try_global::<Popup>()
+        .and_then(|popup| popup.platform.clone())
+    else {
+        cx.activate(true);
+        finish_transition_after_drain(transition, cx);
+        return;
+    };
+    schedule_macos_transition(transition, cx, move || platform.activate(true));
+}
+
 /// Dismiss the active popup. Wayland destroys the native window; resident
 /// backends hide it through their platform API.
 pub(crate) fn hide_window<T>(window: &mut Window, cx: &Context<'_, T>, pinned: bool) {
     if pinned || crate::demo::active(cx) {
         return;
     }
+    let transition = cx
+        .try_global::<Popup>()
+        .map(|popup| (popup.visibility.clone(), popup.visibility.begin_hide()));
     if cx
         .try_global::<Popup>()
         .is_some_and(|popup| popup.lifetime == PopupLifetime::Transient)
     {
         window.remove_window();
-    } else {
-        cfg_select! {
-            // GPUI's headless TestPlatform leaves `Platform::hide` unimplemented.
-            all(target_os = "macos", not(test)) => {
-                cx.hide();
-            }
-            target_os = "windows" => {
-                if let Some(hwnd) = super::utils::win32_hwnd(window) {
-                    // SAFETY: see module-level note. `SW_HIDE` only toggles visibility.
-                    unsafe {
-                        ShowWindow(hwnd, SW_HIDE);
-                    }
+        finish_transition_after_drain(transition, cx);
+        return;
+    }
+    cfg_select! {
+        target_os = "macos" => {
+            schedule_macos_hide(transition, cx);
+        }
+        target_os = "windows" => {
+            if let Some(hwnd) = super::utils::win32_hwnd(window) {
+                // SAFETY: see module-level note. `SW_HIDE` only toggles visibility.
+                unsafe {
+                    ShowWindow(hwnd, SW_HIDE);
                 }
             }
-            target_os = "linux" => {
-                let result = crate::utils::lock_or_recover(&X11_INSTANCE)
-                    .as_ref()
-                    .map(X11::hide_window);
-                if let Some(Err(e)) = result {
-                    tracing::warn!(error = %e, "failed to hide window");
-                }
+            finish_transition_after_drain(transition, cx);
+        }
+        target_os = "linux" => {
+            let result = crate::utils::lock_or_recover(&X11_INSTANCE)
+                .as_ref()
+                .map(X11::hide_window);
+            if let Some(Err(e)) = result {
+                tracing::warn!(error = %e, "failed to hide window");
             }
-            _ => {}
+            finish_transition_after_drain(transition, cx);
+        }
+        _ => {
+            finish_transition_after_drain(transition, cx);
         }
     }
 }
@@ -381,15 +535,20 @@ pub(crate) fn hide_window<T>(window: &mut Window, cx: &Context<'_, T>, pinned: b
 /// on macOS this maps to `[NSWindow makeKeyAndOrderFront]`, which both
 /// orders the window front and gives it key status.
 pub(crate) fn active_window<T>(window: &mut Window, cx: &Context<'_, T>) {
+    let transition = cx.try_global::<Popup>().map(|popup| {
+        (
+            popup.visibility.clone(),
+            popup.visibility.begin_activation(),
+        )
+    });
     super::reset_window_geometry_for_activation(window, super::constants::default_window_size());
     window.activate_window();
 
     cfg_select! {
         target_os = "macos" => {
-            cx.activate(true);
+            schedule_macos_activate(transition, cx);
         }
         target_os = "windows" => {
-            let _ = cx;
             if let Some(hwnd) = super::utils::win32_hwnd(window) {
                 // SAFETY: see module-level note. Both calls only affect
                 // visibility / focus.
@@ -398,6 +557,7 @@ pub(crate) fn active_window<T>(window: &mut Window, cx: &Context<'_, T>) {
                     SetForegroundWindow(hwnd);
                 }
             }
+            finish_transition_after_drain(transition, cx);
         }
         target_os = "linux" => {
             let result = crate::utils::lock_or_recover(&X11_INSTANCE)
@@ -406,8 +566,11 @@ pub(crate) fn active_window<T>(window: &mut Window, cx: &Context<'_, T>) {
             if let Some(Err(e)) = result {
                 tracing::warn!(error = %e, "failed to activate window");
             }
+            finish_transition_after_drain(transition, cx);
         }
-        _ => {}
+        _ => {
+            finish_transition_after_drain(transition, cx);
+        }
     }
     #[cfg(target_os = "linux")]
     if cx.has_global::<crate::linux::hyprland::PopupRules>() {
@@ -802,5 +965,237 @@ mod tests {
                 GlobalSettings::read(cx, |s| s.hotkey.activation_key.clone())
             );
         });
+    }
+
+    fn install_resident_test_popup(cx: &TestAppContext) -> WindowHandle<Root> {
+        let (copy_tx, _copy_rx) = async_channel::unbounded();
+        let popup = crate::gui::app::wait_for_test_window(cx, |cx| {
+            gpui_kit::init(cx);
+            cx.set_global(GlobalSettings::new(Settings::default()));
+            cx.set_global(GlobalRepository::new(None));
+            bind_application_keys(cx);
+            crate::gui::create_window(
+                cx,
+                Arc::new(RwLock::new(Vec::new())),
+                Arc::new(Mutex::new(CopyTracker::default())),
+                copy_tx,
+            )
+        })
+        .unwrap();
+        let handle = popup.handle;
+        cx.update(|cx| {
+            Popup::install(popup, PopupLifetime::Resident, false, cx);
+        });
+        handle
+    }
+
+    #[gpui_kit::test]
+    fn test_resident_popup_native_activation_syncs_board_without_reissuing_activation(
+        cx: &mut TestAppContext,
+    ) {
+        let handle = install_resident_test_popup(cx);
+        let custom_size = gpui_kit::size(gpui_kit::px(520.), gpui_kit::px(640.));
+        cx.simulate_window_resize(handle.into(), custom_size);
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(!board(cx).unwrap().read(cx).activated);
+            window.activate_window();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(board(cx).unwrap().read(cx).activated);
+            assert!(window.is_window_active());
+            assert_eq!(
+                window.bounds().size,
+                custom_size,
+                "native activation observer must not re-run active_window geometry reset"
+            );
+            assert_eq!(
+                cx.global::<Popup>().visibility.next_generation.get(),
+                0,
+                "native activation observer must not schedule a new native activation transition"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn test_resident_popup_hide_suppresses_queued_activation_and_hotkey_reshows(
+        cx: &mut TestAppContext,
+    ) {
+        let handle = install_resident_test_popup(cx);
+        activate_from_hotkey(&cx.to_async(), None);
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            board(cx).unwrap().update(cx, |board, _| {
+                board.set_window_pinned(window, false);
+            });
+        })
+        .unwrap();
+
+        // Simulate focus moving off the popup while keeping the board open
+        // (for example, to a preview window), then a queued native activation
+        // landing in the same turn that focus loss hides the board.
+        cx.update_window(handle.into(), |_, window, cx| {
+            board(cx).unwrap().update(cx, |board, _| {
+                board.set_window_pinned(window, true);
+            });
+        })
+        .unwrap();
+        gpui_kit::VisualTestContext::from_window(handle.into(), cx).deactivate_window();
+        cx.update_window(handle.into(), |_, window, cx| {
+            board(cx).unwrap().update(cx, |board, cx| {
+                board.set_window_pinned(window, false);
+                window.activate_window();
+                board.handle_focus_lost(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(
+                !board(cx).unwrap().read(cx).activated,
+                "queued activation during hide must not resurrect the hidden board"
+            );
+            assert!(
+                window.is_window_active(),
+                "test harness delivered the queued native activation callback"
+            );
+        })
+        .unwrap();
+
+        // Even if GPUI still caches the window as active while the board is
+        // suspended, the global shortcut must show rather than dismiss it.
+        activate_from_hotkey(&cx.to_async(), None);
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(board(cx).unwrap().read(cx).activated);
+            assert!(window.is_window_active());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn test_resident_popup_activation_suppresses_stale_deactivation_then_auto_hides(
+        cx: &mut TestAppContext,
+    ) {
+        let handle = install_resident_test_popup(cx);
+        let other = crate::gui::app::wait_for_test_window(cx, |cx| {
+            cx.open_window(gpui_kit::WindowOptions::default(), |_, cx| {
+                cx.new(|_| gpui_kit::Empty)
+            })
+        })
+        .unwrap();
+        activate_from_hotkey(&cx.to_async(), None);
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            board(cx).unwrap().update(cx, |board, _| {
+                board.set_window_pinned(window, false);
+            });
+        })
+        .unwrap();
+
+        // Queue a deactivation on the popup (by activating another window) and
+        // immediately activate the Settings panel before that deactivation drains.
+        // Without the Activating guard, the stale deactivation hides the board
+        // and the follow-up activation resets active_panel back to ClipboardList.
+        cx.update_window(other.into(), |_, window, cx| {
+            window.activate_window();
+            crate::gui::tray::send_open_settings(cx);
+        })
+        .unwrap();
+        let generation_after_open =
+            cx.read(|cx| cx.global::<Popup>().visibility.next_generation.get());
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            let board = board(cx).unwrap();
+            let view = board.read(cx);
+            assert!(
+                view.activated,
+                "stale queued deactivation must not auto-hide an activating popup"
+            );
+            assert_eq!(
+                view.active_panel,
+                crate::gui::board::ActivePanel::Settings,
+                "stale queued deactivation must not hide and reset the panel being opened"
+            );
+            assert!(window.is_window_active());
+            assert_eq!(
+                cx.global::<Popup>().visibility.next_generation.get(),
+                generation_after_open,
+                "stale queued deactivation must not schedule an intermediate hide transition"
+            );
+        })
+        .unwrap();
+
+        // Once activation settles back to Idle, a real focus loss hides the popup.
+        gpui_kit::VisualTestContext::from_window(handle.into(), cx).deactivate_window();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                !board(cx).unwrap().read(cx).activated,
+                "real deactivation after activation settles must auto-hide"
+            );
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn test_macos_deferred_transition_avoids_app_borrow_and_cancels_stale_action(
+        cx: &TestAppContext,
+    ) {
+        let handle = install_resident_test_popup(cx);
+        let ran = Rc::new(std::cell::RefCell::new(Vec::<&'static str>::new()));
+        let borrow_results = Rc::new(std::cell::RefCell::new(Vec::<bool>::new()));
+        let async_app = cx.to_async();
+
+        let visibility = cx.update(|cx| {
+            let visibility = cx.global::<Popup>().visibility.clone();
+            let activate_phase = visibility.begin_activation();
+            schedule_macos_transition(Some((visibility.clone(), activate_phase)), cx, {
+                let ran = ran.clone();
+                let borrow_results = borrow_results.clone();
+                let mut async_app = async_app.clone();
+                move || {
+                    ran.borrow_mut().push("activate");
+                    borrow_results
+                        .borrow_mut()
+                        .push(async_app.update_window(handle.into(), |_, _, _| ()).is_ok());
+                }
+            });
+            assert!(
+                ran.borrow().is_empty(),
+                "native macOS activation must not run synchronously while App is borrowed"
+            );
+
+            // A subsequent hide supersedes the pending activation before drain.
+            let hide_phase = visibility.begin_hide();
+            schedule_macos_transition(Some((visibility.clone(), hide_phase)), cx, {
+                let ran = ran.clone();
+                let borrow_results = borrow_results.clone();
+                let mut async_app = async_app.clone();
+                move || {
+                    ran.borrow_mut().push("hide");
+                    borrow_results
+                        .borrow_mut()
+                        .push(async_app.update_window(handle.into(), |_, _, _| ()).is_ok());
+                }
+            });
+            assert!(
+                ran.borrow().is_empty(),
+                "native macOS hide must not run synchronously while App is borrowed"
+            );
+            visibility
+        });
+
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), vec!["hide"]);
+        assert_eq!(
+            *borrow_results.borrow(),
+            vec![true],
+            "deferred macOS action must run outside any App borrow"
+        );
+        assert_eq!(visibility.phase(), VisibilityPhase::Idle);
     }
 }

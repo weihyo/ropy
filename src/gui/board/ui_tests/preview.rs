@@ -1324,3 +1324,164 @@ fn test_confirm_dialogs_dismiss_hover_preview_and_escape_keeps_board_active(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn test_preview_close_does_not_reactivate_board_hidden_before_deferred_focus_restore(
+    cx: &mut TestAppContext,
+) {
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    let (main, board, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
+    cx.update_window(main, |_, window, cx| {
+        board.update(cx, |board, _| board.pinned = false);
+        window.render_frame(cx);
+        window.key_down("space", false, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let preview = cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .find(|handle| *handle != main)
+            .expect("preview window should open")
+    });
+    cx.update_window(preview, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    // Closing an active preview queues a deferred focus restoration to the main
+    // window; if the board hides before that callback runs, it must stay hidden.
+    cx.update_window(main, |_, window, cx| {
+        board.update(cx, |board, cx| {
+            assert!(board.close_preview(cx));
+            board.handle_focus_lost(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(main, |_, window, cx| {
+        assert!(!board.read(cx).activated);
+        assert!(
+            !window.is_window_active(),
+            "deferred preview focus restore must not reactivate a hidden board"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_hover_preview_timer_close_after_main_deactivation_hides_unpinned_board(
+    cx: &mut TestAppContext,
+) {
+    let mut settings = Settings::default();
+    settings.preview.hover_preview_enabled = true;
+    let (main, board, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
+    cx.simulate_window_resize(main, size(px(400.), px(550.)));
+    cx.update_window(main, |_, window, cx| {
+        board.update(cx, |board, _| board.pinned = false);
+        window.render_frame(cx);
+        window.hover(("record-content", 1_u64), cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(cx.windows().len(), 2));
+
+    // Leave the hovered row to start the 200ms hover-close timer, then switch
+    // away 150ms later so the hover-close timer fires before the 75ms focus check.
+    cx.update_window(main, |_, window, cx| {
+        window.hover("settings-button", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    gpui_kit::VisualTestContext::from_window(main, cx).deactivate_window();
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        assert_eq!(cx.windows(), vec![main]);
+        assert!(board.read(cx).preview_window.is_none());
+        assert!(
+            !board.read(cx).activated,
+            "hover close cancelling focus_check must still auto-hide an unfocused board"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn test_preview_close_during_pending_focus_check_hides_unpinned_board(cx: &mut TestAppContext) {
+    let mut settings = Settings::default();
+    settings.preview.space_preview_enabled = true;
+    let (main, board, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
+    cx.update_window(main, |_, window, cx| {
+        board.update(cx, |board, _| board.pinned = false);
+        window.render_frame(cx);
+        window.key_down("space", false, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(cx.windows().len(), 2));
+
+    // Main loses focus while the preview is open (deferring focus-loss handling
+    // to the 75ms focus check), then the preview closes before the timer fires.
+    gpui_kit::VisualTestContext::from_window(main, cx).deactivate_window();
+    cx.update_window(main, |_, _, cx| {
+        board.update(cx, |board, cx| {
+            assert!(board.close_preview(cx));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        assert_eq!(cx.windows(), vec![main]);
+        assert!(board.read(cx).preview_window.is_none());
+        assert!(
+            !board.read(cx).activated,
+            "closing an unfocused preview while focus_check is pending must still hide the board"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn test_hover_preview_reopen_after_main_deactivation_does_not_steal_focus(cx: &mut TestAppContext) {
+    let mut settings = Settings::default();
+    settings.preview.hover_preview_enabled = true;
+    let (main, board, _) =
+        open_board_with_preview_settings(cx, vec![record(1), record(2)], settings);
+    cx.simulate_window_resize(main, size(px(400.), px(550.)));
+    cx.update_window(main, |_, window, cx| {
+        board.update(cx, |board, _| board.pinned = true);
+        window.render_frame(cx);
+        window.hover(("record-content", 1_u64), cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(cx.windows().len(), 2));
+
+    // Switch hover to another row (starting an async preview reload/reopen) and
+    // immediately deactivate the main window before the 75ms focus check fires.
+    cx.update_window(main, |_, window, cx| {
+        window.hover(("record-content", 2_u64), cx);
+    })
+    .unwrap();
+    gpui_kit::VisualTestContext::from_window(main, cx).deactivate_window();
+    cx.run_until_parked();
+    cx.update_window(main, |_, window, _| {
+        assert!(
+            !window.is_window_active(),
+            "hover preview reload after focus loss must not steal focus back to the main window"
+        );
+    })
+    .unwrap();
+
+    // Once the 75ms focus check settles, the earlier preview closes cleanly too.
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(cx.windows(), vec![main]);
+        assert!(board.read(cx).preview_window.is_none());
+    });
+}

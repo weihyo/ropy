@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - Move the storage-limit explanation in Settings into an info popover next to the label, and show an inline deletion notice only when entering a lower limit.
 
+### Bug fixes
+
+- Popup dismissal no longer enters a macOS show/hide focus loop or blocks global shortcut reactivation when closing a preview window or switching focus rapidly, and closing or reloading a preview window after losing focus no longer leaves an unpinned popup open or steals focus back.
+
 ## [0.8.0-beta] - 2026-12-18
 
 ### Improvements
