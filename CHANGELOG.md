@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.8.0-rc.1] - 2026-12-19
+
 ### Improvements
 
 - Unify application UI icons on the Lucide stroke family (including filled active favorite stars, trash delete icons, pin/window-pin icons, hotkey recording dots, and vector shortcut controls) and replace the raster application logo with a scalable vector logo used to generate multi-resolution desktop icons.
