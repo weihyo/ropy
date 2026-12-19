@@ -5,6 +5,12 @@ on:
     workflows: [Release]
     types: [completed]
   workflow_dispatch:
+    inputs:
+      cask:
+        description: Homebrew Cask to synchronize
+        type: choice
+        options: [ropy, "ropy@prerelease"]
+        default: ropy
 
 permissions:
   contents: read
@@ -14,15 +20,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  update:
+  resolve:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    outputs:
+      casks: ${{ steps.channels.outputs.casks }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve Cask versions from published releases
+        id: channels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CASK: ${{ inputs.cask }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -s 'add // []' |
+            python3 scripts/generate_channel_manifests.py \
+              --releases-json - --output-dir "$RUNNER_TEMP/site"
+          cd "$RUNNER_TEMP/site/updates"
+          jq -rs --arg cask "$CASK" '
+            [{project: "ropy", tag: .[0].tag_name},
+             {project: "ropy@prerelease", tag: .[1].tag_name}]
+            | map(select($cask == "" or .project == $cask))
+            | "casks=\(tojson)"
+          ' latest.json prerelease.json >> "$GITHUB_OUTPUT"
+
+  update:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.resolve.outputs.casks) }}
     uses: weihyo/homebrew-tap/.github/workflows/publish-tap.yml@main
     with:
-      project: ropy
+      project: ${{ matrix.project }}
+      ropy_tag: ${{ matrix.tag }}
     secrets:
       HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}

@@ -30,11 +30,14 @@
 
 ### macOS
 
-通过自建 [Homebrew tap](https://github.com/weihyo/homebrew-tap) 安装（使用 `brew upgrade --cask ropy` 升级）：
+从自建 [Homebrew tap](https://github.com/weihyo/homebrew-tap) 选择一个渠道：
 
-```sh
-brew install --cask weihyo/tap/ropy
-```
+| 渠道 | 安装 | 升级 |
+| --- | --- | --- |
+| 稳定版 | `brew install --cask weihyo/tap/ropy` | `brew upgrade --cask ropy` |
+| 预发布版和更新的稳定版 | `brew install --cask weihyo/tap/ropy@prerelease` | `brew upgrade --cask ropy@prerelease` |
+
+两个渠道都安装 `Ropy.app`，不能同时安装。切换时，先退出 Ropy，按当前渠道运行 `brew uninstall --cask ropy` 或 `brew uninstall --cask ropy@prerelease`，再安装另一个渠道。卸载会保留历史记录和设置。
 
 > [!NOTE]
 > 当前发布尚未签名和公证。Homebrew Cask 会自动移除 `com.apple.quarantine`。手动安装 DMG 时，请确认下载来源可信，将 `Ropy.app` 拖到应用程序文件夹，并在 **系统设置 → 隐私与安全性** 中允许运行，或执行以下命令（提示权限不足时加 `sudo`）：

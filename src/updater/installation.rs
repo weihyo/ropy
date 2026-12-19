@@ -13,8 +13,7 @@ pub(crate) enum Installation {
 }
 
 #[cfg(target_os = "macos")]
-const HOMEBREW_CASKROOM_ROOTS: [&str; 2] =
-    ["/opt/homebrew/Caskroom/ropy", "/usr/local/Caskroom/ropy"];
+const HOMEBREW_CASKROOM_ROOTS: [&str; 2] = ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"];
 
 impl Installation {
     pub(crate) fn current() -> Result<Self, super::errors::UpdateError> {
@@ -50,7 +49,7 @@ impl Installation {
     fn default_caskroom_roots() -> Vec<PathBuf> {
         let mut roots = Vec::with_capacity(HOMEBREW_CASKROOM_ROOTS.len() + 1);
         if let Some(prefix) = std::env::var_os("HOMEBREW_PREFIX").filter(|v| !v.is_empty()) {
-            roots.push(PathBuf::from(prefix).join("Caskroom/ropy"));
+            roots.push(PathBuf::from(prefix).join("Caskroom"));
         }
         for root in HOMEBREW_CASKROOM_ROOTS {
             let candidate = PathBuf::from(root);
@@ -109,8 +108,11 @@ impl Installation {
         let Ok(canonical_bundle) = std::fs::canonicalize(bundle) else {
             return false;
         };
-        for root in caskroom_roots {
-            let Ok(versions) = std::fs::read_dir(root) else {
+        let casks = caskroom_roots
+            .iter()
+            .flat_map(|root| ["ropy", "ropy@prerelease"].map(|name| root.join(name)));
+        for cask in casks {
+            let Ok(versions) = std::fs::read_dir(cask) else {
                 continue;
             };
             for version in versions.flatten() {
@@ -284,16 +286,20 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn test_installation_homebrew_caskroom_symlink_rejects_replacement() -> std::io::Result<()> {
+    #[rstest::rstest]
+    #[case("ropy/0.7.5")]
+    #[case("ropy@prerelease/0.8.0-rc.1")]
+    fn test_installation_homebrew_caskroom_symlink_rejects_replacement(
+        #[case] installed_cask: &str,
+    ) -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;
-        let bundle = dir.path().join("Applications/Ropy.app");
+        let bundle = dir.path().join("Custom Apps/Ropy.app");
         let exe = bundle.join("Contents/MacOS/ropy");
         std::fs::create_dir_all(bundle.join("Contents/MacOS"))?;
         std::fs::write(&exe, b"")?;
 
-        let caskroom = dir.path().join("Caskroom/ropy");
-        let version_dir = caskroom.join("0.7.3");
+        let caskroom = dir.path().join("Caskroom");
+        let version_dir = caskroom.join(installed_cask);
         std::fs::create_dir_all(&version_dir)?;
         std::os::unix::fs::symlink(&bundle, version_dir.join("Ropy.app"))?;
 
@@ -315,8 +321,8 @@ mod tests {
         std::fs::create_dir_all(standalone_bundle.join("Contents/MacOS"))?;
         std::fs::write(&standalone_exe, b"")?;
 
-        let caskroom = dir.path().join("Caskroom/ropy");
-        let version_dir = caskroom.join("0.7.3");
+        let caskroom = dir.path().join("Caskroom");
+        let version_dir = caskroom.join("ropy@prerelease/0.8.0-rc.1");
         std::fs::create_dir_all(&version_dir)?;
         std::os::unix::fs::symlink(&managed_bundle, version_dir.join("Ropy.app"))?;
 

@@ -30,11 +30,14 @@ Download pre-built binaries from [Releases](https://github.com/weihyo/ropy/relea
 
 ### macOS
 
-Install with the self-hosted [Homebrew tap](https://github.com/weihyo/homebrew-tap) (`brew upgrade --cask ropy` to update):
+Choose one channel from the [Homebrew tap](https://github.com/weihyo/homebrew-tap):
 
-```sh
-brew install --cask weihyo/tap/ropy
-```
+| Channel | Install | Upgrade |
+| --- | --- | --- |
+| Stable | `brew install --cask weihyo/tap/ropy` | `brew upgrade --cask ropy` |
+| Prereleases and newer stable releases | `brew install --cask weihyo/tap/ropy@prerelease` | `brew upgrade --cask ropy@prerelease` |
+
+Both Casks install `Ropy.app`. To switch channels, quit Ropy, run `brew uninstall --cask ropy` or `brew uninstall --cask ropy@prerelease` for the installed channel, then install the other one. Uninstalling keeps your history and settings.
 
 > [!NOTE]
 > Current releases are unsigned and not notarized. Homebrew Cask removes `com.apple.quarantine` automatically. For manual DMG installs, verify the download source, drag `Ropy.app` to Applications, and allow Ropy in **System Settings → Privacy & Security** or run (prefix with `sudo` on permission errors):

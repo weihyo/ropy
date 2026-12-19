@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### New features
+
+- Add the `ropy@prerelease` Homebrew Cask for prereleases and newer stable releases. Homebrew manages upgrades for both channels.
+
 ### Improvements
 
 - Keep a pinned popup's custom size and position when refocusing it.
