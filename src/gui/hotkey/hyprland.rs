@@ -82,7 +82,7 @@ impl Chord {
         // Reject confirmed symbol/catch-all conflicts; an unknown code alone is
         // not evidence that this chord is occupied.
         if binds.iter().any(|bind| {
-            !(bind.handler == "__lua" && !own_arg.is_empty() && bind.arg == own_arg)
+            !bind.is_owned_lua_binding(own_arg)
                 && bind.submap.is_empty()
                 && (bind.modmask == self.modmask || bind.ignore_mods)
                 && (bind.key.eq_ignore_ascii_case(&self.key) || bind.catch_all)
@@ -106,6 +106,15 @@ struct Binding {
     catch_all: bool,
     #[serde(default)]
     ignore_mods: bool,
+}
+
+impl Binding {
+    fn is_owned_lua_binding(&self, own_arg: &str) -> bool {
+        // Hyprland 0.57 reports the Lua function instead of the "__lua" dispatcher.
+        !own_arg.is_empty()
+            && self.arg == own_arg
+            && (self.handler == "__lua" || self.handler.starts_with("function: "))
+    }
 }
 
 fn install(connection: &Connection, chord: &Chord, token: &str) -> Result<(), Error> {
@@ -424,15 +433,29 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_conflict_owned_handle_does_not_hide_other_binding() {
+    #[rstest]
+    #[case("__lua")]
+    #[case("function: 0x1234")]
+    fn test_conflict_owned_handle_does_not_hide_other_binding(#[case] dispatcher: &str) {
         let chord = Chord::parse("ctrl+shift+d").expect("chord");
-        let owned =
-            r#"[{"modmask":5,"key":"D","keycode":0,"submap":"","dispatcher":"__lua","arg":"12"}]"#;
-        assert!(chord.check_available_except(owned, "12").is_ok());
-        let other =
-            r#"[{"modmask":5,"key":"D","keycode":0,"submap":"","dispatcher":"__lua","arg":"13"}]"#;
-        assert!(chord.check_available_except(other, "12").is_err());
+        let owned = serde_json::json!({
+            "modmask": 5, "key": "D", "submap": "", "dispatcher": dispatcher, "arg": "12"
+        });
+        assert!(
+            chord
+                .check_available_except(&format!("[{owned}]"), "12")
+                .is_ok()
+        );
+
+        for (handler, arg) in [(dispatcher, "13"), ("exec", "12")] {
+            let mut other = owned.clone();
+            other["dispatcher"] = handler.into();
+            other["arg"] = arg.into();
+            assert!(matches!(
+                chord.check_available_except(&format!("[{owned},{other}]"), "12"),
+                Err(Error::Conflict)
+            ));
+        }
     }
 
     #[test]
