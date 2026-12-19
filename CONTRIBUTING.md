@@ -6,7 +6,7 @@ Use this guide to contribute code, bundled themes, translations or documentation
 
 ## Prepare a change
 
-1. Follow [contribution-flow](.agents/skills/contribution-flow/SKILL.md) for the required Issue → Branch → PR → Rebase Merge procedure. It owns branch and commit naming, gate selection, precheck, pre-merge squash-rebase and merge authorization. The [Issue forms](.github/ISSUE_TEMPLATE/) and [PR template](.github/PULL_REQUEST_TEMPLATE.md) own the checklists.
+1. Read [Ropy’s contribution policy](AGENTS.md#contributions) and follow [contribution-flow](.agents/skills/contribution-flow/SKILL.md) for the Issue → Branch → PR → Rebase Merge workflow. Use the matching [Issue form](.github/ISSUE_TEMPLATE/) and complete the required [PR template](.github/PULL_REQUEST_TEMPLATE.md).
 2. Prepare the toolchain and native dependencies with [Development](docs/development.md). Read [AGENTS.md](AGENTS.md) for coding conventions and [Architecture](docs/architecture.md) for module boundaries.
 3. Choose tests using [Testing](docs/testing.md). Run `./scripts/precheck.sh` for code, checks, templates, configuration and assets, or `./scripts/precheck.sh --check --light` when only Markdown and agent instructions change. A single resource check does not replace the selected gate.
 

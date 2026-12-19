@@ -12,26 +12,23 @@ Example: Keep clipboard history when capture fails
 
 Closes #
 
-<!-- Follow the Issue policy in .agents/skills/contribution-flow/SKILL.md.
-If the user explicitly requested skipping the Issue, record that request here. -->
+<!-- See Contributions in AGENTS.md. If the user explicitly requested skipping the Issue, replace the closing reference with that request. -->
 
 ## Changes
 
-<!-- Bullet list of the concrete changes made. -->
--
--
+<!-- List the concrete changes here. -->
 
 ## Testing
 
 <!-- How did you verify the change? Commands, manual steps, screenshots, etc. -->
-- [ ] The selected `scripts/precheck.sh` gate passes locally
+
 - [ ] New / updated tests cover the change
 
 ## Self-Check
 
 - [ ] PR title describes the observable outcome and follows repository commit rules
 - [ ] The selected gate passes locally: `scripts/precheck.sh`, or `scripts/precheck.sh --check --light` for Markdown and agent instructions only
-- [ ] Branch is rebased onto latest `origin/main` and intermediate commits are squashed into clean, atomic commit(s) before merge
+- [ ] Branch is rebased onto the latest commit of the PR target branch and intermediate commits are squashed into clean, atomic commit(s) before merge
 - [ ] No hardcoded user-facing strings — i18n keys added to all locale files
 - [ ] Errors defined with `thiserror` (no manual `impl Display/Error`)
 - [ ] `CHANGELOG.md` updated under `## Unreleased` for user-visible changes (or N/A)

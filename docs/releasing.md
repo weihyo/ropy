@@ -114,7 +114,7 @@ Read the protection endpoint back to confirm the result. It requires a PR withou
 
 ## Protected release sequence
 
-Prepare the version and changelog on a branch and merge them through a PR before pushing a version tag. Review `## Unreleased` in [CHANGELOG.md](../CHANGELOG.md) against the previous release tag so all user-visible changes are present and follow [contribution-flow](../.agents/skills/contribution-flow/SKILL.md#changelog). With cargo-release, use its preparation-only options:
+Prepare the version and changelog on a branch and merge them through a PR before pushing a version tag. Review `## Unreleased` in [CHANGELOG.md](../CHANGELOG.md) against the previous release tag so all user-visible changes are present and follow [the changelog rules](../.agents/skills/contribution-flow/references/changelog.md). With cargo-release, use its preparation-only options:
 
 ```sh
 scripts/update_version.sh <version> --execute --no-tag --no-push
