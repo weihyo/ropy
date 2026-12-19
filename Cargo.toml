@@ -196,7 +196,7 @@ icon = ["target/bundle/Ropy.icns"]
 
 [package.metadata.bundle.macos]
 minimum_system_version = "10.15"
-info_plist_exts = ["assets/macos/accessory.plist"]
+info_plist_exts = ["assets/macos/accessory.plist", "assets/macos/icon.plist"]
 
 [package.metadata.bundle.bin.ropy]
 name = "Ropy"

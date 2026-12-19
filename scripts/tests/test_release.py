@@ -1,7 +1,7 @@
 """Exercise release packaging without compiling Ropy or publishing a release."""
 
 import hashlib
-import tarfile
+import importlib.util
 import json
 import os
 import plistlib
@@ -10,13 +10,35 @@ import signal
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import tomllib
 import unittest
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_script_module(name: str, relative_path: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / relative_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def actool_version_plist(version: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0"><dict>'
+        '<key>com.apple.actool.version</key><dict>'
+        f'<key>short-bundle-version</key><string>{version}</string>'
+        '</dict></dict></plist>\n'
+    )
 
 
 class ReleaseTests(unittest.TestCase):
@@ -38,6 +60,82 @@ class ReleaseTests(unittest.TestCase):
             f'<plist version="1.0"><dict>{contents}</dict></plist>'.encode()
         )
         self.assertIs(metadata.get("LSUIElement"), True)
+        self.assertEqual(metadata.get("CFBundleIconName"), "Ropy")
+
+    def test_macos_icon_staging_derives_seamless_layers_from_logo_svg(self):
+        icon_mod = load_script_module("build_macos_icon", "scripts/build_macos_icon.py")
+        bundle_dir = self.work / "Ropy.icon"
+        icon_mod.stage_icon_bundle(ROOT / "assets/logo.svg", bundle_dir)
+
+        spec = json.loads((bundle_dir / "icon.json").read_text(encoding="utf-8"))
+        self.assertEqual(spec["supported-platforms"], {"squares": ["macOS"]})
+        self.assertEqual(len(spec["fill"]["linear-gradient"]), 2)
+        self.assertTrue(
+            all(c.startswith("srgb:") for c in spec["fill"]["linear-gradient"])
+        )
+        # Icon Composer layers groups front-to-back: foreground paper before background.
+        self.assertEqual(spec["groups"][0]["layers"][0]["image-name"], "paper.svg")
+        self.assertEqual(spec["groups"][1]["layers"][0]["image-name"], "background.svg")
+        hidden_appearances = {
+            item["appearance"]
+            for item in spec["groups"][1]["hidden-specializations"]
+            if item.get("value") is True
+        }
+        self.assertEqual(hidden_appearances, {"dark", "tinted"})
+
+        paper_root = ET.parse(bundle_dir / "Assets/paper.svg").getroot()
+        self.assertTrue(
+            any(elem.attrib.get("id") == "logo-paper" for elem in paper_root.iter())
+        )
+        bg_root = ET.parse(bundle_dir / "Assets/background.svg").getroot()
+        rects = [
+            elem for elem in bg_root.iter() if elem.tag.endswith("}rect") or elem.tag == "rect"
+        ]
+        self.assertEqual(len(rects), 2)
+        self.assertEqual(
+            (rects[0].attrib["y"], rects[0].attrib["height"], rects[0].attrib["fill"]),
+            ("0", "1024", "url(#teal-bot)"),
+        )
+        self.assertEqual(
+            (rects[1].attrib["y"], rects[1].attrib["height"], rects[1].attrib["fill"]),
+            ("0", "522", "url(#teal-top)"),
+        )
+
+        broken_svg = self.work / "broken.svg"
+        broken_svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><defs/></svg>')
+        with self.assertRaisesRegex(ValueError, "logo-paper"):
+            icon_mod.stage_icon_bundle(broken_svg, self.work / "Broken.icon")
+
+    def test_macos_icon_resolves_xcode_26_actool_when_default_is_older(self):
+        icon_mod = load_script_module("build_macos_icon", "scripts/build_macos_icon.py")
+        apps = self.work / "Applications"
+        for name in ("Xcode_16.4.app", "Xcode_26.1.app", "Xcode_26.3.app"):
+            (apps / name / "Contents/Developer").mkdir(parents=True)
+
+        self.command(
+            "xcrun",
+            f"""
+if [[ "${{1:-}}" == "actool" && "${{2:-}}" == "--version" ]]; then
+    case "${{DEVELOPER_DIR:-}}" in
+        *Xcode_26.3.app*) printf '%s' '{actool_version_plist("26.3").replace(chr(10), "")}' ;;
+        *Xcode_26.1.app*) printf '%s' '{actool_version_plist("26.1").replace(chr(10), "")}' ;;
+        *) printf '%s' '{actool_version_plist("16.4").replace(chr(10), "")}' ;;
+    esac
+    exit 0
+fi
+exit 1
+""",
+        )
+        resolved = icon_mod.resolve_actool_env(applications_dir=apps, base_env=self.env)
+        self.assertEqual(
+            resolved["DEVELOPER_DIR"],
+            str(apps / "Xcode_26.3.app/Contents/Developer"),
+        )
+
+        old_apps = self.work / "OldApplications"
+        (old_apps / "Xcode_16.4.app/Contents/Developer").mkdir(parents=True)
+        with self.assertRaisesRegex(RuntimeError, "Xcode 26\\+"):
+            icon_mod.resolve_actool_env(applications_dir=old_apps, base_env=self.env)
 
     def test_bundle_macos_settings_use_supported_schema(self):
         with (ROOT / "Cargo.toml").open("rb") as manifest:
@@ -54,27 +152,36 @@ class ReleaseTests(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
         self.command("python3", f'exec "{sys.executable}" "$@"\n')
         (self.work / "assets").mkdir()
-        (self.work / "assets/logo.svg").write_text("<svg/>")
-        self.command("swift", '''
-cat >/dev/null
+        shutil.copyfile(ROOT / "assets/logo.svg", self.work / "assets/logo.svg")
+        version_xml = actool_version_plist("26.3").replace("\n", "")
+        self.command(
+            "xcrun",
+            f'''
+if [[ "${{1:-}}" != "actool" ]]; then
+    exit 99
+fi
 shift
-printf '%s' "$2" > iconset-path
-mkdir -p "$2"
-: > "$2/icon_16x16.png"
-''')
-        self.command("iconutil", '''
+if [[ "${{1:-}}" == "--version" ]]; then
+    printf '%s' '{version_xml}'
+    exit 0
+fi
+bundle="$1"
+[[ -f "$bundle/icon.json" && -f "$bundle/Assets/paper.svg" && -f "$bundle/Assets/background.svg" ]]
 out=""
+icon_name="Ropy"
 while [[ $# -gt 0 ]]; do
-    if [[ "$1" == "-o" ]]; then
-        out="$2"
-        shift 2
-    else
-        shift
-    fi
+    case "$1" in
+        --compile) out="$2"; shift 2 ;;
+        --app-icon) icon_name="$2"; shift 2 ;;
+        *) shift ;;
+    esac
 done
-mkdir -p "$(dirname "$out")"
-printf 'icns' > "$out"
-''')
+printf '%s' "$out" > icon-stage-path
+mkdir -p "$out"
+printf 'car' > "$out/Assets.car"
+printf 'icns' > "$out/$icon_name.icns"
+''',
+        )
 
     def require_xz(self):
         real_xz = shutil.which("xz")
@@ -337,7 +444,14 @@ cp "$stage/Ropy.app/binary" "${@: -1}"
                     (self.work / f"target/distrib/ropy-{target}.dmg").read_text(), target
                 )
                 self.assertEqual((self.work / "target/bundle/Ropy.icns").read_text(), "icns")
-                self.assertFalse(Path((self.work / "iconset-path").read_text()).exists())
+                self.assertEqual(
+                    (
+                        self.work
+                        / f"target/{target}/release/bundle/osx/Ropy.app/Contents/Resources/Assets.car"
+                    ).read_text(),
+                    "car",
+                )
+                self.assertFalse(Path((self.work / "icon-stage-path").read_text()).exists())
                 self.assertFalse(Path((self.work / "stage-path").read_text()).exists())
 
     def test_bundle_update_archive_contains_complete_application_and_checksum(self):
@@ -365,6 +479,10 @@ exec "$REAL_XZ" "$@"
         with tarfile.open(archive) as payload:
             self.assertEqual(payload.extractfile("Ropy.app/Contents/Info.plist").read(), b"metadata")
             self.assertEqual(payload.extractfile("Ropy.app/Contents/MacOS/ropy").read(), b"binary")
+            self.assertEqual(
+                payload.extractfile("Ropy.app/Contents/Resources/Assets.car").read(),
+                b"car",
+            )
         checksum = Path(str(archive) + ".sha256").read_text().split()[0]
         self.assertEqual(checksum, hashlib.sha256(archive.read_bytes()).hexdigest())
 

@@ -635,6 +635,37 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case(16)]
+    #[case(32)]
+    #[case(64)]
+    #[case(128)]
+    #[case(256)]
+    fn test_brand_logo_rasterizes_without_interior_alpha_seam(
+        #[case] size: u32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::gui::icons::{BRAND_LOGO_PATH, render_svg_rgba};
+
+        let bytes = Assets::get(BRAND_LOGO_PATH)
+            .ok_or_else(|| format!("embedded {BRAND_LOGO_PATH} should exist"))?;
+        let (rgba, width, height) = render_svg_rgba(bytes, size)?;
+        assert_eq!((width, height), (size, size));
+
+        // Sample the vertical teal margins on both sides of the badge where
+        // adjacent background shapes previously met on a fractional row.
+        let inset_x = (size * 8 / 100).max(1);
+        for x in [inset_x, size - 1 - inset_x] {
+            for y in (size / 4)..(size * 3 / 4) {
+                let alpha = rgba[((y * width + x) * 4 + 3) as usize];
+                assert_eq!(
+                    alpha, 255,
+                    "{BRAND_LOGO_PATH} at {size}x{size} has semi-transparent seam pixel at ({x}, {y}) (alpha={alpha})"
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_bundled_themes_actual_text_pairs_have_readable_contrast() {
         fn luminance(color: gpui_kit::Hsla) -> f64 {
