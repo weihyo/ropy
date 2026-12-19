@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+- Keep a pinned popup's custom size and position when refocusing it.
+
+### Performance improvements
+
+- Speed up reopening the history popup by reusing the cached first page when clipboard history has not changed, overlapping first-page reads with transient Wayland window creation to eliminate loading-spinner flashes, skipping redundant hidden redraws and focus queries, and reducing Hyprland rule and focus overhead on warm opens.
+
 ## [0.8.0-rc.1] - 2026-12-19
 
 ### Improvements

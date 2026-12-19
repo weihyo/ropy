@@ -32,15 +32,39 @@ enum Load {
     WaitingForWrite,
     Reading {
         _task: Task<()>,
+        ready: async_channel::Receiver<CompletedRead>,
         refill: Option<Range<usize>>,
     },
     RefillFailed(Range<usize>),
 }
 
+struct CompletedRead {
+    request: Read,
+    result: Result<Option<Results>, RepositoryError>,
+    repo: Arc<ClipboardRepository>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FirstPage {
+    version: u64,
+    query: HistoryQuery,
+    len: usize,
+    next: Option<HistoryCursor>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum HistoryBacking {
+    #[default]
+    Supplied,
+    Stored,
+}
+
 #[derive(Default)]
 pub(super) struct History {
     generation: Arc<()>,
+    backing: HistoryBacking,
     version: Option<u64>,
+    first_page: Option<FirstPage>,
     pub(super) rows: Arc<Vec<HistoryRow>>,
     pub(super) cached: Range<usize>,
     next: Option<HistoryCursor>,
@@ -56,12 +80,13 @@ pub(super) struct History {
 
 impl History {
     pub(super) const fn stored(&self) -> bool {
-        self.version.is_some()
+        matches!(self.backing, HistoryBacking::Stored)
     }
 
     pub(super) fn invalidate(&mut self) {
         self.generation = Arc::default();
         self.next = None;
+        self.first_page = None;
         self.load = Load::WaitingForWrite;
         self.page_failed = false;
         self.advance_from = None;
@@ -87,6 +112,7 @@ struct Results {
     summaries: Vec<Summary>,
     favorites: HashSet<u64>,
     next: Option<HistoryCursor>,
+    first_page: Option<(usize, Option<HistoryCursor>)>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -163,6 +189,7 @@ impl Page {
         cursor: Option<HistoryCursor>,
         cancelled: impl Fn() -> bool + Copy,
     ) -> Result<Option<Results>, RepositoryError> {
+        let from_start = cursor.is_none();
         let mut results = Results {
             next: cursor,
             ..Results::default()
@@ -222,6 +249,9 @@ impl Page {
             results.favorites.extend(page.favorite_ids);
             results.rows.extend(page.records);
             results.next = page.next;
+            if from_start && results.first_page.is_none() {
+                results.first_page = Some((results.rows.len(), results.next.clone()));
+            }
             // Only live anchors determine the read depth, never the old length.
             // An unpinned row can move much farther than a page. Check unresolved
             // IDs once before scanning further, so deletion doesn't scan the DB.
@@ -266,7 +296,7 @@ impl RecordSource {
 
 impl RopyBoard {
     pub(super) fn record_source(&self, id: u64, cx: &Context<'_, Self>) -> Option<RecordSource> {
-        if self.history.version.is_some() {
+        if self.history.stored() {
             Some(RecordSource::Stored(
                 GlobalRepository::global(cx).cloned()?,
                 id,
@@ -282,8 +312,12 @@ impl RopyBoard {
 
     fn history_query(&self, cx: &Context<'_, Self>) -> HistoryQuery {
         let filter = self.filter_state;
+        let text = match self.search_reset {
+            super::SearchReset::Pending => String::new(),
+            super::SearchReset::Idle => self.search_input.read(cx).value().to_string(),
+        };
         HistoryQuery::new(
-            self.search_input.read(cx).value().to_string(),
+            text,
             filter.content_filter,
             filter.search_options,
             filter.favorites_only,
@@ -299,12 +333,22 @@ impl RopyBoard {
         self.history.invalidate();
         self.clear_history_rows();
         self.reload_history(cx);
+        if let Some(span) = self.active_trace_span() {
+            if GlobalRepository::global(cx).get().is_none() {
+                span.history_ready(true, self.filtered_record_len(), false);
+            } else if self.is_history_mutation_running() || self.history_refresh_task.is_some() {
+                span.history_ready(false, self.filtered_record_len(), true);
+            }
+        }
     }
 
     fn clear_history_rows(&mut self) {
         self.selected_index = 0;
         self.supplied_indices = Arc::default();
         self.favorite_ids = Arc::default();
+        self.history.version = None;
+        self.history.first_page = None;
+        self.history.next = None;
         self.history.file_counts = Arc::default();
         self.history.rows = Arc::default();
         self.history.cached = 0..0;
@@ -315,17 +359,58 @@ impl RopyBoard {
         self.grid_layout.clear();
     }
 
+    fn can_reuse_first_page(&self, repo: &ClipboardRepository, query: &HistoryQuery) -> bool {
+        if !self.history.stored()
+            || self.is_history_mutation_running()
+            || self.history_refresh_task.is_some()
+            || self.history.failed()
+            || !matches!(self.history.load, Load::Idle)
+        {
+            return false;
+        }
+        let Some(first_page) = &self.history.first_page else {
+            return false;
+        };
+        let version = repo.history_version();
+        first_page.version == version
+            && self.history.version == Some(version)
+            && first_page.query == *query
+            && self.history.cached == (0..first_page.len)
+            && self.history.rows.len() == first_page.len
+            && self.history.next == first_page.next
+    }
+
     pub(super) fn resume_history(&mut self, cx: &Context<'_, Self>) {
         self.activated = true;
         self.history.preferred = None;
-        // A capture or trim while hidden can change the first row. Never
-        // expose or confirm that stale row while validating the new page.
-        if let Some(version) = self.history.version
-            && GlobalRepository::global(cx)
-                .get()
-                .is_some_and(|repo| repo.history_version() != version)
-        {
-            self.clear_history_rows();
+        let Some(repo) = GlobalRepository::global(cx).get() else {
+            if let Some(span) = self.active_trace_span() {
+                span.history_ready(true, self.filtered_record_len(), false);
+            }
+            return;
+        };
+        let query = self.history_query(cx);
+        if self.can_reuse_first_page(repo, &query) {
+            self.selected_index = 0;
+            self.history.at_end = false;
+            self.history.advance_from = None;
+            self.list_state.reset(self.history.rows.len());
+            self.grid_scroll_handle
+                .set_offset(gpui_kit::Point::default());
+            if let Some(span) = self.active_trace_span() {
+                span.history_ready(true, self.history.rows.len(), false);
+            }
+            return;
+        }
+        // A capture, trim, search reset, or deep eviction while hidden invalidates
+        // the cached page. Never expose or confirm stale rows while reading afresh.
+        self.clear_history_rows();
+        if self.is_history_mutation_running() || self.history_refresh_task.is_some() {
+            self.history.load = Load::WaitingForWrite;
+            if let Some(span) = self.active_trace_span() {
+                span.history_ready(false, 0, true);
+            }
+            return;
         }
         self.reload_history(cx);
     }
@@ -427,65 +512,119 @@ impl RopyBoard {
                 None => self.page_request(),
             },
         };
-        let read = cx.background_spawn(async move {
+        if let Some(span) = self.active_trace_span()
+            && refill.is_none()
+            && self.history.next.is_none()
+        {
+            span.milestone("history_read_start");
+        }
+        let (tx, ready) = async_channel::bounded(1);
+        cx.background_spawn(async move {
             let result = request.run(&repo);
-            (request, result, repo)
-        });
+            let _ = tx.try_send(CompletedRead {
+                request,
+                result,
+                repo,
+            });
+        })
+        .detach();
+        let rx = ready.clone();
         let task = cx.spawn(async move |board, cx| {
-            let (request, result, repo) = read.await;
+            let Ok(completed) = rx.recv().await else {
+                return;
+            };
             let _ = board.update(cx, |board, cx| {
-                if request.generation.strong_count() == 0
-                    || request.cursor != board.history.next
-                    || request.query != board.history_query(cx)
-                {
-                    return;
+                if board.complete_history_read(completed, cx) {
+                    cx.notify();
                 }
-                if repo.history_version() != request.version {
-                    board.reload_history(cx);
-                    return;
-                }
-                match result {
-                    Ok(Some(results)) => match request.request {
-                        Request::Refill { target, .. } => {
-                            board.history.load = Load::Idle;
-                            board.refill_window(target, results.summaries);
-                        }
-                        Request::Page(page) => {
-                            let mut live = board.refresh_anchors();
-                            if live != page.anchors && results.next.is_some() {
-                                live.observe(&results.rows);
-                                if live.missing() {
-                                    // Navigation overtook the read. Keep the old snapshot
-                                    // until the new one covers the actual selection.
-                                    board.read_history(None, cx);
-                                    return;
-                                }
-                            }
-                            board.apply_history(results, request.version, page.through);
-                        }
-                    },
-                    Ok(None) => board.reload_history(cx),
-                    Err(error) => {
-                        tracing::warn!(%error, "failed to read clipboard history");
-                        board.history.load = match request.request {
-                            Request::Refill { target, .. } => Load::RefillFailed(target),
-                            Request::Page(_) => {
-                                board.history.page_failed = true;
-                                Load::Idle
-                            }
-                        };
-                    }
-                }
-                cx.notify();
             });
         });
         self.history.load = Load::Reading {
             _task: task,
+            ready,
             refill,
         };
     }
 
-    fn apply_history(&mut self, results: Results, version: u64, through: usize) {
+    /// Apply an already-finished background history read synchronously before
+    /// the first transient frame draws, avoiding a 1-frame spinner flash when
+    /// the read completed while native window construction blocked the UI thread.
+    pub(super) fn poll_ready_history_read(&mut self, cx: &Context<'_, Self>) {
+        let completed = match &self.history.load {
+            Load::Reading { ready, .. } => ready.try_recv().ok(),
+            _ => None,
+        };
+        if let Some(completed) = completed {
+            self.complete_history_read(completed, cx);
+        }
+    }
+
+    fn complete_history_read(&mut self, completed: CompletedRead, cx: &Context<'_, Self>) -> bool {
+        let CompletedRead {
+            request,
+            result,
+            repo,
+        } = completed;
+        if request.generation.strong_count() == 0
+            || request.cursor != self.history.next
+            || request.query != self.history_query(cx)
+        {
+            return false;
+        }
+        if repo.history_version() != request.version {
+            self.reload_history(cx);
+            return false;
+        }
+        match result {
+            Ok(Some(results)) => match request.request {
+                Request::Refill { target, .. } => {
+                    self.history.load = Load::Idle;
+                    self.refill_window(target, results.summaries);
+                }
+                Request::Page(page) => {
+                    let mut live = self.refresh_anchors();
+                    if live != page.anchors && results.next.is_some() {
+                        live.observe(&results.rows);
+                        if live.missing() {
+                            // Navigation overtook the read. Keep the old snapshot
+                            // until the new one covers the actual selection.
+                            self.read_history(None, cx);
+                            return false;
+                        }
+                    }
+                    self.apply_history(results, request.version, request.query, page.through);
+                    if let Some(span) = self.active_trace_span()
+                        && request.cursor.is_none()
+                    {
+                        span.history_ready(false, self.filtered_record_len(), false);
+                    }
+                }
+            },
+            Ok(None) => self.reload_history(cx),
+            Err(error) => {
+                if let Some(span) = self.active_trace_span() {
+                    span.cancelled("history_read_error");
+                }
+                tracing::warn!(%error, "failed to read clipboard history");
+                self.history.load = match request.request {
+                    Request::Refill { target, .. } => Load::RefillFailed(target),
+                    Request::Page(_) => {
+                        self.history.page_failed = true;
+                        Load::Idle
+                    }
+                };
+            }
+        }
+        true
+    }
+
+    fn apply_history(
+        &mut self,
+        results: Results,
+        version: u64,
+        query: HistoryQuery,
+        through: usize,
+    ) {
         let old_len = self.filtered_record_len();
         let append = self.history.next.is_some();
         self.history.load = Load::Idle;
@@ -543,7 +682,14 @@ impl RopyBoard {
         }
         self.selected_index = selected;
         self.history.preferred = None;
+        self.history.backing = HistoryBacking::Stored;
         self.history.version = Some(version);
+        self.history.first_page = results.first_page.map(|(len, next)| FirstPage {
+            version,
+            query,
+            len,
+            next,
+        });
         self.history.rows = Arc::new(results.rows);
         self.history.cached = 0..0;
         let end = through.min(extra);
@@ -652,30 +798,48 @@ impl RopyBoard {
 
     pub(in crate::gui) fn suspend_history(&mut self) {
         self.activated = false;
-        self.history.invalidate();
+        self.search_reset = super::SearchReset::Idle;
+        self.transient_render = super::TransientRenderState::Ready;
+        self.history.generation = Arc::default();
+        self.history.page_failed = false;
         self.history.preferred = None;
+        self.history.advance_from = None;
+        self.history.at_end = false;
         self.history.reveal_after_layout = false;
         self.grid_scroll_handle
             .set_offset(gpui_kit::Point::default());
         self.grid_layout.clear();
-        if self.history.version.is_some() {
-            if self.history.cached.start != 0 {
-                self.clear_history_rows();
-                return;
-            }
-            let len = self.history.rows.len().min(HISTORY_PAGE_SIZE);
-            self.history.rows = Arc::new(self.history.rows[..len].to_vec());
-            self.install_window(0..len, Vec::new());
-            self.favorite_ids = Arc::new(
-                self.history
-                    .rows
-                    .iter()
-                    .map(|row| row.id)
-                    .filter(|id| self.favorite_ids.contains(id))
-                    .collect(),
-            );
-            self.list_state.reset(len);
-            self.selected_index = 0;
+        if !self.history.stored() {
+            return;
         }
+        let Some(first_page) = self.history.first_page.clone() else {
+            self.history.load = Load::Idle;
+            self.clear_history_rows();
+            return;
+        };
+        if self.history.version != Some(first_page.version)
+            || self.history.cached.start != 0
+            || self.history.cached.end < first_page.len
+            || self.history.rows.len() < first_page.len
+        {
+            self.history.load = Load::Idle;
+            self.clear_history_rows();
+            return;
+        }
+        let len = first_page.len;
+        self.history.rows = Arc::new(self.history.rows[..len].to_vec());
+        self.install_window(0..len, Vec::new());
+        self.favorite_ids = Arc::new(
+            self.history
+                .rows
+                .iter()
+                .map(|row| row.id)
+                .filter(|id| self.favorite_ids.contains(id))
+                .collect(),
+        );
+        self.history.next = first_page.next;
+        self.history.load = Load::Idle;
+        self.list_state.reset(len);
+        self.selected_index = 0;
     }
 }

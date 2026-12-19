@@ -106,6 +106,11 @@ impl VisibilityTransition {
         self.phase.get()
     }
 
+    #[cfg(target_os = "linux")]
+    fn generation(&self) -> u64 {
+        self.next_generation.get()
+    }
+
     fn finish_if(&self, expected: VisibilityPhase) {
         if self.phase.get() == expected {
             self.phase.set(VisibilityPhase::Idle);
@@ -119,20 +124,79 @@ impl VisibilityTransition {
             VisibilityPhase::Hiding(_) => false,
         }
     }
+
+    fn is_hiding(&self) -> bool {
+        matches!(self.phase.get(), VisibilityPhase::Hiding(_))
+    }
 }
 
-type WindowAction = Box<dyn FnOnce(WindowHandle<Root>, &mut App)>;
+/// Native activation options derived before the board mutates its active flag.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ActivationMode {
+    pub(crate) newly_mapped: bool,
+    pub(crate) reset_geometry: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenPolicy {
+    Show,
+    TrayPanel,
+}
+
+#[derive(Clone, Debug)]
+struct OpenIntent {
+    panel: super::board::ActivePanel,
+    policy: OpenPolicy,
+    token: Option<String>,
+    trace: Option<super::activation_trace::ActivationSpan>,
+}
+
+impl OpenIntent {
+    fn show(token: Option<&str>, trace: Option<super::activation_trace::ActivationSpan>) -> Self {
+        Self {
+            panel: super::board::ActivePanel::ClipboardList,
+            policy: OpenPolicy::Show,
+            token: token.map(str::to_owned),
+            trace,
+        }
+    }
+
+    const fn tray_panel(
+        panel: super::board::ActivePanel,
+        trace: Option<super::activation_trace::ActivationSpan>,
+    ) -> Self {
+        Self {
+            panel,
+            policy: OpenPolicy::TrayPanel,
+            token: None,
+            trace,
+        }
+    }
+
+    fn coalesce(&mut self, next: Self) {
+        self.panel = next.panel;
+        self.policy = next.policy;
+        if next.token.is_some() {
+            self.token = next.token;
+        }
+        if let Some(span) = next.trace {
+            span.milestone("coalesced_into_pending_open");
+        }
+    }
+}
 
 struct Popup {
     handle: Option<WindowHandle<Root>>,
     board: Entity<super::board::RopyBoard>,
-    opening: Option<Vec<WindowAction>>,
+    opening: Option<OpenIntent>,
     lifetime: PopupLifetime,
     visibility: VisibilityTransition,
     #[cfg(target_os = "macos")]
     platform: Option<Rc<dyn gpui_kit::Platform>>,
     #[cfg(target_os = "linux")]
     activation: Option<crate::linux::activation::Activation>,
+    #[cfg(target_os = "linux")]
+    hyprland_focus: Cell<Option<PendingHyprlandFocus>>,
 }
 
 impl Global for Popup {}
@@ -150,6 +214,8 @@ impl Popup {
             platform: None,
             #[cfg(target_os = "linux")]
             activation: None,
+            #[cfg(target_os = "linux")]
+            hyprland_focus: Cell::new(None),
         });
         if lifetime == PopupLifetime::Transient {
             cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
@@ -162,11 +228,106 @@ impl Popup {
     }
 }
 
+/// Cancel any pending Hyprland focus fallback once native focus arrives or
+/// the popup is dismissed.
+#[cfg(target_os = "linux")]
+pub(crate) fn cancel_hyprland_focus_fallback(cx: &App) {
+    if let Some(popup) = cx.try_global::<Popup>() {
+        popup.hyprland_focus.set(None);
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct PendingHyprlandFocus {
+    _task: gpui_kit::Task<()>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PendingHyprlandFocus {
+    fn drop(&mut self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(target_os = "linux")]
+const HYPRLAND_FOCUS_FALLBACK_DELAY: std::time::Duration = std::time::Duration::from_millis(25);
+
+#[cfg(target_os = "linux")]
+fn schedule_hyprland_focus_fallback<T: 'static>(
+    window: &Window,
+    cx: &Context<'_, T>,
+    newly_mapped: bool,
+    trace: Option<super::activation_trace::ActivationSpan>,
+) {
+    let Some(popup) = cx.try_global::<Popup>() else {
+        return;
+    };
+    popup.hyprland_focus.set(None);
+    if !cx.has_global::<crate::linux::hyprland::PopupRules>() || window.is_window_active() {
+        return;
+    }
+    let Some(expected_handle) = popup.handle else {
+        return;
+    };
+    let expected_generation = popup.visibility.generation();
+    let background = cx.background_executor().clone();
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let task_cancelled = cancelled.clone();
+    let task = cx.spawn(async move |_, cx| {
+        if newly_mapped {
+            background.timer(HYPRLAND_FOCUS_FALLBACK_DELAY).await;
+            if task_cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            let should_focus = cx.update(|cx| {
+                let Some(popup) = cx.try_global::<Popup>() else {
+                    return false;
+                };
+                if popup.visibility.generation() != expected_generation
+                    || popup.handle != Some(expected_handle)
+                {
+                    return false;
+                }
+                if !popup.board.read(cx).activated {
+                    return false;
+                }
+                expected_handle
+                    .update(cx, |_, window, _| !window.is_window_active())
+                    .unwrap_or(false)
+            });
+            if !should_focus {
+                return;
+            }
+        }
+        let poll_bg = background.clone();
+        background
+            .spawn(crate::linux::hyprland::focus_popup(
+                poll_bg,
+                task_cancelled,
+                trace,
+            ))
+            .await;
+    });
+    popup.hyprland_focus.set(Some(PendingHyprlandFocus {
+        _task: task,
+        cancelled,
+    }));
+}
+
 /// Ignore stale asynchronous activation or deactivation callbacks while an
 /// app-initiated show or hide transition is still settling.
 pub(crate) fn should_handle_focus_change(focused: bool, cx: &App) -> bool {
     cx.try_global::<Popup>()
         .is_none_or(|popup| popup.visibility.should_handle_focus_change(focused))
+}
+
+/// Returns true while an app-initiated hide transition is still draining so
+/// backends like X11 can skip synchronous focus queries for ignored events.
+pub(crate) fn is_hiding(cx: &App) -> bool {
+    cx.try_global::<Popup>()
+        .is_some_and(|popup| popup.visibility.is_hiding())
 }
 
 /// Exercise the transient popup lifetime with a disposable Driver profile.
@@ -244,6 +405,24 @@ pub(crate) fn install(
     } else {
         None
     };
+    #[cfg(target_os = "linux")]
+    let presentation = if crate::linux::is_wayland() && super::activation_trace::enabled() {
+        popup
+            .handle
+            .update(cx, |_, window, _| {
+                crate::linux::presentation::PresentationTracker::new(window, platform.clone())
+            })
+            .ok()
+            .and_then(|result| {
+                result
+                    .map_err(|error| {
+                        tracing::warn!(%error, "Wayland wp_presentation unavailable");
+                    })
+                    .ok()
+            })
+    } else {
+        None
+    };
     let lifetime = cfg_select! {
         target_os = "linux" => {
             if crate::linux::is_wayland() {
@@ -262,6 +441,16 @@ pub(crate) fn install(
     #[cfg(target_os = "linux")]
     {
         cx.global_mut::<Popup>().activation = activation;
+        if let Some(tracker) = presentation {
+            cx.set_global(tracker);
+            cx.on_app_quit(|cx| {
+                if cx.has_global::<crate::linux::presentation::PresentationTracker>() {
+                    drop(cx.remove_global::<crate::linux::presentation::PresentationTracker>());
+                }
+                async {}
+            })
+            .detach();
+        }
     }
 }
 
@@ -278,74 +467,158 @@ pub(in crate::gui) fn live_window_handle(cx: &App) -> Option<AnyWindowHandle> {
     window_handle(cx).map(Into::into)
 }
 
-/// Reuse the existing popup or queue an action behind the one pending open.
-pub(crate) fn with_window(
-    cx: &mut App,
-    action: impl FnOnce(WindowHandle<Root>, &mut App) + 'static,
-) {
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "Only Linux applies Wayland activation tokens"
+    )
+)]
+fn apply_wayland_token(token: Option<&str>, window: &Window, cx: &App) {
+    #[cfg(not(target_os = "linux"))]
+    let _ = (token, window, cx);
+    #[cfg(target_os = "linux")]
+    if let Some(token) = token
+        && crate::linux::is_wayland()
+        && let Some(activation) = cx.global::<Popup>().activation.as_ref()
+        && let Err(error) = activation.activate(window, token)
+    {
+        tracing::warn!(%error, "failed to apply Wayland activation token");
+    }
+}
+
+fn complete_reopen(result: gpui_kit::Result<OpenedPopup>, open_started: Option<u64>, cx: &mut App) {
+    if !cx.has_global::<Popup>() {
+        return;
+    }
+    let popup = cx.global_mut::<Popup>();
+    let intent = popup.opening.take();
+    let trace = intent.as_ref().and_then(|intent| intent.trace);
+    if let (Some(span), Some(started)) = (trace, open_started) {
+        let duration_us = super::activation_trace::monotonic_ns().saturating_sub(started) / 1_000;
+        span.window_open(false, true, duration_us, result.is_ok());
+    }
+    match result {
+        Ok(OpenedPopup { handle, .. }) => {
+            popup.handle = Some(handle);
+            #[cfg(target_os = "linux")]
+            if let Ok(Err(error)) = handle.update(cx, |_, window, _| refresh_x11(window)) {
+                tracing::warn!(%error, "failed to refresh X11 popup control");
+            }
+            if let Some(intent) = intent {
+                let _ = cx.update_window(handle.into(), |_, window, cx| {
+                    if let Some(board) = board(cx) {
+                        board.update(cx, |board, cx| {
+                            board.finish_transient_open(
+                                intent.panel,
+                                intent.policy == OpenPolicy::TrayPanel,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                    apply_wayland_token(intent.token.as_deref(), window, cx);
+                });
+            }
+        }
+        Err(error) => {
+            popup.handle = None;
+            #[cfg(target_os = "linux")]
+            popup.hyprland_focus.set(None);
+            let board = popup.board.clone();
+            board.update(cx, |board, _| {
+                board.clear_activation_trace(Some("reopen_failed"));
+                board.suspend_history();
+            });
+            tracing::error!(%error, "failed to reopen popup");
+        }
+    }
+}
+
+/// Reuse the existing popup or coalesce an open intent behind the one pending open.
+fn open_with_intent(intent: OpenIntent, cx: &mut App) {
     if let Some(handle) = window_handle(cx) {
-        action(handle, cx);
+        if let Some(span) = intent.trace {
+            let transient = cx
+                .try_global::<Popup>()
+                .is_some_and(|popup| popup.lifetime == PopupLifetime::Transient);
+            span.window_open(true, transient, 0, true);
+            if let Some(board) = board(cx) {
+                board.update(cx, |board, _| {
+                    board.begin_activation_trace(span, true);
+                });
+            }
+        }
+        let _ = cx.update_window(handle.into(), |_, window, cx| {
+            if let Some(board) = board(cx) {
+                board.update(cx, |board, cx| match intent.policy {
+                    OpenPolicy::Show => {
+                        board.on_active_action(&super::board::Active, window, cx);
+                    }
+                    OpenPolicy::TrayPanel => {
+                        board.open_panel_from_tray(intent.panel, window, cx);
+                    }
+                });
+            }
+            apply_wayland_token(intent.token.as_deref(), window, cx);
+        });
         return;
     }
     if !cx.has_global::<Popup>() {
         return;
     }
     let popup = cx.global_mut::<Popup>();
-    if let Some(actions) = &mut popup.opening {
-        actions.push(Box::new(action));
+    if let Some(pending) = &mut popup.opening {
+        pending.coalesce(intent);
         return;
     }
-    popup.opening = Some(vec![Box::new(action)]);
+    let trace = intent.trace;
+    let panel = intent.panel;
+    let from_tray = intent.policy == OpenPolicy::TrayPanel;
+    popup.opening = Some(intent);
     let board = popup.board.clone();
-    let opening = super::app::reopen_window(cx, board);
+    board.update(cx, |board, cx| {
+        board.prepare_for_transient_open(panel, from_tray, trace, cx);
+    });
+    let open_started = trace.map(|_| super::activation_trace::monotonic_ns());
+    if let Some(span) = trace {
+        span.milestone("window_open_start");
+    }
+    let opening = super::app::reopen_window_traced(cx, board, trace);
     cx.spawn(async move |cx| {
         let result = opening.await;
-        cx.update(|cx| {
-            let popup = cx.global_mut::<Popup>();
-            let actions = popup.opening.take().unwrap_or_default();
-            match result {
-                Ok(OpenedPopup { handle, .. }) => {
-                    popup.handle = Some(handle);
-                    #[cfg(target_os = "linux")]
-                    if let Ok(Err(error)) = handle.update(cx, |_, window, _| refresh_x11(window)) {
-                        tracing::warn!(%error, "failed to refresh X11 popup control");
-                    }
-                    for action in actions {
-                        action(handle, cx);
-                    }
-                }
-                Err(error) => tracing::error!(%error, "failed to reopen popup"),
-            }
-        });
+        cx.update(|cx| complete_reopen(result, open_started, cx));
     })
     .detach();
 }
 
 pub(crate) fn show(cx: &mut App) {
-    show_with_token(None, cx);
+    show_with_token_traced(
+        None,
+        super::activation_trace::ActivationSpan::start("tray_show"),
+        cx,
+    );
 }
 
+#[cfg(all(feature = "driver", debug_assertions))]
 pub(crate) fn show_with_token(token: Option<&str>, cx: &mut App) {
-    let token = token.map(str::to_owned);
-    with_window(cx, move |handle, cx| {
-        #[cfg(not(target_os = "linux"))]
-        let _ = token;
-        let _ = cx.update_window(handle.into(), |_, window, cx| {
-            if let Some(board) = board(cx) {
-                board.update(cx, |board, cx| {
-                    board.on_active_action(&super::board::Active, window, cx);
-                });
-            }
-            #[cfg(target_os = "linux")]
-            if let Some(token) = token.as_deref()
-                && crate::linux::is_wayland()
-                && let Some(activation) = cx.global::<Popup>().activation.as_ref()
-                && let Err(error) = activation.activate(window, token)
-            {
-                tracing::warn!(%error, "failed to apply Wayland activation token");
-            }
-        });
-    });
+    show_with_token_traced(token, None, cx);
+}
+
+pub(crate) fn show_with_token_traced(
+    token: Option<&str>,
+    trace: Option<super::activation_trace::ActivationSpan>,
+    cx: &mut App,
+) {
+    if let Some(span) = trace {
+        span.milestone("show_dispatch");
+    }
+    open_with_intent(OpenIntent::show(token, trace), cx);
+}
+
+pub(crate) fn open_panel_from_tray(panel: super::board::ActivePanel, cx: &mut App) {
+    let trace = super::activation_trace::ActivationSpan::start("tray_panel");
+    open_with_intent(OpenIntent::tray_panel(panel, trace), cx);
 }
 
 #[cfg(target_os = "linux")]
@@ -383,18 +656,33 @@ pub(crate) fn initialize(window: &Window) -> Result<(), WindowInitError> {
 
 /// Toggle only for the global shortcut; tray and OS activation remain show-only.
 /// An unfocused pinned popup is brought forward instead of being dismissed.
+#[cfg(test)]
 pub(crate) fn activate_from_hotkey(cx: &AsyncApp, token: Option<&str>) {
+    activate_from_hotkey_traced(cx, token, None);
+}
+
+pub(crate) fn activate_from_hotkey_traced(
+    cx: &AsyncApp,
+    token: Option<&str>,
+    trace: Option<super::activation_trace::ActivationSpan>,
+) {
     cx.update(|cx| {
-        let handle = cx.try_global::<Popup>().and_then(|popup| popup.handle);
+        let trace = trace.or_else(|| super::activation_trace::ActivationSpan::start("hotkey"));
+        if let Some(span) = trace {
+            span.milestone("ui_dispatch");
+        }
+        // Check board activation before querying native focus so hidden X11
+        // windows skip a synchronous `GetInputFocus` round-trip on every show.
+        let activated = board(cx).is_some_and(|board| board.read(cx).activated);
+        let handle = activated
+            .then(|| cx.try_global::<Popup>().and_then(|popup| popup.handle))
+            .flatten();
         let handled = handle.is_some_and(|handle| {
             cx.update_window(handle.into(), |_, window, cx| {
-                if !has_native_focus(window) {
-                    return false;
-                }
                 let Some(board) = board(cx) else {
                     return false;
                 };
-                if !board.read(cx).activated {
+                if !board.read(cx).activated || !has_native_focus(window) {
                     return false;
                 }
                 board.update(cx, |board, cx| {
@@ -404,8 +692,12 @@ pub(crate) fn activate_from_hotkey(cx: &AsyncApp, token: Option<&str>) {
             })
             .unwrap_or(false)
         });
-        if !handled {
-            show_with_token(token, cx);
+        if handled {
+            if let Some(span) = trace {
+                span.cancelled("toggle_dismiss");
+            }
+        } else {
+            show_with_token_traced(token, trace, cx);
         }
     });
 }
@@ -487,6 +779,8 @@ pub(crate) fn hide_window<T>(window: &mut Window, cx: &Context<'_, T>, pinned: b
     if pinned || crate::demo::active(cx) {
         return;
     }
+    #[cfg(target_os = "linux")]
+    cancel_hyprland_focus_fallback(cx);
     let transition = cx
         .try_global::<Popup>()
         .map(|popup| (popup.visibility.clone(), popup.visibility.begin_hide()));
@@ -534,14 +828,24 @@ pub(crate) fn hide_window<T>(window: &mut Window, cx: &Context<'_, T>, pinned: b
 /// the first time the user triggers the hotkey or the tray "Show" entry —
 /// on macOS this maps to `[NSWindow makeKeyAndOrderFront]`, which both
 /// orders the window front and gives it key status.
-pub(crate) fn active_window<T>(window: &mut Window, cx: &Context<'_, T>) {
+pub(crate) fn active_window_traced<T: 'static>(
+    window: &mut Window,
+    cx: &Context<'_, T>,
+    mode: ActivationMode,
+    trace: Option<super::activation_trace::ActivationSpan>,
+) {
     let transition = cx.try_global::<Popup>().map(|popup| {
         (
             popup.visibility.clone(),
             popup.visibility.begin_activation(),
         )
     });
-    super::reset_window_geometry_for_activation(window, super::constants::default_window_size());
+    if mode.reset_geometry {
+        super::reset_window_geometry_for_activation(
+            window,
+            super::constants::default_window_size(),
+        );
+    }
     window.activate_window();
 
     cfg_select! {
@@ -572,12 +876,13 @@ pub(crate) fn active_window<T>(window: &mut Window, cx: &Context<'_, T>) {
             finish_transition_after_drain(transition, cx);
         }
     }
-    #[cfg(target_os = "linux")]
-    if cx.has_global::<crate::linux::hyprland::PopupRules>() {
-        let executor = cx.background_executor().clone();
-        cx.background_spawn(crate::linux::hyprland::focus_popup(executor))
-            .detach();
+    if let Some(span) = trace {
+        span.milestone("native_show");
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = mode.newly_mapped;
+    #[cfg(target_os = "linux")]
+    schedule_hyprland_focus_fallback(window, cx, mode.newly_mapped, trace);
 }
 
 /// Toggle the always-on-top Z-order on platforms that expose it
@@ -1197,5 +1502,237 @@ mod tests {
             "deferred macOS action must run outside any App borrow"
         );
         assert_eq!(visibility.phase(), VisibilityPhase::Idle);
+    }
+
+    #[test]
+    fn test_open_intent_coalescing_keeps_latest_panel_and_token() {
+        let mut intent = OpenIntent::show(Some("token-1"), None);
+        intent.coalesce(OpenIntent::show(None, None));
+        assert_eq!(
+            intent.panel,
+            super::super::board::ActivePanel::ClipboardList
+        );
+        assert_eq!(intent.policy, OpenPolicy::Show);
+        assert_eq!(intent.token.as_deref(), Some("token-1"));
+
+        intent.coalesce(OpenIntent::tray_panel(
+            super::super::board::ActivePanel::Settings,
+            None,
+        ));
+        assert_eq!(intent.panel, super::super::board::ActivePanel::Settings);
+        assert_eq!(intent.policy, OpenPolicy::TrayPanel);
+        assert_eq!(intent.token.as_deref(), Some("token-1"));
+
+        intent.coalesce(OpenIntent::show(Some("token-2"), None));
+        assert_eq!(
+            intent.panel,
+            super::super::board::ActivePanel::ClipboardList
+        );
+        assert_eq!(intent.policy, OpenPolicy::Show);
+        assert_eq!(intent.token.as_deref(), Some("token-2"));
+    }
+
+    #[gpui_kit::test]
+    fn test_transient_reopen_failure_rolls_back_activated_and_allows_retry(cx: &TestAppContext) {
+        install_hidden_test_popup(cx);
+        cx.update(|cx| {
+            let board = board(cx).unwrap();
+            assert!(!board.read(cx).activated);
+            cx.global_mut::<Popup>().opening = Some(OpenIntent::show(None, None));
+            board.update(cx, |board, cx| {
+                board.prepare_for_transient_open(
+                    super::super::board::ActivePanel::ClipboardList,
+                    false,
+                    None,
+                    cx,
+                );
+            });
+            assert!(board.read(cx).activated);
+
+            complete_reopen(
+                Err(std::io::Error::other("simulated open failure").into()),
+                None,
+                cx,
+            );
+            assert!(
+                !board.read(cx).activated,
+                "failed reopen must roll back activated through suspend_history"
+            );
+            assert!(cx.global::<Popup>().opening.is_none());
+            assert!(window_handle(cx).is_none());
+        });
+
+        cx.update(show);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(cx.windows().len(), 1);
+            assert!(board(cx).unwrap().read(cx).activated);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn test_transient_reopen_with_repository_reuses_first_page_with_zero_reads(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Arc::new(
+            crate::repository::ClipboardRepository::open(
+                &dir.path().join("history.redb"),
+                dir.path().join("images"),
+            )
+            .unwrap(),
+        );
+        let first = repo.save_text("first persisted item".into()).unwrap();
+        let second = repo.save_text("second persisted item".into()).unwrap();
+
+        install_hidden_test_popup(cx);
+        cx.update(|cx| {
+            cx.set_global(GlobalRepository::new(Some(repo.clone())));
+        });
+
+        // First open populates repository-backed first page.
+        cx.update(show);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let b = board(cx).unwrap().read(cx);
+            assert_eq!(b.filtered_record_len(), 2);
+            assert_eq!(b.filtered_record_id_at(0), Some(second.id));
+            assert_eq!(b.filtered_record_id_at(1), Some(first.id));
+        });
+        let counts_after_first = repo.history_read_counts();
+        assert_eq!(counts_after_first, (1, 2));
+
+        // Dismiss (destroys transient window) and reopen: must hit cache with 0 reads!
+        let handle = cx.read(window_handle).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(cx.windows().len(), 0));
+
+        cx.update(show);
+        cx.run_until_parked();
+        assert_eq!(
+            repo.history_read_counts(),
+            counts_after_first,
+            "transient reopen with unchanged history must perform zero DB reads"
+        );
+        cx.read(|cx| {
+            let b = board(cx).unwrap().read(cx);
+            assert_eq!(b.filtered_record_len(), 2);
+            assert_eq!(b.filtered_record_id_at(0), Some(second.id));
+        });
+
+        // Dismiss, capture a new record while hidden, reopen: must read once and show newest.
+        let handle = cx.read(window_handle).unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        let third = repo.save_text("third hidden capture".into()).unwrap();
+        cx.update(show);
+        cx.run_until_parked();
+        assert_eq!(
+            repo.history_read_counts(),
+            (counts_after_first.0 + 1, counts_after_first.1 + 3),
+            "transient reopen after hidden capture must read exactly one first page"
+        );
+        cx.read(|cx| {
+            let b = board(cx).unwrap().read(cx);
+            assert_eq!(b.filtered_record_len(), 3);
+            assert_eq!(b.filtered_record_id_at(0), Some(third.id));
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui_kit::test]
+    fn test_cancel_hyprland_focus_fallback_drops_pending_task_and_signals_guard(
+        cx: &TestAppContext,
+    ) {
+        install_hidden_test_popup(cx);
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        cx.update(|cx| {
+            let (_tx, rx) = async_channel::bounded::<()>(1);
+            let task = cx.spawn(async move |_| {
+                let _ = rx.recv().await;
+            });
+            cx.global::<Popup>()
+                .hyprland_focus
+                .set(Some(PendingHyprlandFocus {
+                    _task: task,
+                    cancelled: cancelled.clone(),
+                }));
+            assert!(!cancelled.load(std::sync::atomic::Ordering::Acquire));
+
+            cancel_hyprland_focus_fallback(cx);
+            assert!(
+                cancelled.load(std::sync::atomic::Ordering::Acquire),
+                "cancelling focus fallback must drop its task and signal the background guard"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn test_refocusing_active_pinned_popup_preserves_window_geometry(cx: &mut TestAppContext) {
+        let handle = install_resident_test_popup(cx);
+        activate_from_hotkey(&cx.to_async(), None);
+        cx.run_until_parked();
+
+        let custom_size = gpui_kit::size(gpui_kit::px(520.), gpui_kit::px(640.));
+        cx.simulate_window_resize(handle.into(), custom_size);
+        cx.update_window(handle.into(), |_, window, cx| {
+            board(cx).unwrap().update(cx, |board, _| {
+                board.set_window_pinned(window, true);
+            });
+            assert_eq!(window.bounds().size, custom_size);
+        })
+        .unwrap();
+
+        // Losing focus leaves the pinned popup active; refocusing it must not snap/recenter it.
+        gpui_kit::VisualTestContext::from_window(handle.into(), cx).deactivate_window();
+        cx.run_until_parked();
+        activate_from_hotkey(&cx.to_async(), None);
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(window.is_window_active());
+            assert!(board(cx).unwrap().read(cx).pinned);
+            assert_eq!(
+                window.bounds().size,
+                custom_size,
+                "refocusing an active pinned popup must preserve its custom geometry"
+            );
+        })
+        .unwrap();
+
+        // Dismissing (unpins & hides) then reopening from hidden resets geometry to default.
+        activate_from_hotkey(&cx.to_async(), None);
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!board(cx).unwrap().read(cx).activated));
+
+        activate_from_hotkey(&cx.to_async(), None);
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, _| {
+            assert_eq!(
+                window.bounds().size,
+                crate::gui::constants::default_window_size(),
+                "showing a hidden popup must restore default geometry"
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn test_visibility_transition_reports_hiding_phase() {
+        let visibility = VisibilityTransition::new();
+        assert!(!visibility.is_hiding());
+        let hiding = visibility.begin_hide();
+        assert!(visibility.is_hiding());
+        assert!(!visibility.should_handle_focus_change(true));
+        assert!(!visibility.should_handle_focus_change(false));
+        visibility.finish_if(hiding);
+        assert!(!visibility.is_hiding());
     }
 }

@@ -15,16 +15,20 @@ use gpui_kit::{App, AsyncApp};
 use rust_i18n::t;
 use thiserror::Error;
 
-use crate::gui::settings::GlobalSettings;
+use crate::gui::{activation_trace::ActivationSpan, settings::GlobalSettings};
 
 #[derive(Clone)]
 enum ListenerMessage {
     UpdateHotkey(HotkeyUpdate),
-    HotkeyEvent(GlobalHotKeyEvent),
+    HotkeyEvent {
+        event: GlobalHotKeyEvent,
+        trace: Option<ActivationSpan>,
+    },
     #[cfg(target_os = "linux")]
     PortalActivation {
         id: u32,
         token: Option<String>,
+        trace: Option<ActivationSpan>,
     },
 }
 
@@ -85,7 +89,7 @@ pub(crate) fn start_hotkey_listener<F>(
     on_hotkey: F,
 ) -> async_channel::Sender<HotkeyUpdate>
 where
-    F: Fn(&AsyncApp, Option<&str>) + 'static,
+    F: Fn(&AsyncApp, Option<&str>, Option<ActivationSpan>) + 'static,
 {
     let (tx, rx) = async_channel::unbounded::<HotkeyUpdate>();
     let (message_tx, message_rx) = async_channel::unbounded::<ListenerMessage>();
@@ -181,7 +185,7 @@ async fn run_hotkey_loop<F>(
     async_app: &AsyncApp,
     on_hotkey: &F,
 ) where
-    F: Fn(&AsyncApp, Option<&str>) + 'static,
+    F: Fn(&AsyncApp, Option<&str>, Option<ActivationSpan>) + 'static,
 {
     #[cfg(target_os = "linux")]
     let manager = register_linux_hotkey(
@@ -231,7 +235,7 @@ async fn run_hotkey_loop<F>(
                         message,
                         &mut |_| None,
                         &mut |_| Ok(()),
-                        &mut |token| on_hotkey(async_app, token),
+                        &mut |token, trace| on_hotkey(async_app, token, trace),
                     );
                 },
             )
@@ -250,7 +254,7 @@ async fn run_hotkey_loop<F>(
             message,
             &mut |_| candidate.take(),
             &mut |hotkey| persist_hotkey(hotkey, async_app),
-            &mut |token| on_hotkey(async_app, token),
+            &mut |token, trace| on_hotkey(async_app, token, trace),
         );
     }
 }
@@ -386,25 +390,25 @@ fn process_listener_message<Manager, RegisterHotkey, PersistHotkey, OnHotkey>(
 ) where
     RegisterHotkey: FnMut(&str) -> Option<Manager>,
     PersistHotkey: FnMut(&str) -> Result<(), HotkeyUpdateError>,
-    OnHotkey: FnMut(Option<&str>),
+    OnHotkey: FnMut(Option<&str>, Option<ActivationSpan>),
 {
     match message {
         #[cfg(target_os = "linux")]
-        ListenerMessage::PortalActivation { id, token } => {
+        ListenerMessage::PortalActivation { id, token, trace } => {
             if state.manager.is_some()
                 && state
                     .current_hotkey
                     .parse::<HotKey>()
                     .is_ok_and(|hotkey| hotkey.id == id)
             {
-                on_hotkey(token.as_deref());
+                on_hotkey(token.as_deref(), trace);
             }
         }
         ListenerMessage::UpdateHotkey(request) => {
             let result = update_hotkey(state, &request.hotkey, register_hotkey, persist_hotkey);
             let _ = request.completion.try_send(result);
         }
-        ListenerMessage::HotkeyEvent(event) => {
+        ListenerMessage::HotkeyEvent { event, trace } => {
             if event.state() == HotKeyState::Pressed
                 && state.manager.is_some()
                 && state
@@ -412,7 +416,7 @@ fn process_listener_message<Manager, RegisterHotkey, PersistHotkey, OnHotkey>(
                     .parse::<HotKey>()
                     .is_ok_and(|hotkey| hotkey.id == event.id)
             {
-                on_hotkey(None);
+                on_hotkey(None, trace);
             }
         }
     }
@@ -456,7 +460,10 @@ fn spawn_hotkey_event_forwarder(message_tx: async_channel::Sender<ListenerMessag
     let receiver = GlobalHotKeyEvent::receiver().clone();
     super::utils::spawn_event_forwarder("hotkey-event-forwarder", message_tx, move |forward| {
         while let Ok(event) = receiver.recv() {
-            if !forward(Some(ListenerMessage::HotkeyEvent(event))) {
+            let trace = (event.state() == HotKeyState::Pressed)
+                .then(|| ActivationSpan::start("hotkey_native"))
+                .flatten();
+            if !forward(Some(ListenerMessage::HotkeyEvent { event, trace })) {
                 break;
             }
         }
@@ -597,7 +604,7 @@ mod tests {
                 Some(())
             },
             &mut |hotkey| persist_hotkey(hotkey, &async_app),
-            &mut |_| activated = true,
+            &mut |_, _| activated = true,
         );
         cx.run_until_parked();
         assert!(!registered);
@@ -675,7 +682,7 @@ mod tests {
                 ListenerMessage::UpdateHotkey(request),
                 &mut |_| Some(()),
                 &mut |key| persist_hotkey(key, &async_app),
-                &mut |_| {},
+                &mut |_, _| {},
             );
             cx.run_until_parked();
             cx.update(|cx| {
@@ -792,7 +799,7 @@ mod tests {
                         message,
                         &mut |_| None,
                         &mut |_| Ok(()),
-                        &mut |_| observed.set(observed.get() + 1),
+                        &mut |_, _| observed.set(observed.get() + 1),
                     );
                 },
             )
@@ -815,10 +822,13 @@ mod tests {
             .try_send(update_message("ctrl+shift+d"))
             .expect("second queued update");
         sender
-            .try_send(ListenerMessage::HotkeyEvent(GlobalHotKeyEvent {
-                id: hotkey.id,
-                state: HotKeyState::Pressed,
-            }))
+            .try_send(ListenerMessage::HotkeyEvent {
+                event: GlobalHotKeyEvent {
+                    id: hotkey.id,
+                    state: HotKeyState::Pressed,
+                },
+                trace: None,
+            })
             .expect("activation");
         cx.run_until_parked();
         assert_eq!(
@@ -874,10 +884,11 @@ mod tests {
                 ListenerMessage::PortalActivation {
                     id,
                     token: Some("compositor-token".into()),
+                    trace: None,
                 },
                 &mut |_| None,
                 &mut |_| Ok(()),
-                &mut |token| tokens.push(token.map(str::to_owned)),
+                &mut |token, _| tokens.push(token.map(str::to_owned)),
             );
         }
         assert_eq!(tokens, vec![Some("compositor-token".to_owned())]);
@@ -917,7 +928,7 @@ mod tests {
                 persisted = true;
                 Ok(())
             },
-            &mut |_| {},
+            &mut |_, _| {},
         );
         assert_matches!(
             response.try_recv(),
@@ -996,7 +1007,7 @@ mod tests {
             update_message("ctrl+shift+a"),
             &mut |_| Some("recovered-manager"),
             &mut |_| Ok(()),
-            &mut |_| {},
+            &mut |_, _| {},
         );
         assert_eq!(state.manager, Some("recovered-manager"));
     }
@@ -1025,7 +1036,7 @@ mod tests {
                 Some("updated-manager")
             },
             &mut |_| Ok(()),
-            &mut |_| callback_count.set(callback_count.get() + 1),
+            &mut |_, _| callback_count.set(callback_count.get() + 1),
         );
 
         assert_eq!(state.current_hotkey, "ctrl+shift+b");
@@ -1050,7 +1061,7 @@ mod tests {
                 Some("updated-manager")
             },
             &mut |_| Ok(()),
-            &mut |_| {},
+            &mut |_, _| {},
         );
 
         assert_eq!(state.current_hotkey, "ctrl+shift+a");
@@ -1073,13 +1084,16 @@ mod tests {
 
         process_listener_message(
             &mut listener_state,
-            ListenerMessage::HotkeyEvent(GlobalHotKeyEvent {
-                id: "ctrl+shift+a".parse::<HotKey>().expect("hotkey").id,
-                state,
-            }),
+            ListenerMessage::HotkeyEvent {
+                event: GlobalHotKeyEvent {
+                    id: "ctrl+shift+a".parse::<HotKey>().expect("hotkey").id,
+                    state,
+                },
+                trace: None,
+            },
             &mut |_| Some("updated-manager"),
             &mut |_| Ok(()),
-            &mut |_| callback_count.set(callback_count.get() + 1),
+            &mut |_, _| callback_count.set(callback_count.get() + 1),
         );
 
         assert_eq!(callback_count.get(), expected_callback_count);

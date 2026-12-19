@@ -209,8 +209,10 @@ impl RopyBoard {
                     return;
                 }
                 board.history_refresh_task = None;
-                board.reload_history(cx);
-                cx.notify();
+                if board.activated {
+                    board.reload_history(cx);
+                    cx.notify();
+                }
             });
         }));
     }

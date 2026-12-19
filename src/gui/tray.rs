@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_kit::{App, AppContext, BorrowAppContext, Global, ReadGlobal};
+use gpui_kit::{App, BorrowAppContext, Global, ReadGlobal};
 use rust_i18n::t;
 use thiserror::Error;
 use tray_icon::{
@@ -260,15 +260,7 @@ pub(crate) fn send_open_about(cx: &mut App) {
 }
 
 fn open_panel(panel: super::board::ActivePanel, cx: &mut App) {
-    super::window::with_window(cx, move |window_handle, cx| {
-        let _ = cx.update_window(window_handle.into(), |_, window, cx| {
-            if let Some(board) = super::window::board(cx) {
-                board.update(cx, |board, cx| {
-                    board.open_panel_from_tray(panel, window, cx);
-                });
-            }
-        });
-    });
+    super::window::open_panel_from_tray(panel, cx);
 }
 
 fn install_tray_event_handlers(tx: async_channel::Sender<TrayEvent>) {

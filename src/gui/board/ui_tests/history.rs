@@ -518,3 +518,226 @@ fn test_history_deep_refresh_preserves_visible_anchor_and_hide_releases_pages(
         assert_eq!(view.list_state.logical_scroll_top().item_ix, 0);
     });
 }
+
+#[gpui_kit::test]
+fn test_history_warm_reopen_reuses_first_page_with_zero_reads_and_preserves_continuation(
+    cx: &mut TestAppContext,
+) {
+    for layout in [LayoutMode::List, LayoutMode::Grid] {
+        let HistoryFixture {
+            handle,
+            board,
+            copies,
+            repo,
+            ids,
+            _dir,
+        } = fixture(cx, layout);
+        cx.update_window(handle, |_, window, cx| {
+            board.update(cx, |b, _| b.selected_index = 99);
+            window.press("down", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(repo.history_read_counts(), (1, 200));
+
+        cx.update_window(handle, |_, window, cx| {
+            board.update(cx, |b, _| b.suspend_history());
+            assert_eq!(board.read(cx).filtered_record_len(), 100);
+            board.update(cx, |b, cx| {
+                b.on_active_action(&super::super::Active, window, cx);
+                assert!(
+                    !b.history.show_loading(false),
+                    "cache hit must not flash loading spinner ({layout:?})"
+                );
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            repo.history_read_counts(),
+            (1, 200),
+            "warm reopen must perform zero repository scans or reads ({layout:?})"
+        );
+        cx.update_window(handle, |_, window, cx| {
+            let view = board.read(cx);
+            assert_eq!(view.filtered_record_len(), 100);
+            assert_eq!(view.filtered_record_id_at(0), Some(ids[0]));
+            assert_eq!(view.selected_index, 0);
+            board.update(cx, |b, _| b.selected_index = 99);
+            window.press("down", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let view = board.read(cx);
+            assert_eq!(view.filtered_record_len(), 200, "{layout:?}");
+            assert_eq!(view.filtered_record_id_at(100), Some(ids[100]));
+            assert_eq!(repo.history_read_counts(), (1, 300));
+            board.update(cx, |b, _| b.selected_index = 0);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let completion = match copies.try_recv().unwrap() {
+            CopyRequest::Text { text, completion } => {
+                assert_eq!(text, "history 0");
+                completion
+            }
+            _ => unreachable!(),
+        };
+        completion.try_send(Ok(())).unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+fn test_history_empty_db_cache_hit_distinguished_from_evicted_and_search_cleared_buffers(
+    cx: &mut TestAppContext,
+) {
+    // Validated empty database: warm reopen must hit cache with zero reads.
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Arc::new(
+        ClipboardRepository::open(&dir.path().join("empty.redb"), dir.path().join("images"))
+            .unwrap(),
+    );
+    let (handle, board, _) = open_board_with_settings(cx, vec![], Settings::default());
+    cx.update(|cx| {
+        cx.set_global(GlobalRepository::new(Some(repo.clone())));
+        board.update(cx, |b, cx| b.refresh_records_from_repository(cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(repo.history_read_counts(), (1, 0));
+    cx.update_window(handle, |_, window, cx| {
+        board.update(cx, |b, _| b.suspend_history());
+        board.update(cx, |b, cx| {
+            b.on_active_action(&super::super::Active, window, cx);
+            assert!(!b.history.show_loading(true));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        repo.history_read_counts(),
+        (1, 0),
+        "validated empty DB must reuse cache without rescanning"
+    );
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    // Evicted deep window (cached.start > 0) must never be mistaken for an empty DB.
+    let f = fixture_with_size(cx, LayoutMode::List, 800);
+    f.load_through(cx, 800);
+    let before_evict = f.repo.history_read_counts();
+    cx.update_window(f.handle, |_, window, cx| {
+        f.board.update(cx, |b, _| b.suspend_history());
+        assert_eq!(f.board.read(cx).filtered_record_len(), 0);
+        f.board.update(cx, |b, cx| {
+            b.on_active_action(&super::super::Active, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(f.board.read(cx).filtered_record_len(), 100);
+        assert_eq!(f.board.read(cx).filtered_record_id_at(0), Some(f.ids[0]));
+        assert_eq!(f.repo.history_read_counts().1, before_evict.1 + 100);
+    });
+
+    // Clearing a non-empty search on hide must invalidate cache and reload unfiltered page 0.
+    cx.update_window(f.handle, |_, window, cx| {
+        window.press("/", cx);
+        window.input("timeout", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(f.board.read(cx).filtered_record_len(), 1));
+    cx.update_window(f.handle, |_, window, cx| {
+        f.board.update(cx, |b, cx| {
+            b.clear_search(window, cx);
+            b.suspend_history();
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let before_reopen = f.repo.history_read_counts();
+    cx.update_window(f.handle, |_, window, cx| {
+        f.board.update(cx, |b, cx| {
+            b.on_active_action(&super::super::Active, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(f.board.read(cx).filtered_record_len(), 100);
+        assert_eq!(f.board.read(cx).filtered_record_id_at(0), Some(f.ids[0]));
+        assert_eq!(f.repo.history_read_counts().1, before_reopen.1 + 100);
+    });
+}
+
+#[gpui_kit::test]
+fn test_history_hidden_capture_reloads_one_first_page_and_confirms_newest_record(
+    cx: &mut TestAppContext,
+) {
+    let HistoryFixture {
+        handle,
+        board,
+        copies,
+        repo,
+        _dir,
+        ..
+    } = fixture(cx, LayoutMode::List);
+    cx.update_window(handle, |_, _, cx| {
+        board.update(cx, |b, _| b.suspend_history());
+    })
+    .unwrap();
+    let before = repo.history_read_counts();
+    let newest = repo.save_text("captured while hidden".into()).unwrap();
+    cx.update_window(handle, |_, _, cx| {
+        board.update(cx, |b, cx| b.refresh_records_from_repository(cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        repo.history_read_counts(),
+        before,
+        "hidden capture cleanup must not perform history page reads while hidden"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        board.update(cx, |b, cx| {
+            b.on_active_action(&super::super::Active, window, cx);
+            assert!(
+                b.filtered_record_id_at(0).is_none(),
+                "stale rows must be cleared before read completes"
+            );
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        repo.history_read_counts(),
+        (before.0 + 1, before.1 + 100),
+        "reopen after hidden capture must do exactly one directory scan and one first-page read"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(board.read(cx).filtered_record_id_at(0), Some(newest.id));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let completion = match copies.try_recv().unwrap() {
+        CopyRequest::Text { text, completion } => {
+            assert_eq!(text, "captured while hidden");
+            completion
+        }
+        _ => unreachable!(),
+    };
+    completion.try_send(Ok(())).unwrap();
+    cx.run_until_parked();
+}

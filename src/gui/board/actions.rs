@@ -11,7 +11,6 @@ pub(crate) const QUICK_SELECT_COUNT: usize = 5;
 use crate::{
     config::LayoutMode,
     gui::{
-        active_window,
         board::{ActivePanel, RopyBoard, search::next_content_filter},
         panel::settings,
     },
@@ -20,9 +19,15 @@ use crate::{
 impl RopyBoard {
     /// Clear the search input without taking focus from an active dialog.
     pub(crate) fn clear_search(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.search_input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-        });
+        let needs_clear = {
+            let input = self.search_input.read(cx);
+            !input.value().is_empty() || input.is_composing()
+        };
+        if needs_clear {
+            self.search_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+        }
         if !window.has_active_dialog(cx) {
             window.focus(&self.focus_handle, cx);
         }
@@ -180,6 +185,7 @@ impl RopyBoard {
     ) {
         self.cancel_hover_preview(cx);
         self.move_grid_horizontal(false, cx);
+        self.record_traced_action("select_left");
     }
 
     pub(crate) fn on_select_right(
@@ -190,6 +196,7 @@ impl RopyBoard {
     ) {
         self.cancel_hover_preview(cx);
         self.move_grid_horizontal(true, cx);
+        self.record_traced_action("select_right");
     }
 
     pub(crate) fn on_select_prev(
@@ -205,6 +212,7 @@ impl RopyBoard {
             self.reveal_selected_record();
             cx.notify();
         }
+        self.record_traced_action("select_prev");
     }
 
     pub(crate) fn on_select_next(
@@ -222,6 +230,7 @@ impl RopyBoard {
         } else if count > 0 {
             self.advance_history(cx);
         }
+        self.record_traced_action("select_next");
     }
 
     pub(crate) fn on_confirm_selection(
@@ -230,6 +239,7 @@ impl RopyBoard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.record_traced_action("confirm_selection");
         self.confirm_record(window, cx, self.selected_index);
     }
 
@@ -356,8 +366,21 @@ impl RopyBoard {
 
     /// Finish activation after the caller has chosen its panel and reset policy.
     pub(crate) fn activate_popup(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let mode = crate::gui::window::ActivationMode {
+            newly_mapped: !self.activated,
+            reset_geometry: !(self.pinned && self.activated),
+        };
+        self.activate_popup_with_mode(mode, window, cx);
+    }
+
+    pub(super) fn activate_popup_with_mode(
+        &mut self,
+        mode: crate::gui::window::ActivationMode,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.resume_board_for_activation(window, cx);
-        active_window(window, cx);
+        crate::gui::window::active_window_traced(window, cx, mode, self.active_trace_span());
     }
 
     pub(crate) fn dismiss_from_hotkey(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -435,6 +458,7 @@ impl RopyBoard {
     }
 
     fn dismiss_popup(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.clear_activation_trace(Some("dismissed"));
         self.dismiss_preview(cx);
         if crate::demo::active(cx) {
             window.remove_window();
@@ -469,6 +493,7 @@ impl RopyBoard {
     ) {
         self.cancel_hover_preview(cx);
         window.focus(&self.search_input.focus_handle(cx), cx);
+        self.record_traced_action("focus_search");
     }
 
     pub(crate) fn on_focus_list(

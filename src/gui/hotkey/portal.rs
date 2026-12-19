@@ -131,8 +131,10 @@ impl Registration {
                         .get("activation_token")
                         .and_then(|value| value.downcast_ref::<&str>().ok())
                         .map(str::to_owned);
+                    let trace =
+                        crate::gui::activation_trace::ActivationSpan::start("hotkey_portal");
                     if sender
-                        .try_send(ListenerMessage::PortalActivation { id, token })
+                        .try_send(ListenerMessage::PortalActivation { id, token, trace })
                         .is_err()
                     {
                         break;

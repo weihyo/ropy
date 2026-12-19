@@ -99,7 +99,9 @@ fn start_clipboard_event_handler(
                 if let Some(board) = crate::gui::window::board(cx) {
                     board.update(cx, |board, cx| {
                         board.refresh_records_from_repository(cx);
-                        cx.notify();
+                        if board.activated {
+                            cx.notify();
+                        }
                     });
                 }
             });
@@ -183,8 +185,8 @@ fn setup_hotkey_listener(
     hotkey_str: String,
     cx: &App,
 ) -> async_channel::Sender<crate::gui::hotkey::HotkeyUpdate> {
-    crate::gui::hotkey::start_hotkey_listener(hotkey_str, cx, move |async_app, token| {
-        crate::gui::window::activate_from_hotkey(async_app, token);
+    crate::gui::hotkey::start_hotkey_listener(hotkey_str, cx, move |async_app, token, trace| {
+        crate::gui::window::activate_from_hotkey_traced(async_app, token, trace);
     })
 }
 

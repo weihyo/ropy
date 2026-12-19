@@ -199,6 +199,7 @@ impl Registration {
         let socket = connection.events()?;
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
         let shutdown_socket = socket.try_clone()?;
+        let reload_watcher = crate::linux::hyprland::ReloadWatcherGuard::acquire();
         let token = format!(
             "ropy:{}:{}",
             std::process::id(),
@@ -213,7 +214,9 @@ impl Registration {
         let worker = thread::Builder::new()
             .name("hyprland-hotkey".into())
             .spawn(move || {
+                let _reload_watcher = reload_watcher;
                 listen(socket, &chord, &token, &sender, &worker_stop, || {
+                    crate::linux::hyprland::notify_config_reloaded();
                     tracing::debug!(id = chord.id, "restoring Hyprland shortcut after reload");
                     if let Err(error) = install(&connection, &chord, &token) {
                         tracing::warn!(%error, "failed to restore Hyprland shortcut after reload");
@@ -259,12 +262,17 @@ fn listen(
             Ok(_) => {
                 match event(&line, token.as_bytes()) {
                     Some(Event::Activate) => {
+                        let trace =
+                            crate::gui::activation_trace::ActivationSpan::start("hotkey_hyprland");
                         tracing::debug!(id = chord.id, "Hyprland shortcut activated");
                         if sender
-                            .try_send(ListenerMessage::HotkeyEvent(GlobalHotKeyEvent {
-                                id: chord.id,
-                                state: HotKeyState::Pressed,
-                            }))
+                            .try_send(ListenerMessage::HotkeyEvent {
+                                event: GlobalHotKeyEvent {
+                                    id: chord.id,
+                                    state: HotKeyState::Pressed,
+                                },
+                                trace,
+                            })
                             .is_err()
                         {
                             break;
@@ -335,7 +343,7 @@ mod tests {
         }
         assert!(matches!(
             receiver.try_recv(),
-            Ok(ListenerMessage::HotkeyEvent(_))
+            Ok(ListenerMessage::HotkeyEvent { .. })
         ));
         connection.request("/reload config-only").expect("reload");
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -359,7 +367,7 @@ mod tests {
         }
         assert!(matches!(
             receiver.try_recv(),
-            Ok(ListenerMessage::HotkeyEvent(_))
+            Ok(ListenerMessage::HotkeyEvent { .. })
         ));
         drop(registration);
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -489,7 +497,7 @@ mod tests {
 
         assert!(matches!(
             receiver.try_recv(),
-            Ok(ListenerMessage::HotkeyEvent(event))
+            Ok(ListenerMessage::HotkeyEvent { event, .. })
                 if event.id == chord.id && event.state == HotKeyState::Pressed
         ));
     }

@@ -46,5 +46,6 @@ Repository instructions for AI agents live in [`AGENTS.md`](../AGENTS.md), and `
 
 - [Release benchmark baseline](benchmarks.md): run storage, executable-size and isolated macOS RSS measurements; retain comparable results.
 - [Search benchmark and implementation](search-performance.md): matching contracts, workload, selected algorithm and reproduction commands.
+- [Popup activation](popup-activation.md): activation latency measurement, implemented optimizations, isolated Hyprland measurements and untested platform status across Windows, macOS, X11 and native Wayland.
 - [Benchmark evidence index](benchmarks/README.md): dated measurements and release-size decisions. Historical numbers are not measurements of the current checkout.
 - [Changelog](../CHANGELOG.md): curated release history of user-visible changes, not a task list.

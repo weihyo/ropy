@@ -4,6 +4,8 @@
 pub mod activation;
 /// Hyprland IPC and session integration.
 pub mod hyprland;
+/// Opt-in Wayland presentation-time observer for activation tracing.
+pub mod presentation;
 
 use std::{
     ffi::OsStr,
@@ -113,10 +115,16 @@ impl Instance {
                 return;
             }
         };
-        let (tx, rx) = async_channel::bounded::<Option<String>>(1);
+        let (tx, rx) = async_channel::bounded::<(
+            Option<String>,
+            Option<crate::gui::activation_trace::ActivationSpan>,
+        )>(1);
         if self.show_on_start {
             // GPUI already applies the startup token to the first surface.
-            let _ = tx.try_send(None);
+            let _ = tx.try_send((
+                None,
+                crate::gui::activation_trace::ActivationSpan::start("cli_show_start"),
+            ));
         }
         let result = std::thread::Builder::new()
             .name("linux-activation".into())
@@ -132,7 +140,12 @@ impl Instance {
                         }
                     };
                     if let Ok(token) = decode_activation(&message[..size])
-                        && tx.force_send(token).is_err()
+                        && tx
+                            .force_send((
+                                token,
+                                crate::gui::activation_trace::ActivationSpan::start("cli_show"),
+                            ))
+                            .is_err()
                     {
                         break;
                     }
@@ -143,8 +156,10 @@ impl Instance {
         }
         cx.set_global(self);
         cx.spawn(async move |cx| {
-            while let Ok(token) = rx.recv().await {
-                cx.update(|cx| crate::gui::window::show_with_token(token.as_deref(), cx));
+            while let Ok((token, trace)) = rx.recv().await {
+                cx.update(|cx| {
+                    crate::gui::window::show_with_token_traced(token.as_deref(), trace, cx);
+                });
             }
         })
         .detach();

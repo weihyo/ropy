@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use gpui_kit::BorrowAppContext;
 use gpui_kit::{
     AnyElement, Context, Render, Window,
     base::TestSupportExt,
@@ -38,7 +40,87 @@ fn render_error_alert(
 
 impl Render for RopyBoard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let presentation_probe = self.prepare_activation_render_trace();
         let body = self.render_board(window, cx);
+        let body = if let Some((span, configured)) = presentation_probe {
+            let weak_board = cx.weak_entity();
+            gpui_kit::div()
+                .relative()
+                .size_full()
+                .child(body)
+                .child(
+                    gpui_kit::canvas(
+                        |_, _, _| {},
+                        move |_, (), window, cx| {
+                            if !configured {
+                                span.milestone("content_paint_pre_configure");
+                                return;
+                            }
+                            span.milestone("content_paint");
+                            let weak_for_mark = weak_board.clone();
+                            cx.defer(move |cx| {
+                                let _ = weak_for_mark.update(cx, |board, _| {
+                                    if let Some(trace) = board.active_trace.as_mut()
+                                        && trace.span.id() == span.id()
+                                    {
+                                        trace.mark_painted_content();
+                                    }
+                                });
+                            });
+                            #[cfg(target_os = "linux")]
+                            if cx.has_global::<crate::linux::presentation::PresentationTracker>() {
+                                let requested = cx.update_global::<
+                                    crate::linux::presentation::PresentationTracker,
+                                    _,
+                                >(|tracker, _| tracker.request_feedback(window, span));
+                                if requested.is_ok() {
+                                    cx.spawn(async move |cx| {
+                                        for _ in 0..150 {
+                                            cx.background_executor()
+                                                .timer(std::time::Duration::from_millis(2))
+                                                .await;
+                                            let remaining = cx.update(|cx| {
+                                                if cx.has_global::<crate::linux::presentation::PresentationTracker>() {
+                                                    cx.update_global::<
+                                                        crate::linux::presentation::PresentationTracker,
+                                                        _,
+                                                    >(|tracker, _| tracker.dispatch_pending())
+                                                } else {
+                                                    0
+                                                }
+                                            });
+                                            if remaining == 0 {
+                                                break;
+                                            }
+                                        }
+                                    })
+                                    .detach();
+                                }
+                            }
+                            window.on_next_frame(move |_, cx| {
+                                #[cfg(not(target_os = "linux"))]
+                                let _ = cx;
+                                span.milestone("frame_callback");
+                                #[cfg(target_os = "linux")]
+                                if cx.has_global::<crate::linux::presentation::PresentationTracker>()
+                                {
+                                    cx.update_global::<
+                                        crate::linux::presentation::PresentationTracker,
+                                        _,
+                                    >(|tracker, _| {
+                                        let _ = tracker.dispatch_pending();
+                                    });
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+                .into_any_element()
+        } else {
+            body
+        };
         if crate::demo::ready(cx) {
             return gpui_kit::div()
                 .id("demo-ready")
@@ -52,6 +134,50 @@ impl Render for RopyBoard {
 }
 
 impl RopyBoard {
+    const fn active_panel_name(&self) -> &'static str {
+        match self.active_panel {
+            ActivePanel::ClipboardList => "clipboard_list",
+            ActivePanel::Settings => "settings",
+            ActivePanel::About => "about",
+            ActivePanel::Help => "help",
+            ActivePanel::Shortcuts => "shortcuts",
+            ActivePanel::Themes => "themes",
+        }
+    }
+
+    fn prepare_activation_render_trace(
+        &mut self,
+    ) -> Option<(crate::gui::activation_trace::ActivationSpan, bool)> {
+        if !self.activated {
+            return None;
+        }
+        let mut trace = self.active_trace?;
+        if !trace.is_configured() {
+            return None;
+        }
+        let rows = self.filtered_record_len();
+        let empty = rows == 0;
+        let loading =
+            self.active_panel == ActivePanel::ClipboardList && self.history.show_loading(empty);
+        let panel = self.active_panel_name();
+        if loading {
+            if !trace.drew_spinner() {
+                trace.mark_drew_spinner();
+                trace.span.draw("spinner_draw", rows, empty, true, panel);
+                self.active_trace = Some(trace);
+            }
+            return None;
+        }
+        if !trace.drew_content() {
+            trace.mark_drew_content();
+            trace.span.draw("content_draw", rows, empty, false, panel);
+            self.active_trace = Some(trace);
+        }
+        if !trace.painted_content() {
+            return Some((trace.span, true));
+        }
+        None
+    }
     fn render_board(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let mut base = v_flex()
             .id("ropy-board")
@@ -65,7 +191,8 @@ impl RopyBoard {
             .px_4()
             .pb_4();
 
-        if !self.activated {
+        if !self.activated || self.transient_render == super::TransientRenderState::DeferInitialDraw
+        {
             return gpui_kit::div().size_full().child(base).into_any_element();
         }
 

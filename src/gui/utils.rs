@@ -122,6 +122,29 @@ struct ActivationWindowGeometry {
 }
 
 #[cfg(any(test, target_os = "windows"))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct WindowGeometrySnapshot {
+    frame_extents: WindowFrameExtents,
+    current_geometry: Option<ActivationWindowGeometry>,
+}
+
+#[cfg(any(test, target_os = "windows"))]
+const fn should_apply_activation_window_geometry(
+    current: Option<ActivationWindowGeometry>,
+    target: ActivationWindowGeometry,
+) -> bool {
+    match current {
+        Some(actual) => {
+            actual.left != target.left
+                || actual.top != target.top
+                || actual.width != target.width
+                || actual.height != target.height
+        }
+        None => true,
+    }
+}
+
+#[cfg(any(test, target_os = "windows"))]
 fn calculate_activation_window_geometry(
     work_area: MonitorWorkArea,
     logical_size: Size<Pixels>,
@@ -157,21 +180,21 @@ fn calculate_activation_window_geometry(
 }
 
 #[cfg(target_os = "windows")]
-fn window_frame_extents(hwnd: *mut std::ffi::c_void) -> WindowFrameExtents {
+fn window_geometry_snapshot(hwnd: *mut std::ffi::c_void) -> WindowGeometrySnapshot {
     // SAFETY: see module-level note. Read-only geometry queries.
     unsafe {
         if IsIconic(hwnd) != 0 {
-            return WindowFrameExtents::default();
+            return WindowGeometrySnapshot::default();
         }
 
         let mut window_rect = RECT::default();
         if GetWindowRect(hwnd, &raw mut window_rect) == 0 {
-            return WindowFrameExtents::default();
+            return WindowGeometrySnapshot::default();
         }
 
         let mut client_rect = RECT::default();
         if GetClientRect(hwnd, &raw mut client_rect) == 0 {
-            return WindowFrameExtents::default();
+            return WindowGeometrySnapshot::default();
         }
 
         let mut client_top_left = POINT {
@@ -185,14 +208,22 @@ fn window_frame_extents(hwnd: *mut std::ffi::c_void) -> WindowFrameExtents {
         if ClientToScreen(hwnd, &raw mut client_top_left) == 0
             || ClientToScreen(hwnd, &raw mut client_bottom_right) == 0
         {
-            return WindowFrameExtents::default();
+            return WindowGeometrySnapshot::default();
         }
 
-        WindowFrameExtents {
-            left: client_top_left.x - window_rect.left,
-            top: client_top_left.y - window_rect.top,
-            right: window_rect.right - client_bottom_right.x,
-            bottom: window_rect.bottom - client_bottom_right.y,
+        WindowGeometrySnapshot {
+            frame_extents: WindowFrameExtents {
+                left: client_top_left.x - window_rect.left,
+                top: client_top_left.y - window_rect.top,
+                right: window_rect.right - client_bottom_right.x,
+                bottom: window_rect.bottom - client_bottom_right.y,
+            },
+            current_geometry: Some(ActivationWindowGeometry {
+                left: window_rect.left,
+                top: window_rect.top,
+                width: window_rect.right - window_rect.left,
+                height: window_rect.bottom - window_rect.top,
+            }),
         }
     }
 }
@@ -241,6 +272,7 @@ fn reset_window_geometry_with_current_monitor_dpi(
     }
 
     let scale_factor = current_monitor_scale_factor(hwnd, monitor);
+    let snapshot = window_geometry_snapshot(hwnd);
     let geometry = calculate_activation_window_geometry(
         MonitorWorkArea {
             left: monitor_info.rcWork.left,
@@ -250,8 +282,12 @@ fn reset_window_geometry_with_current_monitor_dpi(
         },
         logical_size,
         scale_factor,
-        window_frame_extents(hwnd),
+        snapshot.frame_extents,
     );
+
+    if !should_apply_activation_window_geometry(snapshot.current_geometry, geometry) {
+        return true;
+    }
 
     // SAFETY: pure size + position update, no Z-order or focus change
     // (`SWP_NOACTIVATE | SWP_NOZORDER`) so it can't race with the later
@@ -325,7 +361,8 @@ mod tests {
     use gpui_kit::{px, size};
 
     use super::{
-        MonitorWorkArea, WindowFrameExtents, calculate_activation_window_geometry,
+        ActivationWindowGeometry, MonitorWorkArea, WindowFrameExtents, WindowGeometrySnapshot,
+        calculate_activation_window_geometry, should_apply_activation_window_geometry,
         spawn_event_forwarder,
     };
 
@@ -413,5 +450,37 @@ mod tests {
         assert_eq!(geometry.height, 722);
         assert_eq!(geometry.left, 704);
         assert_eq!(geometry.top, 179);
+    }
+
+    #[test]
+    fn test_should_apply_activation_window_geometry_skips_matching_non_iconic_rect() {
+        let target = ActivationWindowGeometry {
+            left: 704,
+            top: 179,
+            width: 512,
+            height: 722,
+        };
+        assert!(!should_apply_activation_window_geometry(
+            Some(target),
+            target
+        ));
+        assert!(should_apply_activation_window_geometry(
+            WindowGeometrySnapshot::default().current_geometry,
+            target
+        ));
+        assert!(should_apply_activation_window_geometry(
+            Some(ActivationWindowGeometry {
+                left: target.left + 1,
+                ..target
+            }),
+            target
+        ));
+        assert!(should_apply_activation_window_geometry(
+            Some(ActivationWindowGeometry {
+                height: target.height + 1,
+                ..target
+            }),
+            target
+        ));
     }
 }

@@ -86,17 +86,37 @@ pub(crate) fn create_window(
     last_copy: Arc<Mutex<CopyTracker>>,
     copy_tx: async_channel::Sender<crate::clipboard::CopyRequest>,
 ) -> Task<gpui_kit::Result<OpenedPopup>> {
-    open_window(cx, move |window, cx| {
+    open_window(cx, None, move |window, cx| {
         cx.new(|cx| RopyBoard::new(shared_records, last_copy, copy_tx, window, cx))
     })
 }
 
+#[cfg(test)]
 pub(crate) fn reopen_window(
     cx: &mut App,
     board: Entity<RopyBoard>,
 ) -> Task<gpui_kit::Result<OpenedPopup>> {
-    open_window(cx, move |window, cx| {
-        board.update(cx, |board, cx| board.attach_window(window, cx));
+    reopen_window_traced(cx, board, None)
+}
+
+pub(crate) fn reopen_window_traced(
+    cx: &mut App,
+    board: Entity<RopyBoard>,
+    trace: Option<super::activation_trace::ActivationSpan>,
+) -> Task<gpui_kit::Result<OpenedPopup>> {
+    open_window(cx, trace, move |window, cx| {
+        board.update(cx, |board, cx| {
+            board.attach_window_traced(window, trace, cx);
+        });
+        if let Some(span) = trace {
+            let weak_board = board.downgrade();
+            window.on_next_frame(move |_, cx| {
+                span.milestone("first_frame_tick");
+                let _ = weak_board.update(cx, |board, _| {
+                    board.mark_activation_configured(span);
+                });
+            });
+        }
         board
     })
 }
@@ -112,14 +132,25 @@ enum PopupError {
 
 fn open_window(
     cx: &mut App,
+    trace: Option<super::activation_trace::ActivationSpan>,
     build_board: impl FnOnce(&mut Window, &mut App) -> Entity<RopyBoard> + 'static,
 ) -> Task<gpui_kit::Result<OpenedPopup>> {
     let bounds = Bounds::centered(None, default_window_size(), cx);
+    #[cfg(not(target_os = "linux"))]
+    let _ = trace;
     #[cfg(target_os = "linux")]
-    if let Some(rules) = cx.try_global::<crate::linux::hyprland::PopupRules>()
-        && let Err(error) = rules.prepare(bounds.size.width.into(), bounds.size.height.into())
-    {
-        tracing::warn!(%error, "failed to prepare Hyprland floating popup");
+    if let Some(rules) = cx.try_global::<crate::linux::hyprland::PopupRules>() {
+        let rule_start = trace.map(|_| super::activation_trace::monotonic_ns());
+        let result = rules.prepare(bounds.size.width.into(), bounds.size.height.into());
+        if let (Some(span), Some(started)) = (trace, rule_start) {
+            let duration_us =
+                super::activation_trace::monotonic_ns().saturating_sub(started) / 1_000;
+            let cached = result.as_ref().copied().unwrap_or(false);
+            span.rule_prepare(cached, duration_us, result.is_ok());
+        }
+        if let Err(error) = result {
+            tracing::warn!(%error, "failed to prepare Hyprland floating popup");
+        }
     }
     let window_opacity_percent = GlobalSettings::read(cx, |s| s.window.opacity_percent);
     let opening = gpui_kit::open_window(

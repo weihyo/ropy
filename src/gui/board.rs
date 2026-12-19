@@ -38,7 +38,7 @@ pub(crate) use actions::{Active, bind_application_keys};
 use filtering::{ClearConfirmAction, filter_and_sort_record_indices};
 use gpui_kit::{
     AppContext, Bounds, Context, Entity, EntityInputHandler, FocusHandle, ListAlignment, ListState,
-    Pixels, Point, ScrollHandle, Subscription, Window,
+    Pixels, Point, ReadGlobal, ScrollHandle, Subscription, Window,
     component::{
         WindowExt,
         input::{InputEvent, InputState},
@@ -131,6 +131,22 @@ impl UiState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum SearchReset {
+    #[default]
+    Idle,
+    Pending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum TransientRenderState {
+    #[default]
+    Ready,
+    /// Skip GPUI's pre-configure throwaway draw inside `open_window_sync` so
+    /// the real first frame paints once after `finish_transient_open`.
+    DeferInitialDraw,
+}
+
 /// `RopyBoard` Main Window Component
 pub(crate) struct RopyBoard {
     pub(crate) records: SharedRecords,
@@ -144,6 +160,8 @@ pub(crate) struct RopyBoard {
     pub(crate) search_input_subscriptions: [Subscription; 2],
     pub(crate) search_input: Entity<InputState>,
     pub(crate) last_search_query: String,
+    pub(super) search_reset: SearchReset,
+    pub(super) transient_render: TransientRenderState,
     pub(crate) list_state: ListState,
     pub(crate) grid_scroll_handle: ScrollHandle,
     grid_layout: records_list::MasonryState,
@@ -183,6 +201,7 @@ pub(crate) struct RopyBoard {
     /// Record ID awaiting single-record delete confirmation
     pending_delete_id: Option<u64>,
     pub(crate) filter_state: FilterState,
+    pub(super) active_trace: Option<super::activation_trace::ActiveTrace>,
 }
 
 impl RopyBoard {
@@ -269,6 +288,14 @@ impl RopyBoard {
             self.settings_editor.scroll = ScrollHandle::new();
         }
         self.set_active_panel(ActivePanel::Settings, window, cx);
+        self.schedule_settings_opacity_slider_reveal(window, cx);
+    }
+
+    pub(crate) fn schedule_settings_opacity_slider_reveal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.settings_editor
             .panel_state
             .window_opacity_slider_visible = false;
@@ -297,8 +324,22 @@ impl RopyBoard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let mode = crate::gui::window::ActivationMode {
+            newly_mapped: !self.activated,
+            reset_geometry: !(self.pinned && self.activated),
+        };
+        self.open_panel_from_tray_with_mode(panel, mode, window, cx);
+    }
+
+    fn open_panel_from_tray_with_mode(
+        &mut self,
+        panel: ActivePanel,
+        mode: crate::gui::window::ActivationMode,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if window.has_active_dialog(cx) {
-            self.activate_popup(window, cx);
+            self.activate_popup_with_mode(mode, window, cx);
             return;
         }
         self.preview_key = preview_window::PreviewKeyState::Released;
@@ -317,7 +358,7 @@ impl RopyBoard {
         } else {
             self.set_active_panel(panel, window, cx);
         }
-        self.activate_popup(window, cx);
+        self.activate_popup_with_mode(mode, window, cx);
     }
 
     pub(crate) fn sync_window_opacity_slider(
@@ -374,9 +415,172 @@ impl RopyBoard {
         crate::gui::tray::TrayState::refresh_menu(cx);
     }
 
+    pub(crate) fn active_trace_span(&self) -> Option<super::activation_trace::ActivationSpan> {
+        self.active_trace.map(|trace| trace.span)
+    }
+
+    pub(crate) const fn begin_activation_trace(
+        &mut self,
+        span: super::activation_trace::ActivationSpan,
+        configured: bool,
+    ) {
+        self.active_trace = Some(super::activation_trace::ActiveTrace::new(span, configured));
+    }
+
+    pub(crate) const fn mark_activation_configured(
+        &mut self,
+        span: super::activation_trace::ActivationSpan,
+    ) {
+        if let Some(trace) = self.active_trace.as_mut()
+            && trace.span.id() == span.id()
+        {
+            trace.mark_configured();
+        }
+    }
+
+    pub(super) fn record_traced_action(&mut self, action: &'static str) {
+        if let Some(trace) = self.active_trace.as_mut()
+            && !trace.logged_action()
+        {
+            trace.mark_logged_action();
+            trace.span.action(action, self.selected_index);
+        }
+    }
+
+    pub(super) fn clear_activation_trace(&mut self, cancel_reason: Option<&'static str>) {
+        if let Some(trace) = self.active_trace.take()
+            && let Some(reason) = cancel_reason
+            && (!trace.drew_content() || !trace.focused())
+        {
+            trace.span.cancelled(reason);
+        }
+    }
+
+    /// Prepare board-only state before reopening a transient native window so
+    /// the requested panel is ready for the first draw and any cache-miss
+    /// history read overlaps with native surface and renderer construction.
+    pub(crate) fn prepare_for_transient_open(
+        &mut self,
+        panel: ActivePanel,
+        from_tray: bool,
+        trace: Option<super::activation_trace::ActivationSpan>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(span) = trace {
+            self.begin_activation_trace(span, false);
+        }
+        self.last_search_query.clear();
+        self.search_reset = SearchReset::Pending;
+        self.transient_render = TransientRenderState::DeferInitialDraw;
+        self.selected_index = 0;
+        self.preview_key = preview_window::PreviewKeyState::Released;
+        self.dismiss_preview(cx);
+        self.cancel_shortcut_recording(cx);
+        self.ui_state = UiState::default();
+        self.pending_delete_id = None;
+        self.invalidate_copy_confirmation();
+        if from_tray {
+            if self.settings_editor.hotkey.recording {
+                self.settings_editor.hotkey.recording = false;
+                self.settings_editor
+                    .pending_hotkey
+                    .clone_from(&self.settings_editor.hotkey_before_recording);
+            }
+            if self.active_panel == ActivePanel::Settings && panel != ActivePanel::Settings {
+                self.reset_settings_board_state(cx);
+            }
+            self.active_panel = panel;
+        } else {
+            if self.active_panel == ActivePanel::Settings {
+                self.reset_settings_board_state(cx);
+            }
+            if !matches!(
+                self.active_panel,
+                ActivePanel::Shortcuts | ActivePanel::Themes
+            ) {
+                self.active_panel = ActivePanel::ClipboardList;
+            }
+        }
+        if !self.activated {
+            self.resume_history(cx);
+        }
+    }
+
+    fn reset_settings_board_state(&mut self, cx: &Context<'_, Self>) {
+        let settings = GlobalSettings::read(cx, Clone::clone);
+        self.confirm_mode = settings.confirm.mode;
+        self.layout_mode = settings.layout.mode;
+        self.settings_editor.window_opacity_percent = settings.window.opacity_percent;
+        self.settings_editor.hotkey.recording = false;
+        self.settings_editor
+            .panel_state
+            .window_opacity_slider_visible = false;
+        if !self.settings_editor.hotkey.saving {
+            self.settings_editor
+                .pending_hotkey
+                .clone_from(&settings.hotkey.activation_key);
+            self.settings_editor.hotkey_before_recording = settings.hotkey.activation_key;
+        }
+    }
+
+    /// Reconcile the coalesced open intent once a transient window is ready.
+    pub(crate) fn finish_transient_open(
+        &mut self,
+        panel: ActivePanel,
+        from_tray: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.transient_render = TransientRenderState::Ready;
+        self.poll_ready_history_read(cx);
+        let mode = crate::gui::window::ActivationMode {
+            newly_mapped: true,
+            reset_geometry: true,
+        };
+        if from_tray {
+            if self.active_panel != panel {
+                self.open_panel_from_tray_with_mode(panel, mode, window, cx);
+                return;
+            }
+            if panel == ActivePanel::Settings {
+                self.schedule_settings_opacity_slider_reveal(window, cx);
+            }
+            self.activate_popup_with_mode(mode, window, cx);
+            return;
+        }
+        if self.active_panel == ActivePanel::Settings {
+            crate::gui::panel::settings::reset_settings_dialog(self, window, cx);
+        } else if !matches!(
+            self.active_panel,
+            ActivePanel::Shortcuts | ActivePanel::Themes
+        ) {
+            self.active_panel = ActivePanel::ClipboardList;
+        }
+        self.reveal_selected_record();
+        self.activate_popup_with_mode(mode, window, cx);
+    }
+
     // Input and selection controls retain window-bound subscriptions. Rebuild them
     // when a Wayland surface is reopened; keep history, tasks and update state alive.
+    #[cfg(test)]
     pub(crate) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.attach_window_traced(window, None, cx);
+    }
+
+    pub(crate) fn attach_window_traced(
+        &mut self,
+        window: &mut Window,
+        trace: Option<super::activation_trace::ActivationSpan>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let attach_started = trace.map(|_| super::activation_trace::monotonic_ns());
+        if let Some(span) = trace
+            && self
+                .active_trace
+                .is_none_or(|active| active.span.id() != span.id())
+        {
+            self.begin_activation_trace(span, false);
+        }
         // Native registration can outlive a Wayland surface. Keep its draft and
         // submission guard until completion, even as window-bound inputs change.
         let pending_hotkey_save = self
@@ -389,7 +593,11 @@ impl RopyBoard {
         self.theme_catalog_subscription = Self::observe_themes(window, cx);
         self.search_input = cx.new(|cx| InputState::new(window, cx));
         self.search_input_subscriptions = Self::observe_search(&self.search_input, cx);
+        let editor_started = trace.map(|_| super::activation_trace::monotonic_ns());
         self.settings_editor = SettingsEditor::new(window, cx);
+        let editor_us = editor_started.map_or(0, |started| {
+            super::activation_trace::monotonic_ns().saturating_sub(started) / 1_000
+        });
         if let Some(candidate) = pending_hotkey_save {
             self.settings_editor.hotkey.saving = true;
             self.settings_editor.pending_hotkey.clone_from(&candidate);
@@ -406,20 +614,25 @@ impl RopyBoard {
             draft.attach_window(window, cx);
         }
         self.last_search_query.clear();
+        self.search_reset = SearchReset::Idle;
         self.invalidate_copy_confirmation();
-        if !matches!(
-            self.active_panel,
-            ActivePanel::Shortcuts | ActivePanel::Themes
-        ) {
-            self.active_panel = ActivePanel::ClipboardList;
-        }
         self.cancel_shortcut_recording(cx);
         self.dismiss_preview(cx);
         self.preview_key = preview_window::PreviewKeyState::Released;
         self.ui_state = UiState::default();
         self.pending_delete_id = None;
-        self.sync_filtered_records(cx);
+        if crate::gui::repository::GlobalRepository::global(cx)
+            .get()
+            .is_none()
+        {
+            self.sync_filtered_records(cx);
+        }
         window.focus(&self.focus_handle, cx);
+        if let (Some(span), Some(started)) = (trace, attach_started) {
+            let duration_us =
+                super::activation_trace::monotonic_ns().saturating_sub(started) / 1_000;
+            span.board_attached(duration_us, editor_us);
+        }
     }
 
     pub(super) fn handle_focus_lost(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -444,11 +657,22 @@ impl RopyBoard {
         // Hide when the OS deactivates the window, not when an inner control
         // changes focus while the popup is being restored.
         cx.observe_window_activation(window, move |this, window, cx| {
+            if crate::gui::window::is_hiding(cx) {
+                return;
+            }
             let focused = crate::gui::window::has_native_focus(window);
             if !crate::gui::window::should_handle_focus_change(focused, cx) {
                 return;
             }
             if focused {
+                #[cfg(target_os = "linux")]
+                crate::gui::window::cancel_hyprland_focus_fallback(cx);
+                if let Some(trace) = this.active_trace.as_mut()
+                    && !trace.focused()
+                {
+                    trace.mark_focused();
+                    trace.span.focus("focus_completed", true);
+                }
                 this.refresh_system_appearance(window, cx);
                 // Windows can restore this window from a second process before
                 // a tray or hotkey action has ever initialized the board.
@@ -501,7 +725,9 @@ impl RopyBoard {
             } else {
                 this.sync_filtered_records(cx);
             }
-            cx.notify();
+            if this.activated {
+                cx.notify();
+            }
         });
         let focus = cx.subscribe(search_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Focus | InputEvent::Blur) {
@@ -563,6 +789,8 @@ impl RopyBoard {
             search_input_subscriptions,
             search_input,
             last_search_query: String::new(),
+            search_reset: SearchReset::Idle,
+            transient_render: TransientRenderState::Ready,
             grid_scroll_handle: ScrollHandle::new(),
             grid_layout: records_list::MasonryState::default(),
             ui_state: UiState::default(),
@@ -599,6 +827,7 @@ impl RopyBoard {
             clear_confirm_action: ClearConfirmAction::AllHistory,
             pending_delete_id: None,
             filter_state: FilterState::default(),
+            active_trace: None,
         }
     }
 }

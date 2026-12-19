@@ -1,3 +1,5 @@
+/// Opt-in monotonic activation latency tracing.
+pub mod activation_trace;
 /// Window creation, asset loading, and theme application.
 pub mod app;
 /// Main clipboard board UI and interactions.
@@ -34,7 +36,7 @@ pub(crate) use tray::start_tray_handler;
 #[cfg(target_os = "macos")]
 pub(crate) use utils::set_activation_policy_accessory;
 pub(crate) use utils::{reset_window_geometry_for_activation, surface_with_opacity};
-pub(crate) use window::{active_window, hide_window};
+pub(crate) use window::hide_window;
 
 /// Shared board projection of persisted history.
 pub(crate) type SharedRecords =

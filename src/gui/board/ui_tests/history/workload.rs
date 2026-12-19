@@ -75,6 +75,48 @@ fn test_history_long_scroll_workload(cx: &mut TestAppContext) {
     sample(cx, "hidden", start);
 }
 
+type BoardMeasureAction =
+    dyn Fn(&mut RopyBoard, &mut gpui_kit::Window, &mut gpui_kit::Context<'_, RopyBoard>);
+
+fn run_reopen_workload_checks(
+    repo: &ClipboardRepository,
+    cx: &mut TestAppContext,
+    measure: &dyn Fn(&str, &mut TestAppContext, &BoardMeasureAction) -> usize,
+) {
+    assert_eq!(measure("hidden", cx, &|b, _, _| b.suspend_history()), 100);
+    let before_hit = repo.history_read_counts();
+    assert_eq!(
+        measure("reopen-hit", cx, &|b, w, cx| b.activate_popup(w, cx)),
+        100
+    );
+    assert_eq!(
+        repo.history_read_counts(),
+        before_hit,
+        "warm cache hit must perform zero scans and zero reads"
+    );
+    assert_eq!(
+        measure("reopen-next", cx, &|b, _, cx| b.advance_history(cx)),
+        200
+    );
+    assert_eq!(
+        repo.history_read_counts(),
+        (before_hit.0, before_hit.1 + 100),
+        "continuation after cache hit must read only page 2"
+    );
+    assert_eq!(measure("hidden-2", cx, &|b, _, _| b.suspend_history()), 100);
+    let before_miss = repo.history_read_counts();
+    repo.save_text("hidden-capture".into()).unwrap();
+    assert_eq!(
+        measure("reopen-miss", cx, &|b, w, cx| b.activate_popup(w, cx)),
+        100
+    );
+    assert_eq!(
+        repo.history_read_counts(),
+        (before_miss.0 + 1, before_miss.1 + 100),
+        "hidden capture reopen must perform one scan and one first-page read"
+    );
+}
+
 #[gpui_kit::test]
 #[ignore = "manual redb paging and headless board measurements"]
 #[expect(
@@ -111,13 +153,7 @@ fn test_history_fixed_paging_workload(cx: &mut TestAppContext) {
         let (handle, board, _) = open_board_with_settings(cx, vec![], settings);
         cx.simulate_window_resize(handle, size(px(440.), px(550.)));
         cx.update(|cx| cx.set_global(GlobalRepository::new(Some(repo.clone()))));
-        let measure = |name: &str,
-                       cx: &mut TestAppContext,
-                       action: &dyn Fn(
-            &mut RopyBoard,
-            &mut gpui_kit::Window,
-            &mut gpui_kit::Context<'_, RopyBoard>,
-        )| {
+        let measure = |name: &str, cx: &mut TestAppContext, action: &BoardMeasureAction| {
             let (scans, reads) = repo.history_read_counts();
             let started = Instant::now();
             cx.update_window(handle, |_, window, cx| {
@@ -157,22 +193,17 @@ fn test_history_fixed_paging_workload(cx: &mut TestAppContext) {
                 .refresh_records_from_repository(cx)),
             200
         );
-        assert_eq!(measure("hidden", cx, &|b, _, _| b.suspend_history()), 100);
-        cx.update_window(handle, |_, window, cx| {
-            board.update(cx, |b, cx| b.activate_popup(window, cx));
-        })
-        .unwrap();
-        cx.run_until_parked();
+        run_reopen_workload_checks(&repo, cx, &measure);
         for (query, expected) in [("unique-tail", 1), ("absent", 0)] {
             assert_eq!(
-                measure(query, cx, &|b, w, cx| {
+                measure(query, cx, &move |b, w, cx| {
                     b.search_input
                         .update(cx, |input, cx| input.set_value(query, w, cx));
                 }),
                 expected
             );
         }
-        assert_eq!(repo.history_read_counts().0, 2);
+        assert_eq!(repo.history_read_counts().0, 3);
         cx.update_window(handle, |_, window, _| window.remove_window())
             .unwrap();
         cx.update(|cx| cx.set_global(GlobalRepository::new(None)));
