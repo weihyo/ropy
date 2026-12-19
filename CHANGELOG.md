@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.8.0-rc.2] - 2026-12-19
+
 ### New features
 
 - Add the `ropy@prerelease` Homebrew Cask for prereleases and newer stable releases. Homebrew manages upgrades for both channels.
