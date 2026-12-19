@@ -12,6 +12,10 @@ All notable changes to this project will be documented in this file.
 
 - Speed up reopening the history popup by reusing the cached first page when clipboard history has not changed, overlapping first-page reads with transient Wayland window creation to eliminate loading-spinner flashes, skipping redundant hidden redraws and focus queries, and reducing Hyprland rule and focus overhead on warm opens.
 
+### Bug fixes
+
+- macOS app icons now compile into a native asset catalog without a background seam, filling the standard squircle cleanly across sizes and appearances instead of shrinking inside a gray fallback frame.
+
 ## [0.8.0-rc.1] - 2026-12-19
 
 ### Improvements
