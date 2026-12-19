@@ -6,6 +6,11 @@ on:
     types: [completed]
   workflow_dispatch:
     inputs:
+      package:
+        description: AUR package to synchronize
+        type: choice
+        options: [ropy-bin, ropy-prerelease-bin]
+        default: ropy-bin
       pkgrel:
         description: Optional pkgrel override (leave empty for automatic)
         required: false
@@ -21,10 +26,17 @@ concurrency:
 jobs:
   update-aur:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+       github.event.workflow_run.head_repository.full_name == github.repository))
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.package)) || fromJSON('["ropy-bin","ropy-prerelease-bin"]') }}
+    env:
+      PACKAGE: ${{ matrix.package }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -32,14 +44,24 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Read latest stable release checksums
+      - name: Resolve the current channel from published releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Always resolve latest stable, so a delayed older event cannot downgrade AUR.
-          gh release view --repo weihyo/ropy --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/aur-release.json"
+          set -euo pipefail
+          case "$PACKAGE" in
+            ropy-bin) manifest=latest ;;
+            ropy-prerelease-bin) manifest=prerelease ;;
+            *) exit 1 ;;
+          esac
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -s 'add // []' > "$RUNNER_TEMP/releases.json"
+          python3 scripts/generate_channel_manifests.py \
+            --releases-json "$RUNNER_TEMP/releases.json" --output-dir "$RUNNER_TEMP/site"
+          version="$(jq -er .tag_name "$RUNNER_TEMP/site/updates/$manifest.json")"
+          gh release view "$version" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/aur-release.json"
 
-      - name: Configure AUR SSH and clone ropy-bin
+      - name: Configure AUR SSH and clone the selected package
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: |
@@ -57,24 +79,31 @@ jobs:
           EOF
           chmod 600 "$HOME/.ssh/known_hosts"
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur_ropy -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes"
-          git clone ssh://aur@aur.archlinux.org/ropy-bin.git aur-repo
+          git clone "ssh://aur@aur.archlinux.org/$PACKAGE.git" aur-repo
 
       - name: Generate PKGBUILD
         env:
           INPUT_PKGREL: ${{ inputs.pkgrel }}
         run: |
           version="$(jq -r .tagName "$RUNNER_TEMP/aur-release.json")"
-          git show "refs/tags/$version:assets/logo.svg" > "$RUNNER_TEMP/aur-logo.svg"
+          icon=logo.svg
+          if ! git cat-file -e "refs/tags/$version:assets/$icon" 2>/dev/null; then
+            icon=logo.png
+          fi
+          git show "refs/tags/$version:assets/$icon" > "$RUNNER_TEMP/$icon"
           cp packaging/aur/ropy-bin/ropy.desktop aur-repo/ropy.desktop
 
           extra_args=()
+          if [ "$PACKAGE" = ropy-prerelease-bin ]; then
+            extra_args+=(--prerelease)
+          fi
           if [ -n "$INPUT_PKGREL" ]; then
             extra_args+=(--pkgrel "$INPUT_PKGREL")
           fi
 
           python3 scripts/generate_aur_pkgbuild.py \
             --release-json "$RUNNER_TEMP/aur-release.json" \
-            --icon "$RUNNER_TEMP/aur-logo.svg" \
+            --icon "$RUNNER_TEMP/$icon" \
             --desktop packaging/aur/ropy-bin/ropy.desktop \
             --existing-pkgbuild aur-repo/PKGBUILD \
             "${extra_args[@]}" \
@@ -85,6 +114,9 @@ jobs:
           stage="$RUNNER_TEMP/aur-stage"
           mkdir -p "$stage"
           cp aur-repo/PKGBUILD aur-repo/ropy.desktop "$stage/"
+          if [ -f aur-repo/.SRCINFO ]; then
+            cp aur-repo/.SRCINFO "$stage/previous"
+          fi
           chmod 0777 "$stage"
 
           docker run --rm -v "$stage:/work" -w /work archlinux:base-devel bash -euo pipefail -c '
@@ -100,6 +132,21 @@ jobs:
               makepkg --printsrcinfo > .SRCINFO
               namcap PKGBUILD || true
             "
+            if [ -f previous ]; then
+              version() {
+                local ver rel
+                ver=$(sed -n "s/^[[:space:]]*pkgver = //p" "$1")
+                rel=$(sed -n "s/^[[:space:]]*pkgrel = //p" "$1")
+                echo "${ver:?}-${rel:?}"
+              }
+              old=$(version previous)
+              new=$(version .SRCINFO)
+              order=$(vercmp "$new" "$old")
+              if (( order < 0 )); then
+                echo "Refusing downgrade from $old to $new" >&2
+                exit 1
+              fi
+            fi
           '
           cp "$stage/.SRCINFO" aur-repo/.SRCINFO
 
@@ -116,5 +163,5 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add PKGBUILD .SRCINFO ropy.desktop
-          git commit -m "chore(aur): update ropy-bin to ${pkgver}-${pkgrel}"
+          git commit -m "chore(aur): update $PACKAGE to ${pkgver}-${pkgrel}"
           git push origin HEAD:master

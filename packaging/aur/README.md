@@ -1,12 +1,14 @@
 # AUR packaging
 
-[`ropy-bin`](https://aur.archlinux.org/packages/ropy-bin) packages Ropy's prebuilt Linux release for Arch Linux on `x86_64`. It does not compile Rust code or support ARM64. For other platforms, see the [documentation index](../../docs/README.md).
+Both AUR packages install Ropy's prebuilt Linux binary for Arch Linux on `x86_64`. Neither compiles Rust code or supports ARM64. For other platforms, see the [documentation index](../../docs/README.md).
 
 ## Install from AUR
 
 Use the live AUR package, not the historical `0.7.0-1` recipe under `packaging/aur/ropy-bin/` in the Ropy repository.
 
-If you already use an AUR helper, install with one of these commands:
+Choose one package. [`ropy-bin`](https://aur.archlinux.org/packages/ropy-bin) tracks stable releases. `ropy-prerelease-bin` also accepts alpha, beta and release candidates, then upgrades to the final release. Both provide and conflict with `ropy`, so switching replaces the installed package. They use the same configuration and history. Back up your data before switching to an older version.
+
+For stable releases, use either helper:
 
 ```sh
 yay -S ropy-bin
@@ -14,11 +16,14 @@ yay -S ropy-bin
 paru -S ropy-bin
 ```
 
+To include prereleases, run `yay -S ropy-prerelease-bin` or `paru -S ropy-prerelease-bin`. Continue updating with your usual AUR helper. To switch back, install `ropy-bin`.
+
 Without a helper, install Arch's `base-devel` and `git` packages first. Clone the live recipe into a temporary directory as a regular user:
 
 ```sh
 workdir=$(mktemp -d)
-git clone https://aur.archlinux.org/ropy-bin.git "$workdir/ropy-bin" && cd "$workdir/ropy-bin"
+package=ropy-bin  # or ropy-prerelease-bin
+git clone "https://aur.archlinux.org/$package.git" "$workdir/$package" && cd "$workdir/$package"
 ```
 
 Review `PKGBUILD` and the other files in that checkout before building. From the AUR checkout, run:
@@ -42,7 +47,7 @@ makepkg --verifysource --force
 makepkg --printsrcinfo > .SRCINFO.generated
 diff -u .SRCINFO .SRCINFO.generated
 namcap PKGBUILD
-namcap ropy-bin-*.pkg.tar.zst
+namcap "$(makepkg --packagelist)"
 ```
 
 For an x86_64 clean-chroot build, install Arch's `devtools` and run `extra-x86_64-build`. Check the installed application's menu launch, tray, clipboard capture, activation and package-managed update behavior in an isolated desktop before publishing. See [release acceptance](../../docs/release-acceptance.md) for the GUI validation procedure.
@@ -53,11 +58,11 @@ Dependencies include the release ELF's direct dependencies and the dynamically l
 
 Normal publication is automated by [the AUR workflow](../../.github/workflows/aur.yml). For a manual update, use the [recovery steps below](#update-a-release), not the historical recipe in this repository.
 
-Manual publishing requires an AUR account authorized to maintain `ropy-bin`, its registered SSH public key, and a verified AUR SSH host key. Keep the AUR checkout separate from the Ropy checkout. Do not bypass host verification or commit archives, build directories, or built packages to AUR.
+Manual publishing requires an AUR account authorized to maintain the selected package, its registered SSH public key, and a verified AUR SSH host key. Keep the AUR checkout separate from the Ropy checkout. Do not bypass host verification or commit archives, build directories, or built packages to AUR.
 
 ## Update a release
 
-Automated releases run through `.github/workflows/aur.yml` after a stable GitHub Release succeeds, or manually via `workflow_dispatch`. The workflow uses `scripts/generate_aur_pkgbuild.py` to generate `PKGBUILD`, validates and generates `.SRCINFO` inside an `archlinux:base-devel` container, and pushes to `ssh://aur@aur.archlinux.org/ropy-bin.git` using `AUR_SSH_PRIVATE_KEY`. `PKGBUILD` and `.SRCINFO` in this directory remain as the `0.7.0-1` snapshot; future versions are generated directly from the release metadata rather than committed back to this repository.
+Automated releases run through `.github/workflows/aur.yml` for both packages after a GitHub Release succeeds. To retry one channel, select its package in `workflow_dispatch` on `main`. The workflow uses `scripts/generate_aur_pkgbuild.py` to generate `PKGBUILD`, validates and generates `.SRCINFO` inside an `archlinux:base-devel` container, and pushes to `ssh://aur@aur.archlinux.org/<package>.git` using `AUR_SSH_PRIVATE_KEY`. `PKGBUILD` and `.SRCINFO` in this directory remain as the `0.7.0-1` snapshot; future versions are generated directly from the release metadata rather than committed back to this repository.
 
 When updating dependencies or packaging metadata (`depends` in `scripts/generate_aur_pkgbuild.py` or `ropy.desktop`):
 
@@ -65,10 +70,12 @@ When updating dependencies or packaging metadata (`depends` in `scripts/generate
 2. Submit the generator or `ropy.desktop` change through the contribution workflow.
 3. Trigger `.github/workflows/aur.yml` manually (`workflow_dispatch`) to publish the updated package (`pkgrel` increments automatically when `pkgver` is unchanged).
 
+For `ropy-prerelease-bin`, pass `--prerelease` to the generator even when packaging a stable release. The generator keeps the original tag in download URLs but converts tags such as `0.8.0-rc.1` to `0.8.0rc.1` so pacman orders them below `0.8.0`. Supported suffixes are `alpha`, `beta` and `rc`, optionally followed by a dot and a number.
+
 For manual AUR updates or recovery:
 
-1. Confirm that the new GitHub Release contains the x86_64 Linux archive and the tagged source contains `assets/logo.svg`.
-2. Regenerate `PKGBUILD` locally with `scripts/generate_aur_pkgbuild.py` (or clone `ssh://aur@aur.archlinux.org/ropy-bin.git` and update `pkgver`, `pkgrel`, and checksums; never use `SKIP`).
+1. Confirm that the new GitHub Release contains the x86_64 Linux archive and the tagged source contains `assets/logo.svg` or `assets/logo.png`. Pass the tagged icon with `--icon`.
+2. Regenerate `PKGBUILD` locally with `scripts/generate_aur_pkgbuild.py`. Never use `SKIP`.
 3. Build and validate the package on Arch Linux, including the installed desktop behavior, and regenerate `.SRCINFO` with `makepkg --printsrcinfo > .SRCINFO`.
 4. Review, commit, and push `PKGBUILD`, `.SRCINFO`, and `ropy.desktop` to the AUR repository.
 

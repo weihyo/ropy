@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -128,6 +129,58 @@ class AurTests(unittest.TestCase):
             )
             self.assertIn("pkgver=0.7.2\n", reset)
             self.assertIn("pkgrel=1\n", reset)
+
+    def test_prerelease_tracks_rc_then_stable_without_changing_package_identity(self):
+        release = {
+            "tagName": "0.8.0-rc.1",
+            "isPrerelease": True,
+            "isDraft": False,
+            "assets": [{
+                "name": "ropy-x86_64-unknown-linux-gnu.tar.xz",
+                "digest": "sha256:" + "a" * 64,
+            }],
+        }
+        render = self.module.render_release
+        with self.assertRaises(ValueError):
+            render(release)
+        with self.assertRaises(ValueError):
+            render({**release, "isDraft": True}, prerelease=True)
+        rc = render(release, prerelease=True, pkgrel_override=2)
+        self.assertIn("pkgver=0.8.0rc.1\n", rc)
+        self.assertIn("/download/0.8.0-rc.1/", rc)
+        self.assertIn("/tags/0.8.0-rc.1/assets/logo.svg", rc)
+        self.assertEqual(render(release, prerelease=True, existing_pkgbuild=rc), rc)
+        stable = render(
+            {**release, "tagName": "0.8.0", "isPrerelease": False},
+            prerelease=True, existing_pkgbuild=rc,
+        )
+        self.assertIn("pkgver=0.8.0\npkgrel=1\n", stable)
+        for recipe in (rc, stable):
+            self.assertIn("pkgname=ropy-prerelease-bin\n", recipe)
+            self.assertIn('provides=("ropy=$pkgver")', recipe)
+            self.assertIn("conflicts=('ropy')", recipe)
+
+    def test_legacy_stable_icon_uses_tagged_png_and_pixmaps(self):
+        recipe = self.module.render_pkgbuild("0.7.5", *(["a" * 64] * 3), icon_format="png")
+        self.assertIn("/assets/logo.png", recipe)
+        self.assertIn("/usr/share/pixmaps/ropy.png", recipe)
+
+    def test_unsupported_prerelease_versions_are_not_interpolated_into_recipes(self):
+        for tag in ("0.8.0-", "0.8.0-rc.01", "0.8.0-rc.1$(id)", "0.8.0-dev"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                self.module.render_local(tag, Path("unused"), prerelease=True)
+
+    @unittest.skipUnless(shutil.which("vercmp"), "requires Arch pacman")
+    def test_pacman_can_upgrade_across_prereleases_and_final_release(self):
+        tags = [
+            "0.7.5", "0.8.0-alpha", "0.8.0-alpha.1", "0.8.0-beta",
+            "0.8.0-rc.1", "0.8.0-rc.2", "0.8.0-rc.10", "0.8.0",
+        ]
+        versions = [self.module.arch_version(tag, prerelease=True) for tag in tags]
+        for old, new in zip(versions, versions[1:]):
+            with self.subTest(old=old, new=new):
+                order = subprocess.check_output(["vercmp", old + "-2", new + "-1"], text=True)
+                self.assertLess(int(order), 0)
 
     def test_cli_rejects_mixed_release_json_and_positional_arguments(self):
         with tempfile.TemporaryDirectory() as directory:

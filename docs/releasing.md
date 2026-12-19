@@ -86,13 +86,11 @@ The current DMGs are unsigned. At the user's request, the self-hosted Cask runs 
 
 Validate syntax, style, download/unpacking and both architecture hashes in `weihyo/homebrew-tap`. On a machine without an existing Ropy installation, smoke-test installation, launch, managed update behavior, upgrade/reinstall and uninstall before publishing packaging changes. Never overwrite an existing app or clipboard data for tests.
 
-## AUR package (`ropy-bin`)
+## AUR packages
 
-AUR publishes `ropy-bin` (`x86_64` only) from `ssh://aur@aur.archlinux.org/ropy-bin.git`. `packaging/aur/ropy-bin/` holds `ropy.desktop` and the `0.7.0-1` snapshot of `PKGBUILD` and `.SRCINFO`; `scripts/generate_aur_pkgbuild.py` supplies future versions.
+After a successful tag release, `.github/workflows/aur.yml` updates two x86_64 packages independently. It regenerates the [channel manifests](#static-update-channel-manifests) from GitHub Releases rather than waiting for Pages. `ropy-bin` follows `latest.json`; `ropy-prerelease-bin` follows `prerelease.json`, including newer stable releases. A manual dispatch on main targets one package (default: `ropy-bin`) with an optional `pkgrel` override.
 
-`.github/workflows/aur.yml` runs after the tag Release workflow succeeds, or manually via `workflow_dispatch` (with an optional `pkgrel` override). It resolves the latest stable release, reads the GitHub-published SHA-256 digest for `ropy-x86_64-unknown-linux-gnu.tar.xz`, hashes `assets/logo.svg` from the release tag and `packaging/aur/ropy-bin/ropy.desktop`, and renders `PKGBUILD`. If `pkgver` matches the existing AUR `PKGBUILD` while its contents changed, it increments `pkgrel`; a new `pkgver` resets `pkgrel` to `1`.
-
-Inside an `archlinux:base-devel` container, the workflow validates `PKGBUILD` syntax (`bash -n`), validates `ropy.desktop`, verifies remote source downloads and checksums (`makepkg --verifysource --force`), and generates `.SRCINFO` with `makepkg --printsrcinfo`. It authenticates to AUR with the repository secret `AUR_SSH_PRIVATE_KEY` and a pinned `aur.archlinux.org` SSH host key, pushing changes only when `PKGBUILD`, `.SRCINFO`, or `ropy.desktop` differ. Synchronization failure does not undo a published release; retry the workflow after fixing the failure.
+The generator uses the published Linux archive digest, the tag's SVG icon (PNG on older releases) and the shared desktop entry. It increments `pkgrel` for packaging changes to the same version. The Arch container verifies sources, generates `.SRCINFO` and rejects downgrades with `vercmp`. The workflow pushes changed recipes to the corresponding AUR repository using `AUR_SSH_PRIVATE_KEY` and a pinned host key. If one channel fails, retry that package without republishing the GitHub Release. See [AUR packaging](../packaging/aur/README.md).
 
 To regenerate `PKGBUILD` locally:
 

@@ -54,7 +54,7 @@ scoop install ropy
 
 ### Linux（X11 与 Wayland）
 
-- **Arch Linux（`x86_64`）**：从 AUR 安装 [`ropy-bin`](https://aur.archlinux.org/packages/ropy-bin)，命令见 [Arch 安装说明](packaging/aur/README.md#install-from-aur)。
+- **Arch Linux（`x86_64`）**：从 AUR 安装稳定版 [`ropy-bin`](https://aur.archlinux.org/packages/ropy-bin)，或安装 `ropy-prerelease-bin` 同时接收预发布版。命令见 [Arch 安装说明](packaging/aur/README.md#install-from-aur)。
 - **Wayland**：当前源码支持原生 Wayland 窗口，无需 XWayland 或 `DISPLAY`（通过 `ropy --show` 打开；预编译包以对应发布说明为准）。剪贴板捕获和自动粘贴依赖合成器协议；已完成原生 Sway 实测，GNOME、KDE 和 Niri 尚未逐一验证。唤起方式、浮动窗口规则和能力限制见 [Wayland 指南](docs/wayland.md)。
 
 通过包管理器安装的版本由对应包管理器升级，应用内仍可检查更新。从源码构建见[开发指南](docs/development.md)（源码构建反映当前工作区，而非特定预编译版本）。

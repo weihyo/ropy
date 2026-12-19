@@ -54,7 +54,7 @@ scoop install ropy
 
 ### Linux (X11 and Wayland)
 
-- **Arch Linux (`x86_64`)**: Install [`ropy-bin`](https://aur.archlinux.org/packages/ropy-bin) from AUR; see the [Arch installation guide](packaging/aur/README.md#install-from-aur).
+- **Arch Linux (`x86_64`)**: Install [`ropy-bin`](https://aur.archlinux.org/packages/ropy-bin) for stable releases or `ropy-prerelease-bin` to include prereleases; see the [Arch installation guide](packaging/aur/README.md#install-from-aur).
 - **Wayland**: Current source supports native Wayland without XWayland or `DISPLAY` (open with `ropy --show`; check release notes for pre-built binaries). Background capture and immediate paste depend on compositor protocols — native Sway is tested, while GNOME, KDE, and Niri are unvalidated. See the [Wayland guide](docs/wayland.md) for activation, floating rules, and capability limits.
 
 Package-manager installs update through their package manager, while in-app update checks remain available. To build from source, see [Development](docs/development.md) (source builds reflect the current checkout rather than a specific release).
