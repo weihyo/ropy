@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Bug fixes
+
+- The global activation shortcut can now be changed on macOS without clearing the existing shortcut or restarting Ropy.
+
 ## [0.8.0-rc.2] - 2026-12-19
 
 ### New features

@@ -2,12 +2,16 @@
 mod hyprland;
 #[cfg(target_os = "linux")]
 mod keysym;
+#[cfg(any(target_os = "macos", test))]
+mod macos;
 #[cfg(target_os = "linux")]
 mod portal;
 
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+#[cfg(not(target_os = "macos"))]
+use global_hotkey::GlobalHotKeyManager;
+use global_hotkey::{GlobalHotKeyEvent, HotKeyState, hotkey::HotKey};
 #[cfg(target_os = "linux")]
 use gpui_kit::BackgroundExecutor;
 use gpui_kit::{App, AsyncApp};
@@ -198,7 +202,7 @@ async fn run_hotkey_loop<F>(
     )
     .await;
     #[cfg(not(target_os = "linux"))]
-    let manager = register_native_hotkey(initial_hotkey);
+    let manager = register_native_hotkey(initial_hotkey, None);
     if message_rx.is_closed() {
         return;
     }
@@ -241,7 +245,8 @@ async fn run_hotkey_loop<F>(
             )
             .await;
             #[cfg(not(target_os = "linux"))]
-            let registration = register_native_hotkey(&request.hotkey);
+            let registration =
+                register_native_hotkey(&request.hotkey, state.borrow().manager.as_ref());
             registration
         } else {
             None
@@ -317,16 +322,15 @@ fn install_hotkey_shutdown(
 
 enum Registration {
     #[cfg(target_os = "linux")]
-    Portal {
-        _manager: portal::Registration,
-    },
+    Portal { _manager: portal::Registration },
     Native {
+        #[cfg(not(target_os = "macos"))]
         _manager: GlobalHotKeyManager,
+        #[cfg(target_os = "macos")]
+        registration: macos::Registration,
     },
     #[cfg(target_os = "linux")]
-    Hyprland {
-        _manager: hyprland::Registration,
-    },
+    Hyprland { _manager: hyprland::Registration },
 }
 
 #[cfg(target_os = "linux")]
@@ -374,10 +378,21 @@ async fn register_linux_hotkey(
             .await
             .map(|manager| Registration::Portal { _manager: manager });
     }
-    register_native_hotkey(&hotkey)
+    register_native_hotkey(&hotkey, None)
 }
 
-fn register_native_hotkey(hotkey: &str) -> Option<Registration> {
+fn register_native_hotkey(
+    hotkey: &str,
+    #[cfg(target_os = "macos")] current: Option<&Registration>,
+    #[cfg(not(target_os = "macos"))] _current: Option<&Registration>,
+) -> Option<Registration> {
+    #[cfg(target_os = "macos")]
+    {
+        let current = current.map(|Registration::Native { registration }| registration);
+        macos::Registration::register(hotkey, current)
+            .map(|registration| Registration::Native { registration })
+    }
+    #[cfg(not(target_os = "macos"))]
     register_hotkey(hotkey).map(|manager| Registration::Native { _manager: manager })
 }
 
@@ -470,6 +485,7 @@ fn spawn_hotkey_event_forwarder(message_tx: async_channel::Sender<ListenerMessag
     });
 }
 
+#[cfg(not(target_os = "macos"))]
 fn register_hotkey(hotkey_str: &str) -> Option<GlobalHotKeyManager> {
     if hotkey_str.is_empty() {
         return None;
@@ -1016,7 +1032,7 @@ mod tests {
     #[case("")]
     #[case("not+a+valid+hotkey")]
     fn test_register_hotkey_invalid_input_returns_none(#[case] hotkey: &str) {
-        assert!(register_hotkey(hotkey).is_none());
+        assert!(register_native_hotkey(hotkey, None).is_none());
     }
 
     #[test]
