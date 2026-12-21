@@ -42,14 +42,22 @@ def actool_version_plist(version: str) -> str:
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_macos_arm64_release_overrides_retired_dist_runner(self):
-        with (ROOT / "dist-workspace.toml").open("rb") as source:
-            dist = tomllib.load(source)["dist"]
+    def test_release_targets_preserve_supported_runners_and_archive_layouts(self):
+        release_mod = load_script_module("release", "scripts/release.py")
+        config = release_mod.load_release_config()
+        by_triple = {target.triple: target for target in config.targets}
         self.assertEqual(
-            dist.get("github-custom-runners", {}).get("aarch64-apple-darwin"),
-            "macos-latest",
-            "Use the supported ARM64 image, not cargo-dist's retired macos-14 default",
+            {triple: spec.runner for triple, spec in by_triple.items()},
+            {
+                "aarch64-apple-darwin": "macos-latest",
+                "x86_64-apple-darwin": "macos-15-intel",
+                "aarch64-unknown-linux-gnu": "ubuntu-22.04-arm",
+                "x86_64-unknown-linux-gnu": "ubuntu-22.04",
+                "x86_64-pc-windows-msvc": "windows-2022",
+            },
         )
+        self.assertEqual(by_triple["x86_64-pc-windows-msvc"].archive_layout, "flat")
+        self.assertEqual(by_triple["x86_64-unknown-linux-gnu"].archive_layout, "nested")
 
     def test_macos_bundle_declares_accessory_application(self):
         with (ROOT / "Cargo.toml").open("rb") as manifest:
@@ -200,9 +208,9 @@ fi
         path.write_text("#!/bin/bash\nset -eu\n" + body)
         path.chmod(0o755)
 
-    def bundle(self, target):
+    def bundle(self, target, *extra_args):
         return subprocess.run(
-            ["bash", str(ROOT / "scripts/build_macos_dmg.sh"), target],
+            ["bash", str(ROOT / "scripts/build_macos_dmg.sh"), *extra_args, target],
             cwd=self.work, env=self.env, capture_output=True, text=True,
         )
 
@@ -210,15 +218,22 @@ fi
         scripts = self.work / "scripts"
         scripts.mkdir(exist_ok=True)
         shutil.copyfile(ROOT / "scripts/release_prepare.sh", scripts / "release_prepare.sh")
+        shutil.copyfile(ROOT / "scripts/release.py", scripts / "release.py")
+        shutil.copyfile(ROOT / "release-targets.toml", self.work / "release-targets.toml")
+        (self.work / "LICENSE").write_text("MIT\n")
+        (self.work / "README.md").write_text("# Ropy\n")
         manifest = self.work / "Cargo.toml"
-        original = '[package]\nversion = "0.1.0"\n[package.metadata.bundle.bin.ropy]\nversion = "0.1.0"\n'
+        # cargo-release bumps [package].version before invoking pre-release-hook.
+        original = (
+            f'[package]\nname = "ropy"\nversion = "{version}"\n'
+            '[package.metadata.bundle.bin.ropy]\nversion = "0.1.0"\n'
+        )
         manifest.write_text(original)
         changelog = self.work / "CHANGELOG.md"
         changelog.write_text(changelog_text)
         precheck = scripts / "precheck.sh"
         precheck.write_text('#!/bin/sh\nprintf "%s\\n" preparation >> steps\n')
         precheck.chmod(0o755)
-        self.command("dist", 'printf "%s\\n" plan >> steps\n')
         (self.work / "steps").unlink(missing_ok=True)
         env = dict(self.env, NEW_VERSION=version, DRY_RUN="false")
         return scripts / "release_prepare.sh", manifest, original, changelog, env
@@ -244,12 +259,14 @@ fi
                 )
                 if answer in ("y", "\n"):
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn('version = "0.1.1"', manifest.read_text())
+                    self.assertEqual(
+                        tomllib.loads(manifest.read_text())["package"]["metadata"]["bundle"]["bin"]["ropy"]["version"],
+                        "0.1.1",
+                    )
                     updated = changelog.read_text()
                     self.assertIn("## Unreleased\n\n## [0.1.1] - ", updated)
                     self.assertIn("- Tray menu now restores window focus.\n\n## [0.1.0] - 2026-01-01\n", updated)
-                    self.assertEqual((self.work / "steps").read_text().splitlines(),
-                                     ["preparation", "plan"])
+                    self.assertEqual((self.work / "steps").read_text().splitlines(), ["preparation"])
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(manifest.read_text(), original)
@@ -278,8 +295,8 @@ fi
             "## [0.1.0] - 2026-01-01\n"
         )
         manifests = (
-            '[package]\nversion = "0.1.0"\n\n[workspace.dependencies]\nfoo = { version = "0.1.0" }\n',
-            '[package]\nversion = "0.1.0"\n\n[package.metadata.bundle.bin.ropy]\nname = "Ropy"\n\n'
+            '[package]\nname = "ropy"\nversion = "0.1.1"\n\n[workspace.dependencies]\nfoo = { version = "0.1.0" }\n',
+            '[package]\nname = "ropy"\nversion = "0.1.1"\n\n[package.metadata.bundle.bin.ropy]\nname = "Ropy"\n\n'
             '[workspace.dependencies]\nfoo = { version = "0.1.0" }\n',
         )
         for bad_manifest in manifests:
@@ -296,7 +313,7 @@ fi
                 self.assertEqual(changelog.read_text(), initial_changelog)
                 self.assertFalse((self.work / "steps").exists())
 
-    def test_release_preparation_missing_dist_aborts_before_mutations(self):
+    def test_release_preparation_works_without_dist_and_rejects_missing_targets_config(self):
         initial_changelog = (
             "# Changelog\n\n"
             "## Unreleased\n\n"
@@ -315,12 +332,23 @@ fi
         py_shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
         py_shim.chmod(0o755)
         env = dict(env, PATH=str(minimal_bin))
-        result = subprocess.run(
+
+        # Succeeds with no `dist` on PATH.
+        ok = subprocess.run(
             ["bash", str(script)], cwd=self.work,
             env=env, input="y", capture_output=True, text=True,
         )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("dist is required", result.stderr)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+        # Missing release-targets.toml aborts before mutating files.
+        script, manifest, original, changelog, _ = self.prepare_release_fixture(initial_changelog)
+        (self.work / "release-targets.toml").unlink()
+        missing = subprocess.run(
+            ["bash", str(script)], cwd=self.work,
+            env=env, input="y", capture_output=True, text=True,
+        )
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("release-targets.toml", missing.stderr)
         self.assertEqual(manifest.read_text(), original)
         self.assertEqual(changelog.read_text(), initial_changelog)
         self.assertFalse((self.work / "steps").exists())
@@ -348,8 +376,11 @@ fi
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("## Unreleased\n\n## [0.1.1] - ", (self.work / "precheck-changelog.md").read_text())
-        self.assertIn('version = "0.1.1"', (self.work / "precheck-cargo.toml").read_text())
-        self.assertEqual((self.work / "steps").read_text().splitlines(), ["preparation", "plan"])
+        self.assertEqual(
+            tomllib.loads((self.work / "precheck-cargo.toml").read_text())["package"]["metadata"]["bundle"]["bin"]["ropy"]["version"],
+            "0.1.1",
+        )
+        self.assertEqual((self.work / "steps").read_text().splitlines(), ["preparation"])
 
     def test_release_preparation_preserves_existing_release_section(self):
         precooked = (
@@ -366,7 +397,7 @@ fi
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(changelog.read_text(), precooked)
-        self.assertEqual((self.work / "steps").read_text().splitlines(), ["preparation", "plan"])
+        self.assertEqual((self.work / "steps").read_text().splitlines(), ["preparation"])
 
     def test_version_dry_run_selects_only_the_desktop_package(self):
         self.command("cargo", "printf '%s\\n' \"$@\"\n")
@@ -416,6 +447,38 @@ cp "$2" "$app/binary"
         self.assertEqual(result.returncode, 7, result.stderr)
         self.assertFalse((self.work / "target/distrib").exists())
 
+    def test_dmg_prebuilt_binary_option_skips_cargo_build_and_writes_custom_output_dir(self):
+        self.require_xz()
+        target = "aarch64-apple-darwin"
+        prebuilt = self.work / "prebuilt-ropy"
+        prebuilt.write_bytes(b"shared-executable")
+        custom_out = self.work / "custom-distrib"
+        self.command("cargo", '''
+printf '%s\\n' "$*" >> cargo-commands
+if [[ "$1" == build ]]; then
+  echo "unexpected cargo build" >&2
+  exit 99
+fi
+[[ "$1" == bundle ]]
+while [[ "$1" != --binary-path ]]; do shift; done
+app="target/aarch64-apple-darwin/release/bundle/osx/Ropy.app"
+mkdir -p "$app/Contents/MacOS"
+cp "$2" "$app/Contents/MacOS/ropy"
+''')
+        self.command("hdiutil", "printf dmg > \"${@: -1}\"\n")
+        result = self.bundle(target, "--binary-path", str(prebuilt), "--output-dir", str(custom_out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = (self.work / "cargo-commands").read_text().splitlines()
+        self.assertEqual(len(commands), 1)
+        self.assertTrue(commands[0].startswith("bundle --package ropy "))
+        self.assertTrue((custom_out / f"ropy-{target}.dmg").is_file())
+        with tarfile.open(custom_out / f"ropy-{target}-app.tar.xz") as archive:
+            self.assertEqual(
+                archive.extractfile("Ropy.app/Contents/MacOS/ropy").read(),
+                b"shared-executable",
+            )
+        self.assertTrue((custom_out / f"ropy-{target}-app.tar.xz.sha256").is_file())
+
     def test_dmg_selected_target_ignores_other_architecture(self):
         self.require_xz()
         for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
@@ -424,7 +487,12 @@ cp "$2" "$app/binary"
                 other.mkdir(parents=True, exist_ok=True)
                 (other / "binary").write_text("wrong architecture")
                 self.command("cargo", '''
-if [[ "$1" == build ]]; then exit 0; fi
+if [[ "$1" == build ]]; then
+  while [[ "$1" != "--target" ]]; do shift; done
+  mkdir -p "target/$2/release"
+  printf '%s' "$2" > "target/$2/release/ropy"
+  exit 0
+fi
 [[ "$1" == bundle && "$2" == --package && "$3" == ropy ]]
 while [[ "$1" != "--target" ]]; do shift; done
 bundle="target/$2/release/bundle/osx/Ropy.app"
@@ -456,6 +524,11 @@ cp "$stage/Ropy.app/binary" "${@: -1}"
 
     def test_bundle_update_archive_contains_complete_application_and_checksum(self):
         self.command("cargo", '''
+if [[ "$1" == build ]]; then
+  mkdir -p target/aarch64-apple-darwin/release
+  printf binary > target/aarch64-apple-darwin/release/ropy
+  exit 0
+fi
 mkdir -p target/aarch64-apple-darwin/release/bundle/osx/Ropy.app/Contents/MacOS
 printf binary > target/aarch64-apple-darwin/release/bundle/osx/Ropy.app/Contents/MacOS/ropy
 printf metadata > target/aarch64-apple-darwin/release/bundle/osx/Ropy.app/Contents/Info.plist
@@ -488,6 +561,11 @@ exec "$REAL_XZ" "$@"
 
     def test_bundle_compression_failure_does_not_publish_checksum(self):
         self.command("cargo", '''
+if [[ "$1" == build ]]; then
+  mkdir -p target/aarch64-apple-darwin/release
+  printf binary > target/aarch64-apple-darwin/release/ropy
+  exit 0
+fi
 mkdir -p target/aarch64-apple-darwin/release/bundle/osx/Ropy.app
 printf binary > target/aarch64-apple-darwin/release/bundle/osx/Ropy.app/binary
 ''')
@@ -508,6 +586,12 @@ printf binary > target/aarch64-apple-darwin/release/bundle/osx/Ropy.app/binary
         (stale / "binary").write_text("old application")
         self.env["BUNDLE_TEST_TARGET_DIR"] = str(self.work / "custom target")
         self.command("cargo", '''
+if [[ "$1" == build ]]; then
+  while [[ "$1" != "--target" ]]; do shift; done
+  mkdir -p "$BUNDLE_TEST_TARGET_DIR/$2/release"
+  printf 'current application' > "$BUNDLE_TEST_TARGET_DIR/$2/release/ropy"
+  exit 0
+fi
 while [[ "$1" != "--target" ]]; do shift; done
 bundle="$BUNDLE_TEST_TARGET_DIR/$2/release/bundle/osx/Ropy.app"
 mkdir -p "$bundle"
@@ -529,13 +613,24 @@ cp "$2/Ropy.app/binary" "${@: -1}"
     def test_dmg_missing_bundle_fails_without_using_stale_output(self):
         other = self.work / "target/stale/release/bundle/osx/Ropy.app"
         other.mkdir(parents=True)
-        self.command("cargo", "exit 0\n")
+        self.command("cargo", '''
+if [[ "$1" == build ]]; then
+  mkdir -p target/aarch64-apple-darwin/release
+  printf binary > target/aarch64-apple-darwin/release/ropy
+fi
+exit 0
+''')
         result = self.bundle("aarch64-apple-darwin")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Ropy.app", result.stderr)
 
     def test_dmg_image_failure_removes_staging_directory(self):
         self.command("cargo", '''
+if [[ "$1" == build ]]; then
+  mkdir -p target/aarch64-apple-darwin/release
+  printf binary > target/aarch64-apple-darwin/release/ropy
+  exit 0
+fi
 mkdir -p target/aarch64-apple-darwin/release/bundle/osx/Ropy.app
 ''')
         self.command("hdiutil", '''
@@ -549,6 +644,11 @@ exit 7
 
     def test_dmg_signal_interruption_cleans_up_staging_directory(self):
         self.command("cargo", '''
+if [[ "$1" == build ]]; then
+  mkdir -p target/aarch64-apple-darwin/release
+  printf binary > target/aarch64-apple-darwin/release/ropy
+  exit 0
+fi
 mkdir -p target/aarch64-apple-darwin/release/bundle/osx/Ropy.app
 ''')
         self.command("hdiutil", '''
@@ -590,73 +690,58 @@ sleep 30
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait(timeout=5)
 
-    def manifest(self, archives=None):
-        plan = self.work / "plan.json"
-        if archives is None:
-            archives = ["ropy-aarch64-apple-darwin.tar.xz", "ropy-x86_64-pc-windows-msvc.zip"]
-        plan.write_text(json.dumps({"releases": [{"app_name": "ropy", "artifacts": archives}]}))
-        notes = self.work / "notes.txt"
-        notes.write_text('Release "notes"\n第二行\n')
-        return subprocess.run(
-            ["bash", str(ROOT / "scripts/generate_update_manifest.sh"),
-             str(self.work), "weihyo/ropy", "v0.5.5", str(notes),
-             str(self.work / "latest.json"), str(plan)], capture_output=True, text=True,
-        )
-
-    def test_manifest_archives_preserve_updater_contract(self):
-        names = ["ropy-aarch64-apple-darwin.tar.xz", "ropy-aarch64-apple-darwin-app.tar.xz",
-                 "ropy-x86_64-pc-windows-msvc.zip"]
-        for name in names:
-            (self.work / name).write_bytes(b"archive")
-            (self.work / f"{name}.sha256").write_text("checksum")
+    def test_release_manifest_preserves_updater_contract_and_rejects_broken_assets(self):
+        release_mod = load_script_module("release", "scripts/release.py")
+        config = release_mod.load_release_config()
+        expected = config.expected_updater_assets()
+        for name in expected:
+            if not name.endswith(".sha256"):
+                archive = self.work / name
+                archive.write_bytes(f"payload-{name}".encode("utf-8"))
+                release_mod.write_checksum_file(archive)
         (self.work / "ropy-aarch64-apple-darwin.dmg").write_bytes(b"dmg")
-        result = self.manifest()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        manifest = json.loads((self.work / "latest.json").read_text())
-        self.assertEqual(manifest["tag_name"], "v0.5.5")
-        self.assertEqual(manifest["body"], 'Release "notes"\n第二行\n')
-        self.assertEqual({asset["name"] for asset in manifest["assets"]},
-                         set(names) | {f"{name}.sha256" for name in names})
+
+        manifest = release_mod.build_release_manifest(
+            config,
+            self.work,
+            "weihyo/ropy",
+            "0.8.0-rc.1",
+            'Release "notes"\n第二行',
+            prerelease=True,
+        )
+        self.assertEqual(manifest["tag_name"], "0.8.0-rc.1")
+        self.assertEqual(manifest["body"], 'Release "notes"\n第二行')
+        self.assertFalse(manifest["draft"])
+        self.assertTrue(manifest["prerelease"])
+        self.assertEqual([asset["name"] for asset in manifest["assets"]], list(expected))
         for asset in manifest["assets"]:
             self.assertEqual(asset["size"], (self.work / asset["name"]).stat().st_size)
-            self.assertEqual(asset["browser_download_url"],
-                             f"https://github.com/weihyo/ropy/releases/download/v0.5.5/{asset['name']}")
+            self.assertEqual(
+                asset["browser_download_url"],
+                f"https://github.com/weihyo/ropy/releases/download/0.8.0-rc.1/{asset['name']}",
+            )
 
-    def test_manifest_missing_checksum_fails(self):
-        windows = "ropy-x86_64-pc-windows-msvc.zip"
-        (self.work / windows).write_bytes(b"archive")
-        result = self.manifest([windows])
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Missing checksum", result.stderr)
+        # Missing checksum, empty archive, or mismatched checksum must fail closed.
+        win_sha = self.work / "ropy-x86_64-pc-windows-msvc.zip.sha256"
+        saved_sha = win_sha.read_text()
+        win_sha.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing updater asset"):
+            release_mod.build_release_manifest(
+                config, self.work, "weihyo/ropy", "0.8.0", "notes", prerelease=False
+            )
 
-    def test_manifest_missing_archives_fails(self):
-        result = self.manifest([])
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("No update archives", result.stderr)
+        win_sha.write_text(f"{'0' * 64}  ropy-x86_64-pc-windows-msvc.zip\n")
+        with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+            release_mod.build_release_manifest(
+                config, self.work, "weihyo/ropy", "0.8.0", "notes", prerelease=False
+            )
 
-    def test_manifest_partial_platform_set_fails_before_writing(self):
-        windows = "ropy-x86_64-pc-windows-msvc.zip"
-        (self.work / windows).write_bytes(b"archive")
-        (self.work / f"{windows}.sha256").write_text("checksum")
-        result = self.manifest()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Missing update archive", result.stderr)
-        self.assertFalse((self.work / "latest.json").exists())
-
-    def test_manifest_empty_archive_or_checksum_fails_without_writing(self):
-        windows = "ropy-x86_64-pc-windows-msvc.zip"
-        for archive_bytes, checksum_bytes, expected_error in (
-            (b"", b"checksum", "Empty update archive"),
-            (b"archive", b"", "Empty checksum"),
-        ):
-            with self.subTest(expected_error=expected_error):
-                (self.work / "latest.json").unlink(missing_ok=True)
-                (self.work / windows).write_bytes(archive_bytes)
-                (self.work / f"{windows}.sha256").write_bytes(checksum_bytes)
-                result = self.manifest([windows])
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(expected_error, result.stderr)
-                self.assertFalse((self.work / "latest.json").exists())
+        win_sha.write_text(saved_sha)
+        (self.work / "ropy-x86_64-pc-windows-msvc.zip").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "Empty updater asset"):
+            release_mod.build_release_manifest(
+                config, self.work, "weihyo/ropy", "0.8.0", "notes", prerelease=False
+            )
 
 
 if __name__ == "__main__":

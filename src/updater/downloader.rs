@@ -225,7 +225,7 @@ fn verify_checksum(asset_path: &Path, checksum_url: &str) -> Result<(), UpdateEr
         .with_api_timeouts()
         .execute_to_string()?;
 
-    // The checksum file format from cargo-dist is:  "<hex>  <filename>\n"
+    // Checksum sidecars use "<hex>  <filename>\n" or "<hex> *<filename>\n"
     let expected_hex = parse_checksum(&checksum_body)?;
 
     let actual_hex = compute_sha256_hex(asset_path)?;

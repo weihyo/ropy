@@ -54,7 +54,8 @@ class ArchitectureTests(unittest.TestCase):
         self.assertTrue(core["lints"]["workspace"])
         self.assertFalse(core["package"]["publish"])
         self.assertFalse(core["package"]["metadata"]["release"]["release"])
-        self.assertFalse(core["package"]["metadata"]["dist"]["dist"])
+        release_targets = tomllib.loads((ROOT / "release-targets.toml").read_text())
+        self.assertEqual(release_targets["package"]["name"], "ropy")
 
     def test_clipboard_benchmark_uses_the_same_published_clipkit_as_ropy(self):
         versions = set()

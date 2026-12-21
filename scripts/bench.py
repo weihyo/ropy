@@ -18,10 +18,15 @@ import time
 import tomllib
 import zipfile
 
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from release import load_release_config  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 BASELINES = ROOT / "docs" / "benchmarks"
-TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu",
-           "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc")
+TARGETS = load_release_config().target_triples
 PACKAGE_SUFFIXES = (".tar.xz", ".tar.gz", ".zip", ".dmg")
 
 
@@ -160,10 +165,11 @@ def report(current, baseline=None):
     return "\n".join(lines)
 
 
-def release_sizes(directory, version):
+def release_sizes(directory, version, targets=None):
+    known_targets = tuple(targets) if targets is not None else TARGETS
     artifacts = []
     for path in sorted(directory.iterdir()):
-        target = next((target for target in TARGETS if target in path.name), None)
+        target = next((target for target in known_targets if target in path.name), None)
         if not target or not path.name.endswith(PACKAGE_SUFFIXES):
             continue
         item = {"name": path.name, "target": target, "package_bytes": path.stat().st_size,

@@ -40,9 +40,6 @@ workspace = true
 [package.metadata.release]
 release = false
 
-[package.metadata.dist]
-dist = false
-
 [[bench]]
 name = "repository"
 harness = false

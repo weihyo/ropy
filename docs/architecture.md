@@ -143,7 +143,7 @@ The maintained precheck formats, lints, tests and documents the entire workspace
 
 ## Build and release ownership
 
-Both members inherit the workspace lint policy. The private `ropy-core` library has its own version and disables cargo-release and cargo-dist participation. [clipkit](https://github.com/weihyo/clipkit) is released separately. The version script explicitly selects `ropy`, as does macOS bundling. Root metadata, `build.rs`, assets and updater `CARGO_PKG_VERSION` therefore keep their application meaning.
+Both members inherit the workspace lint policy. The private `ropy-core` library has its own version and disables cargo-release participation; [release-targets.toml](../release-targets.toml) packages only the root `ropy` application. [clipkit](https://github.com/weihyo/clipkit) is released separately. The version script explicitly selects `ropy`, as does macOS bundling. Root metadata, `build.rs`, assets and updater `CARGO_PKG_VERSION` therefore keep their application meaning.
 
 `cargo test -p ropy-core` builds only core and its test dependency graph. Full workspace tests still build GPUI. Independent compilation is verified, but no end-to-end build-time or runtime performance improvement is claimed without a controlled before/after measurement.
 
