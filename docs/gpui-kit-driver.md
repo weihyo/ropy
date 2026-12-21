@@ -1,6 +1,6 @@
 # Interactive demo and GPUI Kit Driver
 
-Use the interactive demo to exercise the production history popup, settings and preview with synthetic data. For manual use, build with `demo`. For automation, the opt-in [`driver` feature](../Cargo.toml) enables both the demo and [GPUI Kit Driver 1.0.0](https://github.com/longbridge/gpui-kit/blob/v1.0.0/website/docs/driver.md). Both require debug assertions.
+Use the interactive demo to exercise the production history popup, settings and preview with synthetic data. For manual use, build with `demo`. For automation, the opt-in [`driver` feature](../Cargo.toml) enables both the demo and [GPUI Kit Driver 1.1.0](https://github.com/longbridge/gpui-kit/blob/v1.1.0/website/docs/driver.md). Ropy requires debug assertions for both modes and does not enable Kit's `driver-in-release` feature.
 
 **Do not pass `--demo` to an older binary.** [Ropy 0.7.5](https://github.com/weihyo/ropy/blob/40aac08bff4e65b8ce0883b50e68bc4bd8100fbf/src/main.rs) can ignore it and start normally with the user's real history. Use the Cargo commands below from this checkout. Keep `GPUI_KIT_DRIVER` unset in your shell. The native test sets it only for the isolated child.
 
@@ -107,7 +107,7 @@ The table describes backend capabilities, not release acceptance results.
 | --- | --- | --- | --- |
 | macOS | Yes | Metal | Kit prevents activation by default. |
 | Linux X11 and Wayland | Yes | Not supported by the locked native backend | The window can take focus. |
-| Windows | Yes | Not supported | The window can take focus. |
+| Windows | Yes | [Direct3D 11](https://docs.rs/crate/gpui_platform_windows/0.3.0/source/src/window.rs#1073) (not verified on a native desktop) | The window can take focus. |
 
 The upstream guide lists WGPU capture on Linux, but the locked [X11](https://docs.rs/crate/gpui_platform_linux/0.3.0/source/src/linux/x11/window.rs) and [Wayland](https://docs.rs/crate/gpui_platform_linux/0.3.0/source/src/linux/wayland/window.rs) windows inherit the [unsupported `render_to_image` default](https://docs.rs/crate/gpui/0.3.0/source/src/platform.rs). Use the isolated desktop's capture tools for Linux screenshots. A failed Driver command also makes the child exit with a failure status.
 
@@ -123,10 +123,10 @@ On the same isolated desktop, start a session from this checkout. Set the transp
 GPUI_KIT_DRIVER=stdin cargo run --locked -p ropy --bin ropy --features driver -- --demo --reduce-motion
 ```
 
-Use the [locked protocol](https://github.com/longbridge/gpui-kit/blob/v1.0.0/website/docs/driver.md). Send one line at a time and require a JSON reply with `ok: true` before sending the next command. Check `count`, `visible` and the resulting state, not just the input acknowledgement. Bound all waits.
+Use the [locked protocol](https://github.com/longbridge/gpui-kit/blob/v1.1.0/website/docs/driver.md). Send one line at a time and require a JSON reply with `ok: true` before sending the next command. Check `count`, `visible` and the resulting state, not just the input acknowledgement. Bound all waits.
 
 - Use `windows` and `target <id>` rather than window titles. For the demo, wait for `find id:demo-ready` before clicking controls.
-- Use `find id:theme-select` and `find id:layout-select` to check the current choices. Scroll `id:settings-content` to reach `max-storage-input`. Check `disabled` on `max-storage-save-button`. After a successful save, the edit buffer is empty and the saved value becomes the placeholder. Driver 1.0.0 does not return placeholders. Verify the saved setting in the [headless fixture](../src/demo/runtime/tests.rs).
+- Use `find id:theme-select` and `find id:layout-select` to check the current choices. Scroll `id:settings-content` to reach `max-storage-input`. Check `disabled` on `max-storage-save-button`. After a successful save, the edit buffer is empty and the saved value becomes the placeholder. Driver does not return placeholders. Verify the saved setting in the [headless fixture](../src/demo/runtime/tests.rs).
 - After filtering, use `find role:listitem within=demo-ready`. Read the selected element's last path component, `record-<id>`, and verify `find id:preview-record-<id>` in the preview.
 - Kit's `key space` sends a complete press. The [isolated Driver session](../src/demo/driver.rs) also accepts `key ropy_space_down` and `key ropy_space_up` to hold Space across commands. Target the main popup again before release. These keys are not registered during manual use.
 - Close stdin and require a successful child exit. Keep any capture paths inside the disposable session.
