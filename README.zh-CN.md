@@ -13,7 +13,7 @@
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
 <p align="center">
-<img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-12-15/ropy-hero.png" alt="Ropy 剪贴板历史的浅色列表和深色网格视图" width="80%">
+<img src="https://raw.githubusercontent.com/weihyo/images/main/ropy/hero.png" alt="Ropy 剪贴板历史的浅色列表和深色网格视图" width="80%">
 </p>
 
 ## 特性
@@ -72,7 +72,7 @@ Ropy 启动后隐藏在系统托盘中并开始记录历史（默认保留 200 �
 4. 按 `Enter` 或 `1`–`5` 确认，按 `Shift+Enter` 以纯文本粘贴富文本记录。
 
 <p align="center">
-<img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-12-15/ropy-search-preview.png" alt="搜索“review”后，选中笔记的右侧显示完整会议议程" width="80%">
+<img src="https://raw.githubusercontent.com/weihyo/images/main/ropy/search-preview.png" alt="搜索“review”后，选中笔记的右侧显示完整会议议程" width="80%">
 </p>
 
 可在设置中切换复制到剪贴板或立即粘贴。完整快捷键与自定义方式见应用内 **帮助** 或[快捷键指南](docs/keybindings.md)，创建和编辑配色见[自定义主题](docs/themes.md)。
