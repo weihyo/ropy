@@ -13,7 +13,7 @@
 <p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
-<img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-12-15/ropy-hero.png" alt="Ropy clipboard history in a light list and a dark grid" width="80%">
+<img src="https://raw.githubusercontent.com/weihyo/images/main/ropy/hero.png" alt="Ropy clipboard history in a light list and a dark grid" width="80%">
 </p>
 
 ## Features
@@ -72,7 +72,7 @@ Ropy starts hidden in the system tray and records clipboard history (200 ordinar
 4. Press `Enter` (or `1`–`5`) to confirm, or `Shift+Enter` to paste rich text as plain text.
 
 <p align="center">
-<img src="https://raw.githubusercontent.com/weihyo/ropy-images/main/screenshots/2026-12-15/ropy-search-preview.png" alt="Search results for “review” with the full meeting agenda open beside the selected note" width="80%">
+<img src="https://raw.githubusercontent.com/weihyo/images/main/ropy/search-preview.png" alt="Search results for “review” with the full meeting agenda open beside the selected note" width="80%">
 </p>
 
 Switch between copying to the clipboard and pasting immediately in Settings. Open **Help** in the app or read [History shortcuts](docs/keybindings.md) for all shortcuts and customization, and see [Custom themes](docs/themes.md) to create or edit palettes.
