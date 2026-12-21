@@ -27,6 +27,16 @@ local officialSkills = List(".agents/skills/gpui-kit/**", ".agents/skills/gpui-k
 
 steps {
   ["hk-validate"] = Builtins.hk_validate
+  // Match the shared Actions lint job (arbitre 3.1.0 and ShellCheck).
+  ["arbitre"] {
+    glob = List(".github/workflows/*.yml", ".github/workflows/*.yaml")
+    check = new CommandSpec {
+      command = new Command {
+        argv = List("arbitre", "--no-online", "--shellcheck", "shellcheck")
+      }
+      effect = "read"
+    }
+  }
   ["unicode-smuggling-guard"] {
     glob = "**/*"
     cache = true

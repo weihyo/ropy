@@ -1,7 +1,8 @@
 name: Update AUR package
 
 on:
-  workflow_run:
+  # Only successful same-repo tag pushes qualify. Read published releases, not run artifacts.
+  workflow_run: # arbitre ignore=dangerous-triggers
     workflows: [Release]
     types: [completed]
   workflow_dispatch:
@@ -38,8 +39,9 @@ jobs:
     env:
       PACKAGE: ${{ matrix.package }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -119,7 +121,7 @@ jobs:
           fi
           chmod 0777 "$stage"
 
-          docker run --rm -v "$stage:/work" -w /work archlinux:base-devel bash -euo pipefail -c '
+          docker run --rm -v "$stage:/work" -w /work archlinux:base-devel@sha256:77c25013573c376b92eb96021aa0e2920d7430c0cb81c44dcfe98838d4b05b4a bash -euo pipefail -c '
             pacman -Sy --noconfirm --needed desktop-file-utils namcap
             useradd -m builder
             chown -R builder:builder /work
