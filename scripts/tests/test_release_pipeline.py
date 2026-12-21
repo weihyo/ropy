@@ -61,6 +61,46 @@ def synthetic_binary(target: str, payload: bytes = b"ropy-fixture") -> bytes:
     raise ValueError(f"Unsupported fixture target: {target}")
 
 
+def synthetic_pe_with_imports(dll_names: list[str]) -> bytes:
+    """Create a minimal PE32+ AMD64 binary with an Import Directory listing `dll_names`."""
+    pe_off = 0x80
+    opt_size = 0xF0  # PE32+ optional header with 16 data directories
+    sec_off = pe_off + 24 + opt_size
+    sec_raw_off = 0x200
+    sec_rva = 0x1000
+
+    # Build .idata section: (len(dll_names) + 1) * 20-byte descriptors + NUL-terminated names.
+    desc_bytes_len = (len(dll_names) + 1) * 20
+    name_rvas: list[int] = []
+    strings = bytearray()
+    for dll in dll_names:
+        name_rvas.append(sec_rva + desc_bytes_len + len(strings))
+        strings.extend(dll.encode("ascii") + b"\x00")
+
+    idata = bytearray()
+    for name_rva in name_rvas:
+        idata.extend(struct.pack("<IIIII", 0, 0, 0, name_rva, 0))
+    idata.extend(b"\x00" * 20)
+    idata.extend(strings)
+
+    buf = bytearray(sec_raw_off + len(idata))
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 0x3C, pe_off)
+    buf[pe_off : pe_off + 4] = b"PE\x00\x00"
+    struct.pack_into("<H", buf, pe_off + 4, 0x8664)  # AMD64
+    struct.pack_into("<H", buf, pe_off + 6, 1)  # NumberOfSections
+    struct.pack_into("<H", buf, pe_off + 20, opt_size)
+    opt_off = pe_off + 24
+    struct.pack_into("<H", buf, opt_off, 0x20B)  # PE32+
+    # DataDirectory[1] = Import Table (offset 112 + 8 = 120 inside PE32+ optional header)
+    struct.pack_into("<II", buf, opt_off + 120, sec_rva, desc_bytes_len)
+    # Section header for .idata
+    buf[sec_off : sec_off + 6] = b".idata"
+    struct.pack_into("<IIII", buf, sec_off + 8, len(idata), sec_rva, len(idata), sec_raw_off)
+    buf[sec_raw_off:] = idata
+    return bytes(buf)
+
+
 def init_git_repo(repo: Path, *, tag: str | None = None) -> str:
     """Create a minimal git repo with committed Cargo/docs/CHANGELOG and return HEAD SHA."""
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
@@ -751,6 +791,59 @@ class ReleasePipelineTests(unittest.TestCase):
                         repo_root=repo,
                         runner=refusal_runner,
                     )
+
+    def test_windows_static_msvc_crt_config_env_and_pe_import_guard(self):
+        win = self.config.target_by_triple("x86_64-pc-windows-msvc")
+        self.assertTrue(win.requires_static_crt)
+        self.assertEqual(win.rustflags, ("-C", "target-feature=+crt-static"))
+        self.assertEqual(
+            self.mod.target_rustflags_env_var(win.triple),
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS",
+        )
+
+        # Clean static-CRT PE passes; dynamic VCRUNTIME / UCRT imports fail closed.
+        static_exe = self.work / "ropy-static.exe"
+        static_exe.write_bytes(synthetic_pe_with_imports(["KERNEL32.dll", "user32.dll", "d3d11.dll"]))
+        self.mod.verify_binary_architecture(static_exe, win.triple)
+        self.mod.verify_static_msvc_crt(static_exe, win)
+
+        dynamic_exe = self.work / "ropy-dynamic.exe"
+        dynamic_exe.write_bytes(
+            synthetic_pe_with_imports(["KERNEL32.dll", "VCRUNTIME140.dll", "api-ms-win-crt-runtime-l1-1-0.dll"])
+        )
+        self.mod.verify_binary_architecture(dynamic_exe, win.triple)
+        with self.assertRaisesRegex(ValueError, "VCRUNTIME140.dll"):
+            self.mod.verify_static_msvc_crt(dynamic_exe, win)
+
+        # Verify build_release_binary forwards target rustflags via CARGO_TARGET_*_RUSTFLAGS.
+        captured_env: dict[str, str] = {}
+        fake_bin = self.work / "ropy.exe"
+        fake_bin.write_bytes(b"ok")
+
+        def fake_run(cmd, *, cwd, env, stdout, text, encoding, check):
+            captured_env.update(env)
+            artifact = json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "target": {"name": "ropy"},
+                    "executable": str(fake_bin),
+                }
+            )
+            return subprocess.CompletedProcess(cmd, 0, artifact + "\n", "")
+
+        original_run = self.mod.subprocess.run
+        self.mod.subprocess.run = fake_run
+        try:
+            built = self.mod.build_release_binary(
+                win.triple, package_name="ropy", rustflags=win.rustflags, cwd=self.work
+            )
+        finally:
+            self.mod.subprocess.run = original_run
+        self.assertEqual(built, fake_bin)
+        self.assertIn(
+            "-C target-feature=+crt-static",
+            captured_env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"],
+        )
 
     def test_release_workflows_preserve_branch_protection_least_privilege_and_sha_pins(self):
         release_yml = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
