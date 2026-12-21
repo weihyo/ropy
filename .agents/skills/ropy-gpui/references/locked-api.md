@@ -1,6 +1,6 @@
 # Locked API notes
 
-These notes preserve Ropy's verified corrections for `gpui-kit` 1.0.0 and its `gpui` 0.3.0 engine. Read the installed source before using an upstream example with a conflicting signature. This is a compatibility note, not another framework manual.
+These notes preserve Ropy's verified corrections for `gpui-kit` 1.1.0 and its `gpui` 0.3.0 engine. Read the installed source before using an upstream example with a conflicting signature. This is a compatibility note, not another framework manual.
 
 ## Keyboard and scroll APIs
 
@@ -48,7 +48,7 @@ Focus queries take a Window: `handle.is_focused(window)`. Native activation is `
 
 `Window::with_element_state` receives a GlobalElementId and a closure mapping `Option<S>` to `(result, S)`. Element fields do not establish persistent application state. Register hitboxes in prepaint and input handlers in paint; the latter capture owned data or handles, not a temporary `&mut self`.
 
-`Input::new` and `Select::new` receive retained state entities, not string IDs. `Tab::new()` takes no ID argument. `h_flex()` centers on the cross axis; `v_flex()` retains stretch behavior. Full-height columns inside rows may need explicit height or stretch. Verify constructors in the [1.0.0 component source](https://github.com/longbridge/gpui-kit/tree/9c586e3a6ee147841a75aed97a33dcc8f47a870f/crates/component/src).
+`Input::new` and `Select::new` receive retained state entities, not string IDs. `Tab::new()` takes no ID argument. `h_flex()` centers on the cross axis; `v_flex()` retains stretch behavior. Full-height columns inside rows may need explicit height or stretch. Verify constructors in the [1.1.0 component source](https://github.com/longbridge/gpui-kit/tree/69b14e8f8481e4e675b179c38dfff33e29b304f5/crates/component/src).
 
 ### Masonry child mapping
 
@@ -56,12 +56,14 @@ Do not copy the upstream [Masonry Layout example](../../gpui-kit/references/gpui
 
 Retain the original child index alongside each LayoutId when assigning columns, for example as `(child_ix, layout_id)`. Carry that same index with each resolved bound through prepaint and paint; use the same traversal order for both phases and address the original child by that index. Do not recover identity from a column-local enumeration or zip column-ordered bounds with the original children. A regression test should use multiple columns and unequal child heights and verify that every child is prepainted and painted exactly once with its own placement. The example also uses outdated `AnyElement` lifecycle signatures and reads child bounds before layout resolution; the index correction alone does not make it runnable. Check the installed Element implementation and resolve measurement in the appropriate layout phase.
 
-## Component 1.0.0 API gaps
+## Component 1.1.0 API differences
 
-Published `gpui-component` 1.0.0 still does not expose `Button::selected_accent` or themed `Slider::track_focus`. Only the unstyled Base slider (`gpui-base` 1.0.0) exposes `track_focus(&FocusHandle)`. The themed `Slider` instead owns its focus handle and exposes `tab_stop` and `tab_index`. Ropy uses the themed component; do not assume a Base builder is forwarded or replace the component to bypass a missing API. Keep existing theme selection styling (outline buttons with `.selected(...)`) and themed slider focus behavior until an installed version supplies the intended API.
+The new `accessibility_id` builder sets the [AccessKit author ID](https://docs.rs/crate/gpui-base/1.1.0/source/src/test_support.rs), available as `ElementSnapshot::author_id()`. It does not change the GPUI `ElementId` used by `window.find` and Driver's `id:` selector. Keep accessible labels localized.
+
+Published `gpui-component` 1.1.0 still does not expose `Button::selected_accent` or themed `Slider::track_focus`. Only the unstyled Base slider (`gpui-base` 1.1.0) exposes `track_focus(&FocusHandle)`. The themed `Slider` instead owns its focus handle and exposes `tab_stop` and `tab_index`. Ropy uses the themed component; do not assume a Base builder is forwarded or replace the component to bypass a missing API. Keep existing theme selection styling (outline buttons with `.selected(...)`) and themed slider focus behavior until an installed version supplies the intended API.
 
 ## Animation timing and tests
 
-For `gpui-kit` 1.0.0 with `gpui` 0.3.0, both non-synced and synced `Animation` use `cx.background_executor().now()`; spring animations use that executor clock too. See the installed [animation source](https://docs.rs/crate/gpui/0.3.0/source/src/elements/animation.rs). The wall-clock statement in the upstream [testing frame/async guidance](../../gpui-kit/references/gpui/test.md#frames-and-async-work) does not apply to this lockfile.
+For `gpui-kit` 1.1.0 with `gpui` 0.3.0, both non-synced and synced `Animation` use `cx.background_executor().now()`; spring animations use that executor clock too. See the installed [animation source](https://docs.rs/crate/gpui/0.3.0/source/src/elements/animation.rs). The wall-clock statement in the upstream [testing frame/async guidance](../../gpui-kit/references/gpui/test.md#frames-and-async-work) does not apply to this lockfile.
 
 In headless animation tests, first render to establish element-keyed animation state, then advance the test executor clock and draw/process the next frame before observing the animated result. Keep the element ID stable across those frames and explicitly set the intended reduced-motion policy. Use `VisualTestContext::advance_clock(duration)` or `TestAppContext::executor().advance_clock(duration)`; do not use wall-clock sleeps to progress these animations. Executor progress without a rendered frame is not evidence of a changed visual result. See also the [integration notes](integration.md).

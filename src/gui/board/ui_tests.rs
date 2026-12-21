@@ -1090,6 +1090,42 @@ fn test_board_delete_key_preserves_search_text_editing_and_opens_confirmation(
 }
 
 #[gpui_kit::test]
+fn test_shift_delete_edits_search_selection_before_using_history_override(cx: &mut TestAppContext) {
+    let mut settings = Settings::default();
+    settings
+        .keybindings
+        .history
+        .insert("delete_record".into(), vec!["shift-delete".into()]);
+    let (handle, board, _) = open_board_with_settings(cx, vec![record(1)], settings);
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("unchanged".into()));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("/", cx);
+        window.input("record", cx);
+        window.press("secondary-a", cx);
+        window.press("shift-delete", cx);
+        assert_eq!(window.find("history-search").value(), Some(""));
+        assert!(!board.read(cx).ui_state.delete_confirm_visible());
+
+        window.press("escape", cx);
+        window.press("shift-delete", cx);
+        assert_eq!(board.read(cx).pending_delete_id, Some(1));
+    })
+    .unwrap();
+    let expected = if cfg!(target_os = "macos") {
+        "unchanged"
+    } else {
+        "record"
+    };
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(expected)
+    );
+}
+
+#[gpui_kit::test]
 fn test_board_search_horizontal_arrows_move_text_cursor(cx: &mut TestAppContext) {
     let (handle, board, _) = open_board(cx, vec![record(1)]);
     cx.update_window(handle, |_, window, cx| {

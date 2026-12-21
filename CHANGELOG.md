@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+- Support Ctrl+Insert to copy, Shift+Insert to paste and Shift+Delete to cut selected text in input fields on Windows and Linux.
+
 ### Bug fixes
 
 - History deletion on macOS now defaults to the standard Delete key (`backspace`, `⌫`) alongside `D`, and forward delete (`delete`) now displays as `⌦` in shortcut help and the shortcut editor so it stays distinct from `⌫`.
