@@ -945,7 +945,7 @@ impl RopyBoard {
             .unwrap_or(false);
         if restore_focus {
             // Do not use popup activation: it resets search, selection and geometry.
-            let board = cx.entity().downgrade();
+            let board = cx.weak_entity();
             cx.defer(move |cx| {
                 if !board
                     .read_with(cx, |board, _| board.activated)
@@ -961,7 +961,7 @@ impl RopyBoard {
             // Dropping `PreviewSession` cancelled its pending focus-loss check
             // without returning focus to the parent window; finish focus-loss
             // handling if the popup is still unfocused.
-            let board = cx.entity().downgrade();
+            let board = cx.weak_entity();
             cx.defer(move |cx| {
                 if !crate::gui::window::should_handle_focus_change(false, cx) {
                     return;

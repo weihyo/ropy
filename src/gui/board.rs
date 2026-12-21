@@ -265,7 +265,7 @@ impl RopyBoard {
         }
     }
 
-    pub(crate) fn set_active_panel(
+    fn set_active_panel(
         &mut self,
         panel: ActivePanel,
         window: &mut Window,
@@ -273,12 +273,11 @@ impl RopyBoard {
     ) {
         if self.active_panel == ActivePanel::ClipboardList && panel != ActivePanel::ClipboardList {
             self.dismiss_preview(cx);
-            // The field leaves the render tree, but the board retains its input state.
-            self.search_input.update(cx, |input, cx| {
-                if input.is_composing() {
-                    input.unmark_text(window, cx);
-                }
-            });
+            // An inactive window can drop the field from the tree without a blur event.
+            if self.search_input.read(cx).is_composing() {
+                self.search_input
+                    .update(cx, |input, cx| input.unmark_text(window, cx));
+            }
         }
         self.active_panel = panel;
     }
@@ -301,7 +300,7 @@ impl RopyBoard {
             .window_opacity_slider_visible = false;
         window.focus(&self.focus_handle, cx);
 
-        let weak_entity = cx.entity().downgrade();
+        let weak_entity = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = weak_entity.update(cx, |board, cx| {
                 if board.active_panel != ActivePanel::Settings {

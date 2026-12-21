@@ -197,7 +197,7 @@ impl RopyBoard {
             .as_ref()
             .and_then(|workspace| workspace.draft.as_ref());
         if draft.is_some_and(|draft| draft.is_dirty(cx)) {
-            let owner = cx.entity().downgrade();
+            let owner = cx.weak_entity();
             window.open_alert_dialog(cx, move |dialog, _, _| {
                 let owner = owner.clone();
                 dialog

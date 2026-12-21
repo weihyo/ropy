@@ -113,16 +113,13 @@ impl Render for ColorEditor {
         let label = t!(self.role.label_key());
         let sliders = self.sliders.clone();
         let role = self.role;
-        let owner = cx.entity().downgrade();
         let popup = Popover::new(("theme-color-popup", cx.entity_id()))
-            .on_open_change(move |open, _, cx| {
+            .on_open_change(cx.listener(|_, open, _, cx| {
                 if *open {
-                    let _ = owner.update(cx, |_, cx| {
-                        cx.emit(ColorEdited);
-                        cx.notify();
-                    });
+                    cx.emit(ColorEdited);
+                    cx.notify();
                 }
-            })
+            }))
             .trigger(
                 Button::new("theme-color-swatch")
                     .small()

@@ -366,7 +366,7 @@ const fn preview_surface(role: ColorRole) -> (ColorRole, ColorRole) {
 }
 
 fn theme_menu(busy: bool, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
-    let owner = cx.entity().downgrade();
+    let owner = cx.weak_entity();
     let isolated = crate::demo::active(cx);
     Button::new("themes-more")
         .ghost()
