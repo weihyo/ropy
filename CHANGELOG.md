@@ -4,9 +4,42 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.8.0] - 2026-12-21
+
+### Breaking changes
+
+- Remove the display limit. Scroll or search all saved history without changing settings. Ropy keeps your previous effective storage limit and removes `max_history_records` on the next settings save. Update scripts to use `max_storage_records` under `[storage]` with `limits_version = 2`. Older versions may raise limits below 100 to 100.
+
+### New features
+
+- Add separate prerelease distribution channels for macOS (`weihyo/tap/ropy@prerelease` Homebrew Cask) and Arch Linux (`ropy-prerelease-bin` AUR package) that track prereleases and newer stable releases.
+- Add a debug-only `--demo` mode for trying history, settings and previews with disposable data and an in-memory clipboard, plus optional GPUI Kit Driver automation for `--demo` and `--promo-preview`.
+
+### Improvements
+
+- Unify UI icons on the Lucide stroke family, replace the raster logo with a scalable vector logo, compile the macOS app icon into a native asset catalog so it fills the standard squircle cleanly across sizes and appearances, and replace the system tray icon with a minimalist vector dog-eared note icon (with a Show Ropy menu entry and clean teardown on quit).
+- Keep up to 500 history summaries in memory as you scroll, preserve selection across refreshes, keep earlier pages browsable if a later page fails to load, and let new clipboard captures run between batches during large history cleanups.
+- Check both stable and prerelease updates against static GitHub Pages manifests instead of the rate-limited GitHub API.
+- Raise built-in theme text contrast to meet WCAG AA, keep highlighted list, status and danger text opaque at reduced window opacity, apply window opacity consistently across main and preview windows (including status bars, borders and transparent scrollbar tracks), and refine Japanese tray and settings labels.
+- Keep a pinned popup's custom size and position when refocusing it, keep keyboard focus in view in scrollable panels, scale grid cards with the interface font, replace line breaks with spaces when pasting into search, and highlight active case-sensitive and whole-word search toggles.
+- Move the storage-limit explanation in Settings into an info popover next to the label, show an inline deletion notice only when entering a lower limit, and keep invalid storage limits in the field with the allowed range so pressing Enter saves a corrected value.
+- Run clipboard watching on a dedicated background thread and flush buffered log entries on shutdown and startup failures.
+
+### Performance improvements
+
+- Speed up reopening the history popup by reusing the cached first page when clipboard history has not changed, overlapping first-page reads with transient Wayland window creation to eliminate loading-spinner flashes, skipping redundant hidden redraws and focus queries, and reducing Hyprland rule and focus overhead on warm opens.
+- Copy saved images without recompressing the PNG, decode new screenshots in the background, reuse the X11 clipboard connection for repeated copies, and load history thumbnails without per-redraw filesystem checks (falling back to the original image if a thumbnail is missing or damaged).
+
 ### Bug fixes
 
 - The global activation shortcut can now be changed on macOS without clearing the existing shortcut or restarting Ropy.
+- Popup dismissal no longer enters a macOS show/hide focus loop or blocks global shortcut reactivation when closing a preview window or switching focus rapidly, and closing or reloading a preview window after losing focus no longer leaves an unpinned popup open or steals focus back.
+- Paste now uses a layout-independent `V` key on Windows and macOS so non-Latin keyboard layouts paste reliably without blocking the main thread.
+- The global shortcut now works again after restarting Ropy or reloading the configuration on Hyprland 0.57, keeps working when window titles contain non-UTF-8 bytes, and avoids partial Lua binding state or UI blocking on teardown.
+- Native Wayland capture now detects consecutive image-only copies with matching clipboard formats, Linux tray left-click opens the popup reliably with refreshed X11 window handles, and `ropy --show` recovers from interrupted socket reads while keeping the newest activation token.
+- Clipboard capture no longer mixes text with markup from a newer copy, falls back to plain text when file, HTML or RTF payloads are malformed, unsupported or too large, and skips queued copies after the popup closes or confirmation times out without overwriting newer clipboard content.
+- Hotkey recording now cancels on focus loss and ignores duplicate or default shortcut overrides; hover previews dismiss when switching panels or opening confirmation dialogs; confirmation dialogs close on Escape without hiding the board; and settings recovery guards user theme writes while keeping Wayland hotkey and theme saves synchronized across transient popups.
+- Self-updates now create a fresh helper executable for repeat installs, handle read-only update files and acknowledged backups cleanly, avoid flashing a console window on Windows, and report HTTP 429 rate limits and download failures accurately; package-managed update detection now resolves symlinked macOS binaries and checks real `.app` bundles (including both `ropy` and `ropy@prerelease` Casks).
 
 ## [0.8.0-rc.2] - 2026-12-19
 
