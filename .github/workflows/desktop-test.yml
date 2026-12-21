@@ -35,7 +35,6 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
       tag: ${{ steps.plan.outputs.tag }}
-      title: ${{ steps.plan.outputs.title }}
       artifact_prefix: ${{ steps.plan.outputs.artifact_prefix }}
       artifact_suffix: ${{ steps.plan.outputs.artifact_suffix }}
     steps:
