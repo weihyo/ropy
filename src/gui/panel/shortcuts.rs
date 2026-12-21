@@ -341,7 +341,7 @@ fn shortcut_menu(
     cx: &Context<'_, RopyBoard>,
 ) -> impl IntoElement {
     let id = &shortcut.id;
-    let owner = cx.entity().downgrade();
+    let owner = cx.weak_entity();
     let restore_id = id.clone();
     let clear_id = id.clone();
     Button::new(SharedString::from(format!("shortcuts-menu-{id}")))

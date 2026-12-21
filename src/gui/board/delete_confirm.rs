@@ -7,7 +7,7 @@ use rust_i18n::t;
 use super::RopyBoard;
 
 pub(super) fn open(window: &mut Window, cx: &mut Context<'_, RopyBoard>) {
-    let owner = cx.entity().downgrade();
+    let owner = cx.weak_entity();
     window.open_alert_dialog(cx, move |dialog, _, _cx| {
         let confirm_owner = owner.clone();
         let close_owner = owner.clone();
@@ -22,15 +22,11 @@ pub(super) fn open(window: &mut Window, cx: &mut Context<'_, RopyBoard>) {
                     .cancel_text(t!("delete_confirm_cancel")),
             )
             .on_ok(move |_, _, cx| {
-                let _ = confirm_owner.update(cx, |this, cx| {
-                    this.confirm_pending_delete(cx);
-                });
+                let _ = confirm_owner.update(cx, RopyBoard::confirm_pending_delete);
                 true
             })
             .on_close(move |_, _, cx| {
-                let _ = close_owner.update(cx, |this, cx| {
-                    this.cancel_pending_delete(cx);
-                });
+                let _ = close_owner.update(cx, RopyBoard::cancel_pending_delete);
             })
     });
 }

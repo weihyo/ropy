@@ -11,7 +11,7 @@ pub(super) fn open(
     window: &mut Window,
     cx: &mut Context<'_, RopyBoard>,
 ) {
-    let owner = cx.entity().downgrade();
+    let owner = cx.weak_entity();
     window.open_alert_dialog(cx, move |dialog, _, _cx| {
         let (title, message) = match action {
             ClearConfirmAction::AllHistory => {
@@ -35,9 +35,7 @@ pub(super) fn open(
                     .cancel_text(t!("clear_confirm_cancel")),
             )
             .on_ok(move |_, _, cx| {
-                let _ = confirm_owner.update(cx, |this, cx| {
-                    this.confirm_clear_action(cx);
-                });
+                let _ = confirm_owner.update(cx, RopyBoard::confirm_clear_action);
                 true
             })
             .on_close(move |_, _, cx| {

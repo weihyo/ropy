@@ -144,7 +144,7 @@ impl RopyBoard {
     }
 
     pub(super) fn observe_shortcut_recording(cx: &mut Context<'_, Self>) -> Subscription {
-        let owner = cx.entity().downgrade();
+        let owner = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
             let _ = owner.update(cx, |board, cx| {
                 if board.active_panel != ActivePanel::Shortcuts
@@ -252,7 +252,7 @@ impl RopyBoard {
             self.close_shortcuts(window, cx);
             return;
         }
-        let owner = cx.entity().downgrade();
+        let owner = cx.weak_entity();
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let owner = owner.clone();
             dialog
