@@ -14,7 +14,7 @@ While recording, Delete, Backspace and Enter are ordinary keys. Escape cancels; 
 
 You can also edit `config.toml` directly; quit and back up the file first, then restart after editing. See the [platform configuration paths](configuration.md#configuration-file).
 
-For example, keep Delete but remove the single-letter D shortcut:
+For example, keep Delete (use `backspace` for the standard `⌫` key on macOS) and remove the single-letter D shortcut:
 
 ```toml
 [keybindings.history]
@@ -47,7 +47,7 @@ Action IDs are stable configuration names and are not translated.
 | `select_right` | `right`, `l` | Next column in grid mode |
 | `select_prev` | `up`, `k` | Previous record |
 | `select_next` | `down`, `j` | Next record |
-| `delete_record` | `delete`, `d` | Delete the selected record, with existing confirmation rules |
+| `delete_record` | `backspace`, `d` (macOS); `delete`, `d` (Windows, Linux) | Delete the selected record, with existing confirmation rules |
 | `confirm_selection` | `enter` | Confirm the selection using the configured confirmation mode |
 | `confirm_selection_plain_text` | `shift-enter` | Confirm as plain text |
 | `cycle_filter_next` | `alt-right` | Next content-type filter |
@@ -59,7 +59,7 @@ Action IDs are stable configuration names and are not translated.
 
 Use one key or combination per string, such as `d`, `delete`, `ctrl-d`, or `shift-enter`. Separate modifiers with hyphens. Supported modifiers are `ctrl`, `alt`, `shift`, `cmd`, and `secondary` (`cmd` on macOS, `ctrl` elsewhere). Lowercase letters are unshifted; `D` means `shift-d`. A sequence such as `ctrl-k ctrl-d` is not supported.
 
-Keys may be a printable character, `space`, `enter`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, or `f1` through `f24`. Escape, Tab combinations, and the platform quit shortcut (`cmd-q` on macOS, `alt-f4` elsewhere) are reserved. Duplicate aliases for one action are deduplicated; assigning the same normalized combination to different actions is an error. To reuse an existing key, first disable or rebind its current action.
+Keys may be a printable character, `space`, `enter`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, or `f1` through `f24`. On macOS, `backspace` is the standard Delete key (`⌫`) and `delete` is Forward Delete (`⌦`, `Fn+⌫` on compact keyboards). Escape, Tab combinations, and the platform quit shortcut (`cmd-q` on macOS, `alt-f4` elsewhere) are reserved. Duplicate aliases for one action are deduplicated; assigning the same normalized combination to different actions is an error. To reuse an existing key, first disable or rebind its current action.
 
 Overrides apply while the history list has focus. They are suspended in other panels, confirmation dialogs, text inputs, native selection controls and focused command buttons. Use Tab to reach a command button; Enter or Space activates that button instead of confirming or previewing a history record. Search retains Up/Down result navigation, Enter to keep the query and return focus to the history list, Alt+Left/Right filter cycling, and Alt+F favorites filtering. Escape in search clears the query and returns focus to the history list; pressing Escape again hides the window. Other input keys keep their editing behavior. The help panel reads the effective bindings; keys that apply only in search are labeled “In search”, and rows whose list and search bindings differ show separate “List” and “In search” groups. Disabling an action's list shortcuts does not disable its mouse controls or fixed search shortcuts.
 

@@ -20,6 +20,10 @@ const BOARD: Option<&str> = Some("Ropy && !Select && !List");
 // regions opt out so history bindings cannot steal Enter/Space activation.
 const HISTORY: Option<&str> = Some("RopyHistory && !RopyCommand && !Input && !Select && !List");
 const SEARCH: Option<&str> = Some("RopyHistory > Input && !Select && !List");
+const DEFAULT_DELETE_KEY: &str = cfg_select! {
+    target_os = "macos" => "backspace",
+    _ => "delete",
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShortcutGroup {
@@ -145,7 +149,7 @@ pub(crate) fn history_shortcuts() -> Vec<HistoryShortcut> {
             t!("help_delete"),
             Common,
             DeleteRecord,
-            "delete",
+            DEFAULT_DELETE_KEY,
             &["d"],
         ),
         HistoryShortcut::new(
@@ -621,7 +625,12 @@ mod tests {
                     .unparse(OperatingSystem::Linux)
             })
             .collect::<Vec<_>>();
-        assert_eq!(delete, ["delete", "d"]);
+        let expected_delete = if cfg!(target_os = "macos") {
+            ["backspace", "d"]
+        } else {
+            ["delete", "d"]
+        };
+        assert_eq!(delete, expected_delete);
         assert!(
             bindings
                 .iter()

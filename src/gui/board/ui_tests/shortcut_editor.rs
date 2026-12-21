@@ -1,6 +1,11 @@
 use super::*;
 use gpui_kit::{App, AsKeystroke, KeyBinding, ScrollDelta, SharedString, Window, point, px};
 
+const EXPECTED_DEFAULT_DELETE_KEY: &str = cfg_select! {
+    target_os = "macos" => "backspace",
+    _ => "delete",
+};
+
 fn open_editor(
     cx: &mut TestAppContext,
     config_file: std::path::PathBuf,
@@ -91,7 +96,7 @@ fn test_shortcuts_apply_persists_alias_removal_and_refreshes_help(cx: &mut TestA
         );
         assert_eq!(
             GlobalSettings::read(cx, |s| s.keybindings.history["delete_record"].clone()),
-            ["delete"]
+            [EXPECTED_DEFAULT_DELETE_KEY]
         );
         assert_eq!(
             cx.key_bindings().borrow().bindings().len(),
@@ -113,12 +118,15 @@ fn test_shortcuts_apply_persists_alias_removal_and_refreshes_help(cx: &mut TestA
         window.press("escape", cx);
         window.press("d", cx);
         assert!(!board.read(cx).ui_state.delete_confirm_visible());
-        window.press("delete", cx);
+        window.press(EXPECTED_DEFAULT_DELETE_KEY, cx);
         assert_eq!(board.read(cx).pending_delete_id, Some(1));
     })
     .unwrap();
     let loaded = Settings::load_from_dir(dir.path()).unwrap();
-    assert_eq!(loaded.keybindings.history["delete_record"], ["delete"]);
+    assert_eq!(
+        loaded.keybindings.history["delete_record"],
+        [EXPECTED_DEFAULT_DELETE_KEY]
+    );
 }
 
 #[gpui_kit::test]
@@ -210,6 +218,37 @@ fn test_shortcuts_recording_handles_delete_enter_escape_and_tab(cx: &mut TestApp
                     .contains(&key.to_owned())
             );
         }
+        window.render_frame(cx);
+        let (expected_delete_label, expected_backspace_label) = if cfg!(target_os = "macos") {
+            ("\u{2326}", "\u{232b}")
+        } else {
+            ("Delete", "Backspace")
+        };
+        let search_action = t!("help_search", locale = "en");
+        assert_eq!(
+            window.find("shortcuts-key-focus_search-delete").label(),
+            Some(
+                t!(
+                    "shortcuts_change_key",
+                    locale = "en",
+                    key = expected_delete_label,
+                    action = search_action
+                )
+                .as_ref()
+            ),
+        );
+        assert_eq!(
+            window.find("shortcuts-key-focus_search-backspace").label(),
+            Some(
+                t!(
+                    "shortcuts_change_key",
+                    locale = "en",
+                    key = expected_backspace_label,
+                    action = search_action
+                )
+                .as_ref()
+            ),
+        );
         let draft = board
             .read(cx)
             .shortcut_editor
@@ -273,7 +312,10 @@ fn test_shortcuts_recording_duplicate_or_default_deduplicates_and_clears_overrid
         {
             let editor = board.read(cx).shortcut_editor.as_ref().unwrap();
             assert!(editor.is_dirty());
-            assert_eq!(editor.draft.history["delete_record"], ["delete", "d", "x"]);
+            assert_eq!(
+                editor.draft.history["delete_record"],
+                [EXPECTED_DEFAULT_DELETE_KEY, "d", "x"]
+            );
         }
 
         // Replacing the extra key with an existing default deduplicates back to the defaults.
@@ -355,7 +397,7 @@ fn test_shortcuts_editor_repairs_unknown_config_without_restart(cx: &mut TestApp
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.press("delete", cx);
+        window.press(EXPECTED_DEFAULT_DELETE_KEY, cx);
         assert!(!board.read(cx).ui_state.delete_confirm_visible());
         window.click("help-button", cx);
         window.click("customize-shortcuts", cx);
@@ -364,7 +406,7 @@ fn test_shortcuts_editor_repairs_unknown_config_without_restart(cx: &mut TestApp
         window.click("shortcuts-back", cx);
         assert!(window.try_find("keybindings-error").is_none());
         window.press("escape", cx);
-        window.press("delete", cx);
+        window.press(EXPECTED_DEFAULT_DELETE_KEY, cx);
         assert!(board.read(cx).ui_state.delete_confirm_visible());
     })
     .unwrap();
@@ -398,7 +440,10 @@ fn test_shortcuts_small_window_keeps_footer_visible_and_recreated_window_keeps_d
         let editor = board.read(cx).shortcut_editor.as_ref().unwrap();
         assert!(editor.recording.is_none());
         assert!(editor.is_dirty());
-        assert_eq!(editor.draft.history["delete_record"], ["delete"]);
+        assert_eq!(
+            editor.draft.history["delete_record"],
+            [EXPECTED_DEFAULT_DELETE_KEY]
+        );
         assert_eq!(board.read(cx).active_panel, ActivePanel::Shortcuts);
         window.render_frame(cx);
         window.click("shortcuts-revert", cx);
