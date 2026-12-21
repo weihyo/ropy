@@ -539,7 +539,7 @@ fn test_history_conflict_disables_history_and_shows_repair_message(cx: &mut Test
             "{message}"
         );
         assert!(message.contains("config.toml"), "{message}");
-        for key in ["j", "d", "delete"] {
+        for key in ["j", "d", "delete", "backspace"] {
             window.press(key, cx);
         }
         assert_eq!(board.read(cx).selected_index, 0);
@@ -659,7 +659,7 @@ fn test_history_settings_recovery_does_not_restore_default_delete_binding(cx: &m
         open_board_with_settings(cx, vec![record(1)], Settings::recovery_defaults());
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        for key in ["d", "delete"] {
+        for key in ["d", "delete", "backspace"] {
             window.press(key, cx);
         }
         assert!(!board.read(cx).ui_state.delete_confirm_visible());
@@ -796,12 +796,14 @@ fn test_board_help_reflects_registered_shortcuts(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.click("help-button", cx);
         assert_eq!(board.read(cx).active_panel, ActivePanel::Help);
-        assert!(
-            window
-                .find("board::DeleteRecord")
-                .label()
-                .unwrap()
-                .ends_with(" / D")
+        let delete_key = if cfg!(target_os = "macos") {
+            "\u{232b}"
+        } else {
+            "Delete"
+        };
+        assert_eq!(
+            window.find("board::DeleteRecord").label(),
+            Some(format!("{}: {delete_key} / D", t!("help_delete", locale = "en")).as_str()),
         );
         let enter_key = if cfg!(target_os = "macos") {
             "\u{23ce}"
@@ -818,6 +820,22 @@ fn test_board_help_reflects_registered_shortcuts(cx: &mut TestAppContext) {
                 )
                 .as_str()
             ),
+        );
+
+        cx.clear_key_bindings();
+        cx.bind_keys([
+            gpui_kit::KeyBinding::new("backspace", super::actions::DeleteRecord, None),
+            gpui_kit::KeyBinding::new("delete", super::actions::DeleteRecord, None),
+        ]);
+        window.render_frame(cx);
+        let both_delete_keys = if cfg!(target_os = "macos") {
+            "\u{232b} / \u{2326}"
+        } else {
+            "Backspace / Delete"
+        };
+        assert_eq!(
+            window.find("board::DeleteRecord").label(),
+            Some(format!("{}: {both_delete_keys}", t!("help_delete", locale = "en")).as_str()),
         );
 
         cx.clear_key_bindings();
@@ -1045,17 +1063,26 @@ fn test_search_enter_focuses_list_and_escape_clears_query(cx: &mut TestAppContex
 fn test_board_delete_key_preserves_search_text_editing_and_opens_confirmation(
     cx: &mut TestAppContext,
 ) {
+    let (default_delete, other_delete) = if cfg!(target_os = "macos") {
+        ("backspace", "delete")
+    } else {
+        ("delete", "backspace")
+    };
     let (handle, board, _) = open_board(cx, vec![record(1)]);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.press("/", cx);
-        window.input("rrecord 1", cx);
+        window.input("rrecord 1x", cx);
+        window.press("backspace", cx);
+        assert_eq!(board.read(cx).search_input.read(cx).value(), "rrecord 1");
         window.press("home", cx);
         window.press("delete", cx);
         assert_eq!(board.read(cx).search_input.read(cx).value(), "record 1");
         assert!(!board.read(cx).ui_state.delete_confirm_visible());
         window.press("escape", cx);
-        window.press("delete", cx);
+        window.press(other_delete, cx);
+        assert!(!board.read(cx).ui_state.delete_confirm_visible());
+        window.press(default_delete, cx);
         assert!(board.read(cx).ui_state.delete_confirm_visible());
         assert_eq!(board.read(cx).pending_delete_id, Some(1));
     })
@@ -1169,10 +1196,12 @@ fn test_board_delete_key_does_not_open_record_dialog_behind_clear_dialog(cx: &mu
             board.open_clear_confirm(ClearConfirmAction::AllHistory, window, cx);
         });
         window.render_frame(cx);
-        window.press("delete", cx);
-        assert!(board.read(cx).ui_state.clear_confirm_visible());
-        assert!(!board.read(cx).ui_state.delete_confirm_visible());
-        assert_eq!(board.read(cx).pending_delete_id, None);
+        for key in ["delete", "backspace"] {
+            window.press(key, cx);
+            assert!(board.read(cx).ui_state.clear_confirm_visible(), "{key}");
+            assert!(!board.read(cx).ui_state.delete_confirm_visible(), "{key}");
+            assert_eq!(board.read(cx).pending_delete_id, None, "{key}");
+        }
     })
     .unwrap();
 }

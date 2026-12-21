@@ -14,19 +14,22 @@ use gpui_kit::{
 };
 
 /// Direction keys read as arrows on every platform, not only macOS.
-fn arrow_glyph(key: &str) -> Option<&'static str> {
+/// On macOS, forward delete uses `⌦` so it stays distinct from backspace (`⌫`).
+fn display_key_glyph(key: &str) -> Option<&'static str> {
     match key {
         "up" => Some("\u{2191}"),
         "down" => Some("\u{2193}"),
         "left" => Some("\u{2190}"),
         "right" => Some("\u{2192}"),
+        #[cfg(target_os = "macos")]
+        "delete" => Some("\u{2326}"),
         _ => None,
     }
 }
 
-/// Copy of a keystroke whose arrow keys carry the arrow glyph.
+/// Copy of a keystroke with platform-consistent display glyphs.
 pub(super) fn display_keystroke(key: &Keystroke) -> Keystroke {
-    let Some(glyph) = arrow_glyph(&key.key) else {
+    let Some(glyph) = display_key_glyph(&key.key) else {
         return key.clone();
     };
     let mut display = key.clone();
@@ -142,4 +145,36 @@ where
     A: IntoElement,
 {
     panel_header(title, back_button, action, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "The static fixture keystrokes must parse before formatting"
+    )]
+
+    use gpui_kit::Keystroke;
+    use rstest::rstest;
+
+    use super::keystroke_label;
+
+    #[rstest]
+    #[case("backspace", "\u{232b}", "Backspace")]
+    #[case("delete", "\u{2326}", "Delete")]
+    #[case("shift-delete", "\u{21e7}\u{2326}", "Shift+Delete")]
+    #[case("up", "\u{2191}", "\u{2191}")]
+    fn test_keystroke_label_distinguishes_backspace_and_forward_delete(
+        #[case] input: &'static str,
+        #[case] expected_macos: &str,
+        #[case] expected_other: &str,
+    ) {
+        let keystroke = Keystroke::parse(input).unwrap();
+        let expected = if cfg!(target_os = "macos") {
+            expected_macos
+        } else {
+            expected_other
+        };
+        assert_eq!(keystroke_label(&keystroke), expected);
+    }
 }
