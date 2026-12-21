@@ -14,18 +14,27 @@ A behavior change needs a test that fails without it. Doc tests and a clean Clip
 
 ## Precheck and CI
 
-Choose the gate by what the change contains. Code, checks, templates, configuration and assets need `./scripts/precheck.sh`; Markdown and agent instructions alone use `./scripts/precheck.sh --check --light`. CI runs both phases on every PR, so a Markdown-only change still has to pass the full gate before merge.
+Choose the gate by what the change contains. Code, checks, templates, configuration and assets need `./scripts/precheck.sh`; Markdown and agent instructions alone use `./scripts/precheck.sh --check --light`. Every PR, including a Markdown-only change, must still pass the full CI gate before merge.
 
 The full gate formats locally, checks resources, Markdown links and script tests, then checks core dependency boundaries, runs Clippy, all-feature tests whose default targets cover unit, integration and doc tests, and documentation checks across the workspace. Clippy covers the compiler checks, so a separate `cargo check` is unnecessary. Criterion benchmark binaries are type-checked by Clippy but not executed by the gate; `make bench-search` runs them.
 
-CI uses the same script without modifying files:
+Use these [precheck](../scripts/precheck.sh) commands to check locally without modifying files:
 
 - `./scripts/precheck.sh --check --light` verifies Rust formatting, i18n, themes, Markdown links and anchors, the vendored GPUI Kit skill snapshots and script tests before compilation.
 - `./scripts/precheck.sh --check --rust` runs core dependency-boundary checks (`check_core_dependencies.py`), Clippy, tests, the isolated Linux tray regression and documentation checks.
 - `./scripts/precheck.sh --check --clippy` or `make clippy` runs only Clippy. It checks every workspace target with default features first, then with all features. Both runs deny warnings. Enabling Demo and Driver can hide unused code in the default build.
-- `./scripts/precheck.sh --check` runs both phases for local CI reproduction.
+- `./scripts/precheck.sh --check` runs both local phases. It does not run every platform-specific CI check.
 
-After the lightweight gate passes, core-only Linux tests and the three desktop jobs run concurrently. Linux runs both Clippy checks in the Rust phase. macOS and Windows run the same checks before building and testing, so Clippy also checks platform-specific code. These tests do not replace packaged GUI E2E tests. The aggregate `Precheck (fmt + clippy + test + i18n/icons/themes)` check passes only when every required job, including the preserved cross-platform check names, passes; [main branch protection](releasing.md#main-branch-protection) records which checks are required.
+### Reproduce a CI job
+
+[Ropy CI](../.github/workflows/ci.yml) runs `light-check` first with `./scripts/precheck.sh --check --light`. This calls [`scripts/ci.sh`](../scripts/ci.sh) for formatting, so a missing script fails before the shared workflow can fall back to generic Cargo defaults. After the light check passes, the following jobs run in parallel:
+
+- `core` runs `python3 scripts/check/check_core_dependencies.py` and `cargo test --locked -p ropy-core --all-features` on Linux without installing desktop libraries.
+- `desktop` calls `weihyo/workflows/.github/workflows/rust-ci.yml@v1`. It runs `./scripts/ci.sh lint` and `./scripts/ci.sh test` on Linux, macOS and Windows. Linux also runs `./scripts/ci.sh fmt` before lint and `./scripts/ci.sh doc` before test.
+
+To reproduce the desktop test stage, run `./scripts/ci.sh test` on the affected OS. On macOS and Windows it builds all targets with all features before running the workspace suite. On Linux it first checks [clipkit transfers on private X11 displays](#native-clipboard-tests), then runs the workspace suite, the [private D-Bus tray test](#linux-tray-backend) and the [large cached-PNG test](#native-clipboard-tests). This stage requires the [platform dependencies](development.md#prerequisites). Use `make test` for the workspace suite alone.
+
+Ropy's [required aggregate check](releasing.md#main-branch-protection) passes only when `light-check`, `core` and the desktop matrix all succeed. A failed, skipped or cancelled dependency blocks it. These checks do not replace packaged GUI tests.
 
 ## Packaged desktop test builds
 
@@ -71,7 +80,7 @@ On a [disposable desktop](release-acceptance.md), run the [native Driver fixture
 - `python3 scripts/check/check_agent_skills.py`: verify both vendored snapshot digests against `.agents/official-snapshots.json`, and that the adapter records the manifest commit, the declared `gpui-kit` version and the locked `gpui` version.
 - `make fmt-check`: check formatting across the workspace.
 
-The precheck uses explicit `--workspace` selection because the default member is still the root desktop application. Core CI deliberately installs no GTK/X11 system libraries; its result participates in the required aggregate check.
+The precheck uses explicit `--workspace` selection because the default member is still the root desktop application.
 
 ## Native clipboard tests
 

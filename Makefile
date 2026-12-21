@@ -23,19 +23,19 @@ check: ## Check all targets and features
 	$(CARGO) check --locked --workspace --all-targets --all-features
 
 test: ## Run the test suite (unit, integration and doc tests)
-	$(CARGO) test --locked --workspace --all-features
+	CARGO="$(CARGO)" ./scripts/ci.sh test-workspace
 
 fmt: ## Format Rust code with the pinned stable rustfmt
 	$(CARGO) fmt --all
 
 fmt-check: ## Check Rust formatting without modifying files
-	$(CARGO) fmt --all --check
+	CARGO="$(CARGO)" ./scripts/ci.sh fmt
 
 clippy: ## Lint all targets with default and all features
-	CARGO="$(CARGO)" ./scripts/precheck.sh --check --clippy
+	CARGO="$(CARGO)" ./scripts/ci.sh lint
 
 doc: ## Generate documentation with warnings treated as errors
-	RUSTDOCFLAGS="-D warnings" $(CARGO) doc --locked --workspace --no-deps
+	CARGO="$(CARGO)" ./scripts/ci.sh doc
 
 precheck: ## Run the full local pre-commit gate (including formatting)
 	./scripts/precheck.sh
