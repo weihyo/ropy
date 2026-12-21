@@ -63,7 +63,7 @@ jobs:
       max-parallel: 1
       matrix:
         include: ${{ fromJSON(needs.resolve.outputs.casks) }}
-    uses: weihyo/homebrew-tap/.github/workflows/publish-tap.yml@58331f9a9ca5df7e10452d639117712d06493cff
+    uses: weihyo/homebrew-tap/.github/workflows/publish-tap.yml@a3ac2eb51f1d2671f286e5c9c8d52df149ca6166
     with:
       project: ${{ matrix.project }}
       ropy_tag: ${{ matrix.tag }}
