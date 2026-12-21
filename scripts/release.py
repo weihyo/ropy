@@ -83,6 +83,11 @@ class TargetSpec:
     archive_layout: str
     binary: str
     macos_bundle: bool = False
+    rustflags: tuple[str, ...] = ()
+
+    @property
+    def requires_static_crt(self) -> bool:
+        return any("+crt-static" in flag for flag in self.rustflags)
 
     @property
     def os_family(self) -> str:
@@ -332,6 +337,14 @@ def load_release_config(path: Path = DEFAULT_TARGETS_CONFIG) -> ReleaseConfig:
         if not isinstance(macos_bundle, bool):
             raise ValueError(f"macos_bundle must be boolean for {triple} in {path}")
 
+        raw_rustflags = entry.get("rustflags", [])
+        if not isinstance(raw_rustflags, list) or not all(
+            isinstance(flag, str) and flag.strip() and flag == flag.strip()
+            for flag in raw_rustflags
+        ):
+            raise ValueError(f"rustflags must be a list of non-empty strings for {triple} in {path}")
+        rustflags = tuple(raw_rustflags)
+
         spec = TargetSpec(
             triple=triple,
             runner=runner,
@@ -339,6 +352,7 @@ def load_release_config(path: Path = DEFAULT_TARGETS_CONFIG) -> ReleaseConfig:
             archive_layout=archive_layout,
             binary=binary,
             macos_bundle=macos_bundle,
+            rustflags=rustflags,
         )
         if spec.os_family == "windows":
             if spec.archive_format != "zip" or spec.binary != f"{package_name}.exe":
@@ -733,10 +747,117 @@ def inspect_dynamic_linkage(binary_path: Path, target: TargetSpec) -> str:
     return ""
 
 
+def read_pe_imported_dlls(binary_path: Path) -> tuple[str, ...]:
+    """Return DLL names from a Windows PE32/PE32+ import directory."""
+    data = binary_path.read_bytes()
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise ValueError(f"Binary {binary_path} is not a Windows PE executable")
+    (pe_offset,) = struct.unpack_from("<I", data, 0x3C)
+    if pe_offset + 24 > len(data) or data[pe_offset : pe_offset + 4] != b"PE\x00\x00":
+        raise ValueError(f"Binary {binary_path} has an invalid PE signature")
+
+    num_sections = struct.unpack_from("<H", data, pe_offset + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe_offset + 20)[0]
+    opt_offset = pe_offset + 24
+    if opt_offset + opt_size > len(data) or opt_size < 2:
+        raise ValueError(f"Binary {binary_path} has a truncated PE optional header")
+
+    opt_magic = struct.unpack_from("<H", data, opt_offset)[0]
+    if opt_magic == 0x20B:  # PE32+
+        data_dir_offset = opt_offset + 112
+    elif opt_magic == 0x10B:  # PE32
+        data_dir_offset = opt_offset + 96
+    else:
+        raise ValueError(f"Unsupported PE optional header magic 0x{opt_magic:04x} in {binary_path}")
+
+    import_dir_entry = data_dir_offset + 8  # DataDirectory[1] = Import Table
+    if import_dir_entry + 8 > opt_offset + opt_size:
+        return ()
+    import_rva, import_size = struct.unpack_from("<II", data, import_dir_entry)
+    if import_rva == 0 or import_size == 0:
+        return ()
+
+    sections: list[tuple[int, int, int]] = []
+    sec_offset = opt_offset + opt_size
+    for index in range(num_sections):
+        entry_off = sec_offset + index * 40
+        if entry_off + 40 > len(data):
+            raise ValueError(f"Truncated PE section table in {binary_path}")
+        vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", data, entry_off + 8)
+        sections.append((vaddr, max(vsize, rsize), rptr))
+
+    def rva_to_offset(rva: int) -> int | None:
+        for vaddr, span, rptr in sections:
+            if vaddr <= rva < vaddr + span:
+                offset = rptr + (rva - vaddr)
+                if offset < len(data):
+                    return offset
+        return None
+
+    table_off = rva_to_offset(import_rva)
+    if table_off is None:
+        raise ValueError(f"Could not map PE import table RVA 0x{import_rva:x} in {binary_path}")
+
+    dlls: list[str] = []
+    cursor = table_off
+    while cursor + 20 <= len(data):
+        orig_first, timestamp, forwarder, name_rva, first_thunk = struct.unpack_from(
+            "<IIIII", data, cursor
+        )
+        if orig_first == 0 and timestamp == 0 and forwarder == 0 and name_rva == 0 and first_thunk == 0:
+            break
+        name_off = rva_to_offset(name_rva)
+        if name_off is None:
+            raise ValueError(f"Could not map PE imported DLL name RVA 0x{name_rva:x} in {binary_path}")
+        end = data.find(b"\x00", name_off)
+        if end == -1:
+            raise ValueError(f"Unterminated PE imported DLL name in {binary_path}")
+        dlls.append(data[name_off:end].decode("ascii", "replace"))
+        cursor += 20
+    return tuple(dlls)
+
+
+def verify_static_msvc_crt(binary_path: Path, target: TargetSpec) -> None:
+    """Reject dynamic MSVC/UCRT runtime DLL imports when `+crt-static` is required."""
+    if target.os_family != "windows" or not target.requires_static_crt:
+        return
+    dlls = read_pe_imported_dlls(binary_path)
+    forbidden_prefixes = (
+        "vcruntime",
+        "ucrtbase",
+        "msvcp",
+        "msvcr",
+        "concrt",
+        "api-ms-win-crt-",
+    )
+    dynamic_crt = [
+        dll for dll in dlls if dll.lower().startswith(forbidden_prefixes)
+    ]
+    if dynamic_crt:
+        raise ValueError(
+            f"Windows binary {binary_path.name} dynamically links MSVC/UCRT DLLs "
+            f"{dynamic_crt}; expected static CRT (-C target-feature=+crt-static)"
+        )
+
+
+def target_rustflags_env_var(target: str) -> str:
+    return "CARGO_TARGET_" + target.upper().replace("-", "_") + "_RUSTFLAGS"
+
+
 def build_release_binary(
-    target: str, *, package_name: str = "ropy", cwd: Path = REPO_ROOT
+    target: str,
+    *,
+    package_name: str = "ropy",
+    rustflags: Sequence[str] = (),
+    cwd: Path = REPO_ROOT,
 ) -> Path:
     """Build the locked release executable for `target` and return Cargo's reported path."""
+    env = dict(os.environ)
+    if rustflags:
+        env_var = target_rustflags_env_var(target)
+        existing = env.get(env_var, "").strip()
+        extra = " ".join(rustflags)
+        env[env_var] = f"{existing} {extra}".strip() if existing else extra
     build = subprocess.run(
         [
             "cargo",
@@ -750,6 +871,7 @@ def build_release_binary(
             "--message-format=json",
         ],
         cwd=cwd,
+        env=env,
         stdout=subprocess.PIPE,
         text=True,
         encoding="utf-8",
@@ -1103,9 +1225,15 @@ def package_target(
     binary_path = (
         prebuilt_binary
         if prebuilt_binary is not None
-        else build_release_binary(target.triple, package_name=config.package_name, cwd=repo_root)
+        else build_release_binary(
+            target.triple,
+            package_name=config.package_name,
+            rustflags=target.rustflags,
+            cwd=repo_root,
+        )
     )
     verify_binary_architecture(binary_path, target.triple)
+    verify_static_msvc_crt(binary_path, target)
     binary_sha = sha256_file(binary_path)
     linkage = inspect_dynamic_linkage(binary_path, target)
     if linkage:

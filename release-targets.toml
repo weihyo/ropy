@@ -55,3 +55,4 @@ runner = "windows-2022"
 archive_format = "zip"
 archive_layout = "flat"
 binary = "ropy.exe"
+rustflags = ["-C", "target-feature=+crt-static"]
