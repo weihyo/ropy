@@ -34,6 +34,7 @@ Start with the [English README](../README.md) or [Chinese README](../README.zh-C
 | --- | --- |
 | Maintain release jobs, updater recovery or Homebrew publishing | [Release workflow maintenance](releasing.md) |
 | Review the cargo-dist replacement design and verification checklist | [Cargo-dist migration](cargo-dist-migration.md) |
+| Review the shared CI design and rollout checks | [Shared Rust CI](ci-unification.md) |
 | Accept exact package bytes on disposable desktops | [Release package acceptance](release-acceptance.md) |
 | Run native GUI tests with platform isolation | [Cross-platform GUI procedure](../.agents/skills/cross-platform-gui-e2e-test/SKILL.md) |
 | Reproduce the Sway and portal regressions in a Linux VM | [Local Wayland regression on macOS](wayland-vm.md) |

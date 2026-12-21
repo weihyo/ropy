@@ -7,7 +7,7 @@ Use this guide to prepare a source checkout and run local commands. For patch su
 - Install Rust with rustup. The stable compiler, rustfmt and Clippy components are pinned in [rust-toolchain.toml](../rust-toolchain.toml); run `rustup show active-toolchain` in the checkout to install them.
 - Install Python 3.11+ for resource checks and script tests.
 - Make targets require GNU Make, Bash and `awk`. On Windows, use a compatible shell such as MSYS2; native Windows builds still require the Windows toolchain.
-- Install the native build dependencies for your platform. Linux's maintained package list is `[dependencies.apt]` in [release-targets.toml](../release-targets.toml). Linux precheck also requires `dbus-run-session` (Ubuntu package `dbus`).
+- Install the native build dependencies for your platform. For Linux, start with `[dependencies.apt]` in [release-targets.toml](../release-targets.toml). On Ubuntu 24.04, also install `libfontconfig-dev` for `fontconfig.pc`. Linux precheck requires `dbus-run-session` (Ubuntu package `dbus`). To reproduce the [Linux desktop CI test stage](testing.md#reproduce-a-ci-job), install `xvfb`, `xauth` and `timeout` (from `coreutils`).
 - macOS bundling and promotional capture require Xcode command-line tools. Windows resource generation requires a Windows host; cross-OS builds with a Windows host or target are rejected.
 
 ## Build and run
@@ -25,7 +25,7 @@ Ropy starts hidden. Open it with the activation shortcut or tray; Linux also sup
 
 ## Command entry points
 
-Run `make` or `make help` for the available targets. [Makefile](../Makefile) owns the exact commands.
+Run `make` or `make help` for the available targets. The [Makefile](../Makefile) shares formatting checks, Clippy, workspace tests and rustdoc commands with [the CI script](../scripts/ci.sh).
 
 | Command | Purpose |
 | --- | --- |
@@ -39,7 +39,7 @@ Run `make` or `make help` for the available targets. [Makefile](../Makefile) own
 | `make precheck` | Format locally, then run the complete pre-commit gate |
 | `make clean` | Remove Cargo build artifacts |
 
-Direct Cargo targets support overrides such as `make build CARGO="rtk cargo"`; script targets retain their own command selection. The root desktop package is the default Cargo member. Use `--workspace` for both members, `-p ropy` for the desktop or `-p ropy-core` for the portable core. See [Architecture](architecture.md).
+Use `CARGO` to select a Cargo wrapper, for example `make test CARGO="rtk cargo"`. Local precheck uses `rtk cargo` when available unless you set `CARGO`. The root desktop package is the default Cargo member. Use `--workspace` for both members, `-p ropy` for the desktop or `-p ropy-core` for the portable core. See [Architecture](architecture.md).
 
 Cargo downloads [clipkit](https://crates.io/crates/clipkit) from crates.io. No sibling checkout is required. When upgrading it, update the [X11 benchmark](../scripts/bench/clipboard/Cargo.toml) pin and both lockfiles so CI tests the same release as Ropy.
 

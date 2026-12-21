@@ -17,18 +17,16 @@ env:
 
 jobs:
   light-check:
-    name: Lightweight checks (fmt + resources + scripts + dependencies)
-    runs-on: ubuntu-22.04
+    name: Lightweight checks (fmt + resources + scripts)
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pinned toolchain and components
         run: rustup show active-toolchain
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.x"
 
       - name: Run lightweight precheck
         run: ./scripts/precheck.sh --check --light
@@ -36,15 +34,17 @@ jobs:
   core:
     name: Core (no desktop dependencies)
     needs: light-check
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pinned toolchain
         run: rustup show active-toolchain
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -54,89 +54,28 @@ jobs:
       - name: Test core without desktop system libraries
         run: cargo test --locked -p ropy-core --all-features
 
-  precheck:
-    name: Linux (clippy + test + docs)
+  desktop:
     needs: light-check
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install pinned toolchain and components
-        run: rustup show active-toolchain
-
-      - name: Install Linux system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            dbus \
-            pkg-config \
-            libxdo-dev \
-            libxkbcommon-x11-dev \
-            xauth xvfb
-
-      - name: Cache cargo registry & target
-        uses: Swatinem/rust-cache@v2
-        with:
-          # PRs restore main's cache without paying to upload a branch-local copy.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Verify published clipkit transfers on isolated X11
-        run: bash scripts/bench/clipboard/run.sh clipkit
-
-      - name: Run Rust precheck
-        run: ./scripts/precheck.sh --check --rust
-
-      - name: Verify cached PNG writes above the clipboard read limit
-        run: cargo test --locked -p ropy --all-features test_write_image_submits_valid_cached_png_larger_than_read_budget -- --ignored
-
-  cross-build:
-    # Keep the existing check names for branch protection compatibility.
-    name: Cross-platform build (${{ matrix.os }})
-    needs: light-check
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install pinned toolchain
-        run: rustup show active-toolchain
-
-      - name: Cache cargo registry & target
-        uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Lint all targets with default and all features
-        shell: bash
-        run: ./scripts/precheck.sh --check --clippy
-
-      - name: Build all targets
-        run: cargo build --locked --workspace --all-targets --all-features
-
-      - name: Run unit tests
-        run: cargo test --locked --workspace --all-features
+    uses: weihyo/workflows/.github/workflows/rust-ci.yml@v1
+    with:
+      os: '["ubuntu-24.04", "macos-latest", "windows-latest"]'
+      linux-apt-packages: dbus pkg-config libfontconfig-dev libxdo-dev libxkbcommon-x11-dev xauth xvfb
+      timeout-minutes: 45
 
   ci:
-    # Preserve the previous required check, now aggregating every platform.
+    # Branch protection requires this check even when an upstream job was skipped.
     name: Precheck (fmt + clippy + test + i18n/icons/themes)
-    needs: [light-check, core, precheck, cross-build]
+    needs: [light-check, core, desktop]
     if: always()
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
       - name: Require all checks to pass
         env:
           LIGHT_RESULT: ${{ needs.light-check.result }}
           CORE_RESULT: ${{ needs.core.result }}
-          LINUX_RESULT: ${{ needs.precheck.result }}
-          CROSS_RESULT: ${{ needs.cross-build.result }}
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
         run: |
           test "$LIGHT_RESULT" = success
           test "$CORE_RESULT" = success
-          test "$LINUX_RESULT" = success
-          test "$CROSS_RESULT" = success
+          test "$DESKTOP_RESULT" = success
