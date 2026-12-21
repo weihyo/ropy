@@ -1,0 +1,105 @@
+name: Build release artifacts
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
+      matrix:
+        required: true
+        type: string
+      artifact_prefix:
+        required: true
+        type: string
+      artifact_suffix:
+        required: false
+        default: ""
+        type: string
+      desktop_test_metadata:
+        required: false
+        default: false
+        type: boolean
+      retention_days:
+        required: false
+        default: 7
+        type: number
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(inputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - name: Enable Windows long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Set up Python
+        id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned Rust toolchain and target
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup show active-toolchain
+          rustup target add "$TARGET"
+
+      - name: Install Linux system dependencies
+        if: matrix.apt_packages != ''
+        shell: bash
+        env:
+          APT_PACKAGES: ${{ matrix.apt_packages }}
+        run: |
+          read -r -a packages <<< "$APT_PACKAGES"
+          sudo apt-get update
+          sudo apt-get install -y "${packages[@]}"
+
+      - name: Install macOS bundling tools
+        if: matrix.macos_bundle
+        shell: bash
+        run: |
+          command -v xz >/dev/null || brew install xz
+          cargo install cargo-bundle --version 0.12.0 --locked
+
+      - name: Build, package and verify target
+        shell: bash
+        env:
+          PYTHON_BIN: ${{ steps.setup-python.outputs.python-path }}
+          TARGET: ${{ matrix.target }}
+          EXPECTED_REVISION: ${{ inputs.revision }}
+          DESKTOP_TEST_METADATA: ${{ inputs.desktop_test_metadata }}
+        run: |
+          args=(
+            --target "$TARGET"
+            --output-dir "target/release-stage/$TARGET"
+            --expected-revision "$EXPECTED_REVISION"
+          )
+          if [ "$DESKTOP_TEST_METADATA" = "true" ]; then
+            args+=(--desktop-test-metadata)
+          fi
+          "$PYTHON_BIN" scripts/release.py package "${args[@]}"
+
+      - name: Upload staged target artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.artifact_prefix }}${{ matrix.target }}${{ inputs.artifact_suffix }}
+          path: target/release-stage/${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}

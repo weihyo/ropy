@@ -44,10 +44,7 @@ class SetupTests(unittest.TestCase):
     def _cleanup(self):
         self.directory.cleanup()
 
-    def run_setup(self, dist_version="0.32.0", hk_version="9.9.9"):
-        (self.repository / "dist-workspace.toml").write_text(
-            f'[dist]\ncargo-dist-version = "{dist_version}"\n'
-        )
+    def run_setup(self, hk_version="9.9.9"):
         (self.repository / "hk.pkl").write_text(
             f'amends "package://github.com/jdx/hk/releases/download/v{hk_version}/hk@'
             f'{hk_version}#/Config.pkl"\n\nmin_hk_version = "{hk_version}"\n'
@@ -61,22 +58,21 @@ class SetupTests(unittest.TestCase):
             text=True,
         )
 
-    def test_setup_installs_configured_dist_from_its_repository(self):
-        for dist_version, hk_version in (("0.32.0", "9.9.9"), ("9.9.9", "8.8.8")):
-            with self.subTest(dist_version=dist_version, hk_version=hk_version):
-                result = self.run_setup(dist_version, hk_version)
+    def test_setup_installs_configured_tools_without_cargo_dist(self):
+        for hk_version in ("9.9.9", "8.8.8"):
+            with self.subTest(hk_version=hk_version):
+                result = self.run_setup(hk_version)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(self.log.read_text().splitlines(), [
-                    "install cargo-binstall",
-                    f"binstall hk@{hk_version} cargo-dist@{dist_version} "
-                    "cargo-release cargo-outdated",
-                    f"hooks in {self.repository}",
-                ])
+                self.assertEqual(
+                    self.log.read_text().splitlines(),
+                    [
+                        "install cargo-binstall",
+                        f"binstall hk@{hk_version} cargo-release cargo-outdated",
+                        f"hooks in {self.repository}",
+                    ],
+                )
 
     def test_setup_rejects_hk_config_without_version(self):
-        (self.repository / "dist-workspace.toml").write_text(
-            '[dist]\ncargo-dist-version = "0.32.0"\n'
-        )
         (self.repository / "hk.pkl").write_text("fail_fast = true\n")
         self.log.unlink(missing_ok=True)
 
@@ -91,20 +87,3 @@ class SetupTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("min_hk_version", result.stderr)
         self.assertFalse(self.log.exists())
-
-    def test_setup_rejects_missing_or_empty_dist_version(self):
-        (self.repository / "hk.pkl").write_text('min_hk_version = "9.9.9"\n')
-        for dist_toml in ("[dist]\n", '[dist]\ncargo-dist-version = ""\n'):
-            with self.subTest(dist_toml=dist_toml):
-                (self.repository / "dist-workspace.toml").write_text(dist_toml)
-                self.log.unlink(missing_ok=True)
-                result = subprocess.run(
-                    ["bash", str(self.scripts / "init.sh")],
-                    cwd=self.work,
-                    env=self.env,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("cargo-dist-version", result.stderr)
-                self.assertFalse(self.log.exists())

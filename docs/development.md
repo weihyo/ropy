@@ -7,7 +7,7 @@ Use this guide to prepare a source checkout and run local commands. For patch su
 - Install Rust with rustup. The stable compiler, rustfmt and Clippy components are pinned in [rust-toolchain.toml](../rust-toolchain.toml); run `rustup show active-toolchain` in the checkout to install them.
 - Install Python 3.11+ for resource checks and script tests.
 - Make targets require GNU Make, Bash and `awk`. On Windows, use a compatible shell such as MSYS2; native Windows builds still require the Windows toolchain.
-- Install the native build dependencies for your platform. Linux's maintained package list is `[dist.dependencies.apt]` in [dist-workspace.toml](../dist-workspace.toml). Linux precheck also requires `dbus-run-session` (Ubuntu package `dbus`).
+- Install the native build dependencies for your platform. Linux's maintained package list is `[dependencies.apt]` in [release-targets.toml](../release-targets.toml). Linux precheck also requires `dbus-run-session` (Ubuntu package `dbus`).
 - macOS bundling and promotional capture require Xcode command-line tools. Windows resource generation requires a Windows host; cross-OS builds with a Windows host or target are rejected.
 
 ## Build and run
@@ -53,7 +53,7 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) before run
 make setup
 ```
 
-[scripts/init.sh](../scripts/init.sh) installs cargo-binstall, the hk version declared by `min_hk_version` in [hk.pkl](../hk.pkl), the configured cargo-dist version, cargo-release and cargo-outdated. `hk.pkl` loads `hk:/Config.pkl` and `hk:/Builtins.pkl` directly from the `hk` binary pinned by `min_hk_version`. The script replaces the existing pre-commit hook; review it before running in a checkout with custom hooks.
+[scripts/init.sh](../scripts/init.sh) installs cargo-binstall, the hk version declared by `min_hk_version` in [hk.pkl](../hk.pkl), cargo-release and cargo-outdated. `hk.pkl` loads `hk:/Config.pkl` and `hk:/Builtins.pkl` directly from the `hk` binary pinned by `min_hk_version`. The script replaces the existing pre-commit hook; review it before running in a checkout with custom hooks.
 
 YAML, TOML and JSON hooks use `uvx` with pinned parsers. Run `hk check --all` to check files or `hk fix --all` to fix them. Hooks leave fixes unstaged and fail the commit so you can review and stage them before retrying. The official GPUI skill snapshots are excluded from formatting fixes.
 

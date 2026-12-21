@@ -176,13 +176,6 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# The profile that 'dist' will build with
-[profile.dist]
-inherits = "release"
-
-[package.metadata.dist]
-dist = true
-
 [package.metadata.release]
 tag-name = "{{version}}"
 pre-release-commit-message = "Release v{{version}}"

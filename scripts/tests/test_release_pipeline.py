@@ -1,0 +1,786 @@
+"""Behavioral tests for scripts/release.py and release workflow contracts."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import lzma
+from pathlib import Path
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_release_module():
+    spec = importlib.util.spec_from_file_location("release", ROOT / "scripts/release.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["release"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def synthetic_binary(target: str, payload: bytes = b"ropy-fixture") -> bytes:
+    """Create a minimal valid single-architecture binary header for `target`."""
+    if target == "aarch64-apple-darwin":
+        return struct.pack("<II", 0xFEEDFACF, 0x0100000C) + payload
+    if target == "x86_64-apple-darwin":
+        return struct.pack("<II", 0xFEEDFACF, 0x01000007) + payload
+    if target == "aarch64-unknown-linux-gnu":
+        header = bytearray(64)
+        header[0:4] = b"\x7fELF"
+        header[4] = 2
+        header[5] = 1
+        struct.pack_into("<H", header, 18, 0xB7)
+        return bytes(header) + payload
+    if target == "x86_64-unknown-linux-gnu":
+        header = bytearray(64)
+        header[0:4] = b"\x7fELF"
+        header[4] = 2
+        header[5] = 1
+        struct.pack_into("<H", header, 18, 0x3E)
+        return bytes(header) + payload
+    if target == "x86_64-pc-windows-msvc":
+        header = bytearray(0x80)
+        header[0:2] = b"MZ"
+        struct.pack_into("<I", header, 0x3C, 0x40)
+        header[0x40:0x44] = b"PE\x00\x00"
+        struct.pack_into("<H", header, 0x44, 0x8664)
+        return bytes(header) + payload
+    raise ValueError(f"Unsupported fixture target: {target}")
+
+
+def init_git_repo(repo: Path, *, tag: str | None = None) -> str:
+    """Create a minimal git repo with committed Cargo/docs/CHANGELOG and return HEAD SHA."""
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Ropy Test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@ropy.invalid"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "Initial"], cwd=repo, check=True)
+    if tag is not None:
+        subprocess.run(["git", "tag", "-a", tag, "-m", f"Release {tag}"], cwd=repo, check=True)
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+
+def write_macos_app_archive(path: Path, binary_bytes: bytes) -> None:
+    with lzma.open(path, "wb", preset=1) as xz_stream:
+        with tarfile.open(fileobj=xz_stream, mode="w") as tar:
+            for d in (
+                "Ropy.app",
+                "Ropy.app/Contents",
+                "Ropy.app/Contents/MacOS",
+                "Ropy.app/Contents/Resources",
+            ):
+                info = tarfile.TarInfo(d)
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                tar.addfile(info)
+            for name, content, mode in (
+                ("Ropy.app/Contents/Info.plist", b"<plist/>", 0o644),
+                ("Ropy.app/Contents/MacOS/ropy", binary_bytes, 0o755),
+                ("Ropy.app/Contents/Resources/Assets.car", b"car", 0o644),
+            ):
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                info.mode = mode
+                tar.addfile(info, io.BytesIO(content))
+
+
+class ReleasePipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_release_module()
+        self.config = self.mod.load_release_config()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.work = Path(self.temp.name)
+
+    def write_repo_fixture(self, *, version: str = "0.8.1-rc.1", changelog_body: str = "- Fix update flow."):
+        repo = self.work / "repo"
+        repo.mkdir(exist_ok=True)
+        shutil.copyfile(ROOT / "release-targets.toml", repo / "release-targets.toml")
+        (repo / "LICENSE").write_text("MIT\n", encoding="utf-8")
+        (repo / "README.md").write_text("# Ropy\n", encoding="utf-8")
+        (repo / "Cargo.toml").write_text(
+            f'[package]\nname = "ropy"\nversion = "{version}"\n\n'
+            f'[package.metadata.bundle.bin.ropy]\nversion = "{version}"\n',
+            encoding="utf-8",
+        )
+        changelog = "# Changelog\n\n## Unreleased\n\n"
+        if changelog_body:
+            changelog += f"## [{version}] - 2026-12-22\n\n### Bug fixes\n\n{changelog_body}\n"
+        (repo / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+        return repo
+
+    def test_config_derives_exact_21_release_assets_and_rejects_invalid_tables(self):
+        release_assets = self.config.expected_release_assets()
+        updater_assets = self.config.expected_updater_assets()
+        self.assertEqual(len(release_assets), 21)
+        self.assertEqual(len(updater_assets), 14)
+        self.assertNotIn("dist-manifest.json", release_assets)
+        self.assertEqual(
+            self.config.expected_checksum_sum_members(),
+            (
+                "ropy-aarch64-apple-darwin.tar.xz",
+                "ropy-x86_64-apple-darwin.tar.xz",
+                "ropy-aarch64-unknown-linux-gnu.tar.xz",
+                "ropy-x86_64-unknown-linux-gnu.tar.xz",
+                "ropy-x86_64-pc-windows-msvc.zip",
+                "source.tar.gz",
+            ),
+        )
+
+        # Duplicate target must fail validation rather than silently shrinking the matrix.
+        bad_dup = self.work / "dup.toml"
+        bad_dup.write_text(
+            (ROOT / "release-targets.toml").read_text(encoding="utf-8")
+            + '\n[[targets]]\ntriple = "x86_64-unknown-linux-gnu"\nrunner = "ubuntu-22.04"\n'
+            'archive_format = "tar.xz"\narchive_layout = "nested"\nbinary = "ropy"\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "Duplicate target"):
+            self.mod.load_release_config(bad_dup)
+
+        # Windows target with tar.xz format must fail validation.
+        bad_win = self.work / "bad-win.toml"
+        bad_win.write_text(
+            (ROOT / "release-targets.toml")
+            .read_text(encoding="utf-8")
+            .replace('archive_format = "zip"', 'archive_format = "tar.xz"'),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "Windows target"):
+            self.mod.load_release_config(bad_win)
+
+    def test_plan_modes_enforce_version_tag_changelog_and_desktop_test_matrix(self):
+        # PR mode succeeds without a release section in CHANGELOG.md.
+        repo = self.write_repo_fixture(version="0.8.1", changelog_body="")
+        head = init_git_repo(repo)
+        pr_out = self.work / "pr-out.txt"
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/release.py"),
+                "plan",
+                "--mode",
+                "pr",
+                "--targets-config",
+                str(repo / "release-targets.toml"),
+                "--cargo-toml",
+                str(repo / "Cargo.toml"),
+                "--changelog",
+                str(repo / "CHANGELOG.md"),
+                "--repo-root",
+                str(repo),
+                "--github-output",
+                str(pr_out),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("version=0.8.1", pr_out.read_text())
+
+        # Desktop-test default mode selects 2 targets without requiring a changelog section.
+        dt_default = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/release.py"),
+                "plan",
+                "--mode",
+                "desktop-test",
+                "--targets-config",
+                str(repo / "release-targets.toml"),
+                "--cargo-toml",
+                str(repo / "Cargo.toml"),
+                "--changelog",
+                str(repo / "CHANGELOG.md"),
+                "--repo-root",
+                str(repo),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(dt_default.returncode, 0, dt_default.stderr)
+        self.assertEqual(
+            json.loads(dt_default.stdout)["targets"],
+            ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"],
+        )
+
+        # Full desktop-test rehearsal requires a matching changelog section.
+        dt_full_missing = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/release.py"),
+                "plan",
+                "--mode",
+                "desktop-test",
+                "--full",
+                "--targets-config",
+                str(repo / "release-targets.toml"),
+                "--cargo-toml",
+                str(repo / "Cargo.toml"),
+                "--changelog",
+                str(repo / "CHANGELOG.md"),
+                "--repo-root",
+                str(repo),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(dt_full_missing.returncode, 0)
+        self.assertIn("no section for version 0.8.1", dt_full_missing.stderr)
+
+        # Tag mode rejects v-prefixed tags, mismatched versions, and wrong SHAs; accepts annotated prerelease tags.
+        pre_repo = self.work / "pre-repo"
+        pre_repo.mkdir()
+        shutil.copyfile(ROOT / "release-targets.toml", pre_repo / "release-targets.toml")
+        (pre_repo / "LICENSE").write_text("MIT\n")
+        (pre_repo / "README.md").write_text("# Ropy\n")
+        (pre_repo / "Cargo.toml").write_text(
+            '[package]\nname = "ropy"\nversion = "0.8.1-rc.1"\n\n'
+            '[package.metadata.bundle.bin.ropy]\nversion = "0.8.1-rc.1"\n'
+        )
+        (pre_repo / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## Unreleased\n\n## [0.8.1-rc.1] - 2026-12-22\n\n- RC note.\n"
+        )
+        pre_sha = init_git_repo(pre_repo, tag="0.8.1-rc.1")
+
+        tag_out = self.work / "tag-out.txt"
+        ok = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/release.py"),
+                "plan",
+                "--mode",
+                "tag",
+                "--tag",
+                "0.8.1-rc.1",
+                "--expected-sha",
+                pre_sha,
+                "--targets-config",
+                str(pre_repo / "release-targets.toml"),
+                "--cargo-toml",
+                str(pre_repo / "Cargo.toml"),
+                "--changelog",
+                str(pre_repo / "CHANGELOG.md"),
+                "--repo-root",
+                str(pre_repo),
+                "--github-output",
+                str(tag_out),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        payload = json.loads(ok.stdout)
+        self.assertTrue(payload["prerelease"])
+        self.assertEqual(payload["title"], "0.8.1-rc.1 - 2026-12-22")
+        self.assertEqual(payload["revision"], pre_sha)
+
+        for bad_tag, expected_sha, expected_err in (
+            ("v0.8.1-rc.1", pre_sha, "bare SemVer"),
+            ("0.8.2", pre_sha, "does not match Cargo.toml"),
+            ("0.8.1-rc.1", head, "does not match expected SHA"),
+        ):
+            with self.subTest(bad_tag=bad_tag, expected_sha=expected_sha):
+                bad = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "scripts/release.py"),
+                        "plan",
+                        "--mode",
+                        "tag",
+                        "--tag",
+                        bad_tag,
+                        "--expected-sha",
+                        expected_sha,
+                        "--targets-config",
+                        str(pre_repo / "release-targets.toml"),
+                        "--cargo-toml",
+                        str(pre_repo / "Cargo.toml"),
+                        "--changelog",
+                        str(pre_repo / "CHANGELOG.md"),
+                        "--repo-root",
+                        str(pre_repo),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn(expected_err, bad.stderr)
+
+    def test_binary_architecture_and_archive_layout_verification(self):
+        repo = self.write_repo_fixture(version="0.8.1")
+        out_dir = self.work / "archives"
+
+        # Valid synthetic headers pass for all five targets; swapped architectures fail.
+        for target in self.config.targets:
+            exe = self.work / f"bin-{target.triple}"
+            exe.write_bytes(synthetic_binary(target.triple))
+            self.mod.verify_binary_architecture(exe, target.triple)
+            archive, checksum = self.mod.create_standalone_archive(
+                target, exe, repo, self.config.package_name, self.config.docs, out_dir
+            )
+            digest = self.mod.verify_standalone_archive(
+                archive,
+                target,
+                self.config.package_name,
+                self.config.docs,
+                expected_binary_sha256=self.mod.sha256_file(exe),
+            )
+            self.assertEqual(digest, self.mod.sha256_file(exe))
+            self.mod.verify_checksum_file(checksum, archive)
+
+        # Windows ZIP must be strictly flat with Deflate compression.
+        win_zip = out_dir / "ropy-x86_64-pc-windows-msvc.zip"
+        with zipfile.ZipFile(win_zip) as zf:
+            self.assertEqual(
+                sorted(zf.namelist()),
+                ["CHANGELOG.md", "LICENSE", "README.md", "ropy.exe"],
+            )
+            self.assertTrue(
+                all(info.compress_type == zipfile.ZIP_DEFLATED for info in zf.infolist())
+            )
+
+        # Linux tarball must unpack into ropy-x86_64-unknown-linux-gnu/ with mode 0755 on ropy.
+        linux_tar = out_dir / "ropy-x86_64-unknown-linux-gnu.tar.xz"
+        with tarfile.open(linux_tar, "r:xz") as tar:
+            files = {m.name: m.mode & 0o777 for m in tar.getmembers() if m.isreg()}
+            self.assertEqual(
+                set(files.keys()),
+                {
+                    "ropy-x86_64-unknown-linux-gnu/CHANGELOG.md",
+                    "ropy-x86_64-unknown-linux-gnu/LICENSE",
+                    "ropy-x86_64-unknown-linux-gnu/README.md",
+                    "ropy-x86_64-unknown-linux-gnu/ropy",
+                },
+            )
+            self.assertEqual(files["ropy-x86_64-unknown-linux-gnu/ropy"], 0o755)
+
+        # Reject wrong architecture header.
+        wrong_arch = self.work / "arm-bin"
+        wrong_arch.write_bytes(synthetic_binary("aarch64-apple-darwin"))
+        with self.assertRaisesRegex(ValueError, "Mach-O x86_64-apple-darwin"):
+            self.mod.verify_binary_architecture(wrong_arch, "x86_64-apple-darwin")
+
+        # Reject symlink inside tar.xz and nested Windows ZIP.
+        bad_tar = self.work / "symlink.tar.xz"
+        with lzma.open(bad_tar, "wb", preset=1) as xz_stream:
+            with tarfile.open(fileobj=xz_stream, mode="w") as tar:
+                link = tarfile.TarInfo("ropy-x86_64-unknown-linux-gnu/ropy")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "/etc/passwd"
+                tar.addfile(link)
+        with self.assertRaisesRegex(ValueError, "Unsupported tar entry type"):
+            self.mod.verify_standalone_archive(
+                bad_tar,
+                self.config.target_by_triple("x86_64-unknown-linux-gnu"),
+                "ropy",
+                self.config.docs,
+            )
+
+        bad_win_zip = self.work / "nested.zip"
+        with zipfile.ZipFile(bad_win_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for name in ("ropy.exe", *self.config.docs):
+                zf.writestr(f"ropy-x86_64-pc-windows-msvc/{name}", b"data")
+        with self.assertRaisesRegex(ValueError, "Archive member mismatch"):
+            self.mod.verify_standalone_archive(
+                bad_win_zip,
+                self.config.target_by_triple("x86_64-pc-windows-msvc"),
+                "ropy",
+                self.config.docs,
+            )
+
+        # Reject symlink inside ZIP.
+        symlink_zip = self.work / "symlink.zip"
+        with zipfile.ZipFile(symlink_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            info = zipfile.ZipInfo("ropy.exe")
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(info, b"/bin/sh")
+        with self.assertRaisesRegex(ValueError, "Symlink entry"):
+            self.mod.verify_standalone_archive(
+                symlink_zip,
+                self.config.target_by_triple("x86_64-pc-windows-msvc"),
+                "ropy",
+                self.config.docs,
+            )
+
+    def _stage_all_five_targets(self, repo: Path, revision: str, *, dir_prefix: str = "release-target-") -> Path:
+        staged_root = self.work / "staged"
+        staged_root.mkdir(exist_ok=True)
+        for target in self.config.targets:
+            stage = staged_root / f"{dir_prefix}{target.triple}"
+            stage.mkdir()
+            exe_bytes = synthetic_binary(target.triple, f"bin-{target.triple}".encode("utf-8"))
+            exe_path = self.work / f"built-{target.triple}"
+            exe_path.write_bytes(exe_bytes)
+            binary_sha = hashlib.sha256(exe_bytes).hexdigest()
+
+            self.mod.create_standalone_archive(
+                target, exe_path, repo, self.config.package_name, self.config.docs, stage
+            )
+            if target.macos_bundle:
+                app_archive = stage / target.macos_app_archive(self.config.package_name)
+                write_macos_app_archive(app_archive, exe_bytes)
+                self.mod.write_checksum_file(app_archive)
+                dmg = stage / target.macos_dmg(self.config.package_name)
+                dmg.write_bytes(f"dmg-{target.triple}".encode("utf-8"))
+
+            expected_files = target.output_files(self.config.package_name)
+            files_meta = {
+                name: {
+                    "size": (stage / name).stat().st_size,
+                    "sha256": self.mod.sha256_file(stage / name),
+                }
+                for name in expected_files
+            }
+            (stage / f"target-manifest-{target.triple}.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "target": target.triple,
+                        "revision": revision,
+                        "binary_sha256": binary_sha,
+                        "files": files_meta,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        return staged_root
+
+    def test_assemble_builds_complete_21_assets_and_rejects_tampering(self):
+        repo = self.write_repo_fixture(version="0.8.1-rc.1")
+        revision = init_git_repo(repo, tag="0.8.1-rc.1")
+        staged_root = self._stage_all_five_targets(repo, revision)
+
+        out_dir = self.work / "assembled"
+        meta_path = self.work / "release-metadata.json"
+        notes_path = self.work / "release-notes.md"
+        metadata = self.mod.assemble_release(
+            self.config,
+            staged_root,
+            out_dir,
+            version="0.8.1-rc.1",
+            tag="0.8.1-rc.1",
+            repository="weihyo/ropy",
+            revision=revision,
+            prerelease=True,
+            dir_prefix="release-target-",
+            changelog_path=repo / "CHANGELOG.md",
+            repo_root=repo,
+            metadata_output=meta_path,
+            notes_output=notes_path,
+        )
+
+        self.assertEqual(len(metadata["assets"]), 21)
+        self.assertEqual(metadata["title"], "0.8.1-rc.1 - 2026-12-22")
+        self.assertEqual(
+            sorted(p.name for p in out_dir.iterdir()),
+            list(self.config.expected_release_assets()),
+        )
+        # Verify source.tar.gz prefix matches ropy-<version>/.
+        with tarfile.open(out_dir / "source.tar.gz", "r:gz") as tar:
+            file_names = [member.name for member in tar.getmembers() if member.isreg()]
+            self.assertTrue(
+                file_names and all(name.startswith("ropy-0.8.1-rc.1/") for name in file_names)
+            )
+            self.assertIn("ropy-0.8.1-rc.1/Cargo.toml", file_names)
+        # Verify sha256.sum covers the 5 standalone archives + source.tar.gz.
+        sum_lines = (out_dir / "sha256.sum").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(sum_lines), 6)
+        self.assertEqual(
+            [line.split("  ", 1)[1] for line in sum_lines],
+            list(self.config.expected_checksum_sum_members()),
+        )
+        # Verify latest.json has 14 updater assets, explicit draft/prerelease flags, and clean changelog body.
+        latest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+        self.assertEqual(latest["tag_name"], "0.8.1-rc.1")
+        self.assertFalse(latest["draft"])
+        self.assertTrue(latest["prerelease"])
+        self.assertNotIn("## Download ropy", latest["body"])
+        self.assertEqual(len(latest["assets"]), 14)
+        # Verify bench-sizes.json records all 9 platform packages (5 standalone + 2 app + 2 dmg).
+        sizes = json.loads((out_dir / "bench-sizes.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(sizes["artifacts"]), 9)
+
+        # Reject missing target directory.
+        broken_staged = self.work / "staged-missing"
+        shutil.copytree(staged_root, broken_staged)
+        shutil.rmtree(broken_staged / "release-target-x86_64-pc-windows-msvc")
+        with self.assertRaisesRegex(ValueError, "Staged target directories mismatch"):
+            self.mod.assemble_release(
+                self.config,
+                broken_staged,
+                self.work / "out-missing",
+                version="0.8.1-rc.1",
+                tag="0.8.1-rc.1",
+                repository="weihyo/ropy",
+                revision=revision,
+                prerelease=True,
+                dir_prefix="release-target-",
+                changelog_path=repo / "CHANGELOG.md",
+                repo_root=repo,
+            )
+
+        # Reject revision mismatch in one target manifest.
+        mismatch_staged = self.work / "staged-rev"
+        shutil.copytree(staged_root, mismatch_staged)
+        mpath = mismatch_staged / "release-target-x86_64-unknown-linux-gnu/target-manifest-x86_64-unknown-linux-gnu.json"
+        mdata = json.loads(mpath.read_text())
+        mdata["revision"] = "f" * 40
+        mpath.write_text(json.dumps(mdata))
+        with self.assertRaisesRegex(ValueError, "revision mismatch"):
+            self.mod.assemble_release(
+                self.config,
+                mismatch_staged,
+                self.work / "out-rev",
+                version="0.8.1-rc.1",
+                tag="0.8.1-rc.1",
+                repository="weihyo/ropy",
+                revision=revision,
+                prerelease=True,
+                dir_prefix="release-target-",
+                changelog_path=repo / "CHANGELOG.md",
+                repo_root=repo,
+            )
+
+    def _prepare_assembled_for_publish(self):
+        repo = self.write_repo_fixture(version="0.8.1-rc.1")
+        revision = init_git_repo(repo, tag="0.8.1-rc.1")
+        staged_root = self._stage_all_five_targets(repo, revision)
+        assets_dir = self.work / "pub-assets"
+        meta_path = self.work / "pub-meta.json"
+        notes_path = self.work / "pub-notes.md"
+        metadata = self.mod.assemble_release(
+            self.config,
+            staged_root,
+            assets_dir,
+            version="0.8.1-rc.1",
+            tag="0.8.1-rc.1",
+            repository="weihyo/ropy",
+            revision=revision,
+            prerelease=True,
+            dir_prefix="release-target-",
+            changelog_path=repo / "CHANGELOG.md",
+            repo_root=repo,
+            metadata_output=meta_path,
+            notes_output=notes_path,
+        )
+        return repo, revision, assets_dir, meta_path, notes_path, metadata
+
+    def test_publish_fresh_draft_and_resumed_draft_and_refusals(self):
+        repo, revision, assets_dir, meta_path, notes_path, metadata = self._prepare_assembled_for_publish()
+        notes_body = notes_path.read_text(encoding="utf-8")
+
+        def make_remote_asset(name: str, *, state: str = "uploaded", digest_override: str | None = None):
+            info = metadata["assets"][name]
+            return {
+                "name": name,
+                "state": state,
+                "size": info["size"],
+                "digest": digest_override or f"sha256:{info['sha256']}",
+            }
+
+        # 1. Fresh draft creation uploads all 21 assets and publishes by numeric ID.
+        state = {"releases": [], "uploaded": [], "patched": []}
+
+        def fresh_runner(cmd):
+            if cmd[:4] == ["gh", "api", "--paginate", "--slurp"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([state["releases"]]), "")
+            if cmd[:3] == ["gh", "release", "create"]:
+                self.assertIn("--verify-tag", cmd)
+                self.assertIn("--draft", cmd)
+                self.assertIn("--prerelease", cmd)
+                state["releases"].append(
+                    {
+                        "id": 901,
+                        "tag_name": "0.8.1-rc.1",
+                        "target_commitish": revision,
+                        "draft": True,
+                        "prerelease": True,
+                        "name": metadata["title"],
+                        "body": notes_body,
+                        "assets": [],
+                    }
+                )
+                return subprocess.CompletedProcess(cmd, 0, "https://github.com/weihyo/ropy/releases/tag/0.8.1-rc.1\n", "")
+            if cmd[:4] == ["gh", "api", "--method", "POST"] and "uploads.github.com" in cmd[4]:
+                name = cmd[4].split("?name=", 1)[1]
+                state["uploaded"].append(name)
+                state["releases"][0]["assets"].append(make_remote_asset(name))
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            if cmd[:2] == ["gh", "api"] and cmd[2] == "repos/weihyo/ropy/releases/901":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(state["releases"][0]), "")
+            if cmd[:4] == ["gh", "api", "--method", "PATCH"] and cmd[4] == "repos/weihyo/ropy/releases/901":
+                state["patched"].append(list(cmd))
+                state["releases"][0]["draft"] = False
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        release_id = self.mod.publish_release(
+            self.config,
+            assets_dir,
+            meta_path,
+            notes_path,
+            repository="weihyo/ropy",
+            tag="0.8.1-rc.1",
+            revision=revision,
+            title=metadata["title"],
+            prerelease=True,
+            repo_root=repo,
+            runner=fresh_runner,
+        )
+        self.assertEqual(release_id, 901)
+        self.assertEqual(len(state["uploaded"]), 21)
+        self.assertEqual(len(state["patched"]), 1)
+
+        # 2. Resume after interrupted upload only uploads missing files and never re-creates draft.
+        all_names = sorted(metadata["assets"].keys())
+        already_uploaded = all_names[:10]
+        resume_state = {
+            "draft": {
+                "id": 902,
+                "tag_name": "0.8.1-rc.1",
+                "target_commitish": revision,
+                "draft": True,
+                "prerelease": True,
+                "name": metadata["title"],
+                "body": notes_body,
+                "assets": [make_remote_asset(n) for n in already_uploaded],
+            },
+            "uploaded": [],
+            "patched": False,
+        }
+
+        def resume_runner(cmd):
+            if cmd[:4] == ["gh", "api", "--paginate", "--slurp"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([[resume_state["draft"]]]), "")
+            if cmd[:3] == ["gh", "release", "create"]:
+                raise AssertionError("Resume must not create a second draft")
+            if cmd[:4] == ["gh", "api", "--method", "POST"] and "uploads.github.com" in cmd[4]:
+                name = cmd[4].split("?name=", 1)[1]
+                resume_state["uploaded"].append(name)
+                resume_state["draft"]["assets"].append(make_remote_asset(name))
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            if cmd[:2] == ["gh", "api"] and cmd[2] == "repos/weihyo/ropy/releases/902":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(resume_state["draft"]), "")
+            if cmd[:4] == ["gh", "api", "--method", "PATCH"] and cmd[4] == "repos/weihyo/ropy/releases/902":
+                resume_state["patched"] = True
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        resumed_id = self.mod.publish_release(
+            self.config,
+            assets_dir,
+            meta_path,
+            notes_path,
+            repository="weihyo/ropy",
+            tag="0.8.1-rc.1",
+            revision=revision,
+            title=metadata["title"],
+            prerelease=True,
+            repo_root=repo,
+            runner=resume_runner,
+        )
+        self.assertEqual(resumed_id, 902)
+        self.assertEqual(resume_state["uploaded"], all_names[10:])
+        self.assertTrue(resume_state["patched"])
+
+        # 3. Fail-closed refusal cases must never upload or publish.
+        base_draft = {
+            "id": 903,
+            "tag_name": "0.8.1-rc.1",
+            "target_commitish": revision,
+            "draft": True,
+            "prerelease": True,
+            "name": metadata["title"],
+            "body": notes_body,
+            "assets": [],
+        }
+        refusal_cases = [
+            ("already published", [{**base_draft, "draft": False}], "Published release already exists"),
+            ("duplicate drafts", [base_draft, {**base_draft, "id": 904}], "Multiple draft releases"),
+            ("commit mismatch", [{**base_draft, "target_commitish": "0" * 40}], "target_commitish"),
+            ("prerelease mismatch", [{**base_draft, "prerelease": False}], "prerelease"),
+            (
+                "digest mismatch",
+                [{**base_draft, "assets": [make_remote_asset(all_names[0], digest_override="sha256:" + "0" * 64)]}],
+                "digest mismatch",
+            ),
+            (
+                "partial state",
+                [{**base_draft, "assets": [make_remote_asset(all_names[0], state="starter")]}],
+                "not cleanly uploaded",
+            ),
+            (
+                "unexpected extra asset",
+                [{**base_draft, "assets": [{"name": "dist-manifest.json", "state": "uploaded", "size": 10, "digest": "sha256:" + "a" * 64}]}],
+                "Unexpected remote asset",
+            ),
+        ]
+        for label, remote_releases, expected_error in refusal_cases:
+            with self.subTest(case=label):
+                def refusal_runner(cmd, payload=remote_releases):
+                    if cmd[:4] == ["gh", "api", "--paginate", "--slurp"]:
+                        return subprocess.CompletedProcess(cmd, 0, json.dumps([payload]), "")
+                    raise AssertionError(f"Refusal case {label!r} attempted mutation: {cmd}")
+
+                with self.assertRaisesRegex(ValueError, expected_error):
+                    self.mod.publish_release(
+                        self.config,
+                        assets_dir,
+                        meta_path,
+                        notes_path,
+                        repository="weihyo/ropy",
+                        tag="0.8.1-rc.1",
+                        revision=revision,
+                        title=metadata["title"],
+                        prerelease=True,
+                        repo_root=repo,
+                        runner=refusal_runner,
+                    )
+
+    def test_release_workflows_preserve_branch_protection_least_privilege_and_sha_pins(self):
+        release_yml = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("\nname: Release\n", "\n" + release_yml)
+        self.assertIn("cancel-in-progress: false", release_yml)
+        # Only publish job may hold contents: write.
+        self.assertEqual(release_yml.count("contents: write"), 1)
+        # `jobs.plan` must not override check context name so branch protection keeps matching `plan`.
+        plan_block = release_yml.split("  plan:\n", 1)[1].split("  build:\n", 1)[0]
+        self.assertNotRegex(plan_block, r"^\s{4}name:", "jobs.plan must keep literal check context `plan`")
+
+        # All external Actions across the three release/desktop workflows must be pinned to 40-hex commit SHAs.
+        uses_re = re.compile(r"^\s*-?\s*uses:\s*(\S+)", re.MULTILINE)
+        sha_pin_re = re.compile(r"^[^/]+/[^@]+@[0-9a-f]{40}$")
+        for workflow_name in (
+            "release.yml",
+            "build-release-artifacts.yml",
+            "desktop-test.yml",
+        ):
+            text = (ROOT / ".github/workflows" / workflow_name).read_text(encoding="utf-8")
+            for match in uses_re.finditer(text):
+                ref = match.group(1)
+                if ref.startswith("./"):
+                    continue
+                self.assertRegex(
+                    ref,
+                    sha_pin_re,
+                    f"{workflow_name} must pin external action {ref!r} to a full commit SHA",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,90 +4,33 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
-from dataclasses import dataclass
 import json
 from pathlib import Path
-import re
 import sys
-import tomllib
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DIST_CONFIG = REPO_ROOT / "dist-workspace.toml"
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
-SEMVER_RE = re.compile(
-    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
-    r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
+from release import (  # noqa: E402
+    DEFAULT_TARGETS_CONFIG,
+    SemVer,
+    load_release_config,
+    parse_semver as _parse_semver,
 )
-
-
-@dataclass(frozen=True)
-class SemVer:
-    """SemVer 2.0.0 version with precedence ordering matching Rust's semver crate."""
-
-    major: int
-    minor: int
-    patch: int
-    prerelease: tuple[str, ...]
-    build: str
-
-    def precedence_key(
-        self,
-    ) -> tuple[int, int, int, bool, tuple[tuple[int, int, str], ...]]:
-        pre_key = tuple(
-            (0, int(ident), "") if ident.isascii() and ident.isdigit() else (1, 0, ident)
-            for ident in self.prerelease
-        )
-        return (self.major, self.minor, self.patch, not self.prerelease, pre_key)
 
 
 def parse_semver(tag: str) -> SemVer | None:
     """Parse a release tag with an optional single leading `v` or `V`."""
-    if not isinstance(tag, str) or not tag:
-        return None
-    cleaned = tag[1:] if tag[0] in ("v", "V") else tag
-    match = SEMVER_RE.fullmatch(cleaned)
-    if not match:
-        return None
-    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
-    pre_raw = match.group(4)
-    prerelease: tuple[str, ...] = ()
-    if pre_raw is not None:
-        idents = tuple(pre_raw.split("."))
-        for ident in idents:
-            if ident.isascii() and ident.isdigit() and len(ident) > 1 and ident[0] == "0":
-                return None
-        prerelease = idents
-    return SemVer(
-        major=major,
-        minor=minor,
-        patch=patch,
-        prerelease=prerelease,
-        build=match.group(5) or "",
-    )
+    return _parse_semver(tag, allow_v_prefix=True)
 
 
-def expected_asset_names(dist_config: Path = DEFAULT_DIST_CONFIG) -> tuple[str, ...]:
-    """Derive required updater archive and checksum filenames from dist-workspace.toml."""
-    with dist_config.open("rb") as stream:
-        config = tomllib.load(stream)
-    targets = config.get("dist", {}).get("targets")
-    if not isinstance(targets, list) or not targets or not all(
-        isinstance(target, str) and target for target in targets
-    ):
-        raise ValueError(f"Expected non-empty [dist].targets list in {dist_config}")
-
-    names: set[str] = set()
-    for target in targets:
-        ext = "zip" if "windows" in target else "tar.xz"
-        archives = [f"ropy-{target}.{ext}"]
-        if target.endswith("-apple-darwin"):
-            archives.append(f"ropy-{target}-app.tar.xz")
-        for archive in archives:
-            names.add(archive)
-            names.add(f"{archive}.sha256")
-    return tuple(sorted(names))
+def expected_asset_names(
+    targets_config: Path = DEFAULT_TARGETS_CONFIG,
+) -> tuple[str, ...]:
+    """Derive required updater archive and checksum filenames from release-targets.toml."""
+    return load_release_config(targets_config).expected_updater_assets()
 
 
 def _validated_assets(
@@ -233,10 +176,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Output site root directory where updates/{latest,prerelease}.json are written",
     )
     parser.add_argument(
-        "--dist-config",
+        "--targets-config",
         type=Path,
-        default=DEFAULT_DIST_CONFIG,
-        help="Path to dist-workspace.toml defining the required release targets",
+        default=DEFAULT_TARGETS_CONFIG,
+        help="Path to release-targets.toml defining the required release targets",
     )
     return parser.parse_args(argv)
 
@@ -248,7 +191,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         raw = Path(args.releases_json).read_text(encoding="utf-8")
     releases = json.loads(raw)
-    assets = expected_asset_names(args.dist_config)
+    assets = expected_asset_names(args.targets_config)
     stable_manifest, prerelease_manifest = select_channel_manifests(releases, assets)
     write_site(args.output_dir, stable_manifest, prerelease_manifest)
     print(

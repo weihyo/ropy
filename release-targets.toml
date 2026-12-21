@@ -1,0 +1,57 @@
+# Single source of truth for Ropy's release build targets, GitHub runners,
+# archive layout contracts, and Linux build dependencies.
+
+[package]
+name = "ropy"
+docs = ["LICENSE", "README.md", "CHANGELOG.md"]
+
+[dependencies.apt]
+packages = [
+  "pkg-config",
+  "libxdo-dev",
+  "libxkbcommon-x11-dev",
+]
+
+[desktop_test]
+default_targets = [
+  "x86_64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+]
+optional_macos_target = "aarch64-apple-darwin"
+
+[[targets]]
+triple = "aarch64-apple-darwin"
+runner = "macos-latest"
+archive_format = "tar.xz"
+archive_layout = "nested"
+binary = "ropy"
+macos_bundle = true
+
+[[targets]]
+triple = "x86_64-apple-darwin"
+runner = "macos-15-intel"
+archive_format = "tar.xz"
+archive_layout = "nested"
+binary = "ropy"
+macos_bundle = true
+
+[[targets]]
+triple = "aarch64-unknown-linux-gnu"
+runner = "ubuntu-22.04-arm"
+archive_format = "tar.xz"
+archive_layout = "nested"
+binary = "ropy"
+
+[[targets]]
+triple = "x86_64-unknown-linux-gnu"
+runner = "ubuntu-22.04"
+archive_format = "tar.xz"
+archive_layout = "nested"
+binary = "ropy"
+
+[[targets]]
+triple = "x86_64-pc-windows-msvc"
+runner = "windows-2022"
+archive_format = "zip"
+archive_layout = "flat"
+binary = "ropy.exe"

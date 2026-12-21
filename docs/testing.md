@@ -29,17 +29,19 @@ After the lightweight gate passes, core-only Linux tests and the three desktop j
 
 ## Packaged desktop test builds
 
-Use **Actions → Desktop test artifacts → Run workflow** to package an untagged branch before GUI validation. Select the workflow branch and optionally enter a branch, tag or full commit SHA in `ref`; leaving it blank packages the selected workflow revision. Set `macos_arm64` to `true` (`-f macos_arm64=true`) to also package macOS ARM64 alongside the default Linux x86-64 and Windows x86-64 builds. The workflow must first exist on the default branch for the manual dispatch entry to be available.
+Use **Actions → Desktop test artifacts → Run workflow** to package an untagged branch before GUI validation. Select the workflow branch and optionally enter a branch, tag or full commit SHA in `ref`; leaving it blank packages the selected workflow revision. Set `macos_arm64` to `true` (`-f macos_arm64=true`) to also package macOS ARM64 alongside the default Linux x86-64 and Windows x86-64 builds. Set `full_release_rehearsal` to `true` (`-f full_release_rehearsal=true`) to package all five targets and assemble the complete 21-asset release set (requiring a matching changelog section) without creating a tag, draft or release. The workflow must first exist on the default branch for the manual dispatch entry to be available.
 
 ```bash
 gh workflow run desktop-test.yml --ref main -f ref=<commit-sha>
 # Include macOS ARM64 DMG and app archive:
 gh workflow run desktop-test.yml --ref main -f ref=<commit-sha> -f macos_arm64=true
+# Full five-target release rehearsal:
+gh workflow run desktop-test.yml --ref main -f ref=<commit-sha> -f full_release_rehearsal=true
 gh run list --workflow desktop-test.yml
 gh run download <run-id> --dir /tmp/ropy-desktop-test
 ```
 
-The workflow resolves the source to one commit before starting the native builds. Each Linux x86-64 and Windows x86-64 `desktop-test-<target>-<commit>` artifact contains the platform archive, its `.sha256` checksum, `dist-manifest.json` and `source-revision.txt`. When `macos_arm64` is enabled, `desktop-test-aarch64-apple-darwin-<commit>` contains `ropy-aarch64-apple-darwin.dmg`, `ropy-aarch64-apple-darwin-app.tar.xz`, `ropy-aarch64-apple-darwin-app.tar.xz.sha256`, `SHA256SUMS` and `source-revision.txt` (without `dist-manifest.json`). Artifacts expire after seven days. Verify the checksum and record the source revision before transferring the package to a clean GUI test environment. These builds use the selected source's cargo-dist version, native runners and system dependencies; they do not create tags or GitHub Releases.
+The workflow resolves the source to one commit before starting the native builds through the shared `.github/workflows/build-release-artifacts.yml` workflow. In default mode, each Linux x86-64 and Windows x86-64 `desktop-test-<target>-<commit>` artifact contains the platform archive, its `.sha256` checksum, `target-manifest-<target>.json` and `source-revision.txt`. When `macos_arm64` is enabled, `desktop-test-aarch64-apple-darwin-<commit>` contains `ropy-aarch64-apple-darwin.tar.xz`, `ropy-aarch64-apple-darwin.tar.xz.sha256`, `ropy-aarch64-apple-darwin.dmg`, `ropy-aarch64-apple-darwin-app.tar.xz`, `ropy-aarch64-apple-darwin-app.tar.xz.sha256`, `SHA256SUMS`, `target-manifest-aarch64-apple-darwin.json` and `source-revision.txt`. In full rehearsal mode, `desktop-test-full-rehearsal-<commit>` contains all 21 assembled release assets alongside `release-metadata.json`, `release-notes.md` and `source-revision.txt`. Artifacts expire after seven days. Verify the checksum and record the source revision before transferring the package to a clean GUI test environment. These builds use the selected source's `release-targets.toml`, native runners and system dependencies; they do not create tags or GitHub Releases.
 
 ## GPUI Kit Driver
 

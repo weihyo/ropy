@@ -50,7 +50,7 @@ class ChannelManifestTests(unittest.TestCase):
         spec.loader.exec_module(self.module)
         self.expected = self.module.expected_asset_names()
 
-    def test_expected_asset_names_matches_dist_targets_and_macos_bundles(self):
+    def test_expected_asset_names_matches_release_targets_and_macos_bundles(self):
         self.assertEqual(
             self.expected,
             (
@@ -72,8 +72,14 @@ class ChannelManifestTests(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as directory:
-            empty_config = Path(directory) / "dist-workspace.toml"
-            empty_config.write_text("[dist]\ntargets = []\n", encoding="utf-8")
+            empty_config = Path(directory) / "release-targets.toml"
+            empty_config.write_text(
+                '[package]\nname = "ropy"\ndocs = ["LICENSE"]\n'
+                '[dependencies.apt]\npackages = ["pkg-config"]\n'
+                '[desktop_test]\ndefault_targets = []\noptional_macos_target = ""\n'
+                'targets = []\n',
+                encoding="utf-8",
+            )
             with self.assertRaises(ValueError):
                 self.module.expected_asset_names(empty_config)
 

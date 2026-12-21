@@ -13,6 +13,11 @@ on:
         default: false
         type: boolean
 
+      full_release_rehearsal:
+        description: Build all five targets and assemble the full 21-asset release set without publishing
+        default: false
+        type: boolean
+
 permissions:
   contents: read
 
@@ -27,131 +32,106 @@ jobs:
     outputs:
       revision: ${{ steps.plan.outputs.revision }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      version: ${{ steps.plan.outputs.version }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      tag: ${{ steps.plan.outputs.tag }}
+      title: ${{ steps.plan.outputs.title }}
+      artifact_prefix: ${{ steps.plan.outputs.artifact_prefix }}
+      artifact_suffix: ${{ steps.plan.outputs.artifact_suffix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           submodules: recursive
-      - uses: actions/setup-python@v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: '3.x'
-      - name: Read cargo-dist version from the selected source
-        id: version
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import tomllib
-          with open("dist-workspace.toml", "rb") as source:
-              print("dist=" + tomllib.load(source)["dist"]["cargo-dist-version"])
-          PY
-      - name: Install dist
-        env:
-          DIST_VERSION: ${{ steps.version.outputs.dist }}
-        run: |
-          curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/axodotdev/cargo-dist/releases/download/v${DIST_VERSION}/cargo-dist-installer.sh" | sh
+          python-version: "3.12"
+
       - name: Resolve source and plan native builds
         id: plan
+        env:
+          INCLUDE_MACOS_ARM64: ${{ inputs.macos_arm64 }}
+          FULL_REHEARSAL: ${{ inputs.full_release_rehearsal }}
         run: |
-          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          dist plan --output-format=json > plan-dist-manifest.json
-          matrix=$(jq -ce '
-            {include: [.ci.github.artifacts_matrix.include[] |
-              select(.targets == ["x86_64-unknown-linux-gnu"] or
-                     .targets == ["x86_64-pc-windows-msvc"]) |
-              . + {archive: (if .targets[0] == "x86_64-pc-windows-msvc"
-                then "ropy-x86_64-pc-windows-msvc.zip"
-                else "ropy-x86_64-unknown-linux-gnu.tar.xz" end)}]} |
-            select(.include | length == 2)
-          ' plan-dist-manifest.json)
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          args=(--mode desktop-test --github-output "$GITHUB_OUTPUT")
+          if [ "$FULL_REHEARSAL" = "true" ]; then
+            args+=(--full)
+            echo "artifact_prefix=rehearsal-target-" >> "$GITHUB_OUTPUT"
+            echo "artifact_suffix=" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$INCLUDE_MACOS_ARM64" = "true" ]; then
+              args+=(--include-macos-arm64)
+            fi
+            echo "artifact_prefix=desktop-test-" >> "$GITHUB_OUTPUT"
+          fi
+          python3 scripts/release.py plan "${args[@]}"
+          if [ "$FULL_REHEARSAL" != "true" ]; then
+            revision="$(git rev-parse HEAD)"
+            echo "artifact_suffix=-${revision}" >> "$GITHUB_OUTPUT"
+          fi
 
   build:
-    name: Package ${{ matrix.targets[0] }}
     needs: plan
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    steps:
-      - name: Enable Windows long paths
-        if: runner.os == 'Windows'
-        run: git config --global core.longpaths true
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.plan.outputs.revision }}
-          persist-credentials: false
-          submodules: recursive
-      - name: Install dist
-        run: ${{ matrix.install_dist.run }}
-      - name: Install system dependencies
-        if: matrix.packages_install != ''
-        run: ${{ matrix.packages_install }}
-      - name: Build local artifacts
-        shell: bash
-        run: dist build --output-format=json ${{ matrix.dist_args }} > dist-manifest.json
-      - name: Verify outputs and record source revision
-        shell: bash
-        env:
-          ARCHIVE: ${{ matrix.archive }}
-        run: |
-          test -s "target/distrib/$ARCHIVE"
-          test -s "target/distrib/$ARCHIVE.sha256"
-          test -s dist-manifest.json
-          git rev-parse HEAD > source-revision.txt
-          cat source-revision.txt >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: desktop-test-${{ matrix.targets[0] }}-${{ needs.plan.outputs.revision }}
-          path: |
-            target/distrib/${{ matrix.archive }}
-            target/distrib/${{ matrix.archive }}.sha256
-            dist-manifest.json
-            source-revision.txt
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/build-release-artifacts.yml
+    with:
+      revision: ${{ needs.plan.outputs.revision }}
+      matrix: ${{ needs.plan.outputs.matrix }}
+      artifact_prefix: ${{ needs.plan.outputs.artifact_prefix }}
+      artifact_suffix: ${{ needs.plan.outputs.artifact_suffix }}
+      desktop_test_metadata: ${{ !inputs.full_release_rehearsal }}
+      retention_days: 7
 
-  build-macos-arm64:
-    name: Package macOS ARM64 DMG
-    if: inputs.macos_arm64
-    needs: plan
-    runs-on: macos-26
-    timeout-minutes: 60
+  assemble-rehearsal:
+    name: Assemble full release rehearsal
+    if: ${{ inputs.full_release_rehearsal }}
+    needs: [plan, build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.plan.outputs.revision }}
           persist-credentials: false
           submodules: recursive
-      - name: Install packaging tools
-        shell: bash
-        run: |
-          test "$(uname -m)" = arm64
-          command -v xz >/dev/null || brew install xz
-          rustup target add aarch64-apple-darwin
-          cargo install cargo-bundle --version 0.12.0 --locked
-      - name: Build and verify candidate package
-        shell: bash
-        env:
-          EXPECTED_REVISION: ${{ needs.plan.outputs.revision }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
-          bash scripts/build_macos_dmg.sh aarch64-apple-darwin
-          cd target/distrib || exit 1
-          test -s ropy-aarch64-apple-darwin.dmg
-          test -s ropy-aarch64-apple-darwin-app.tar.xz
-          shasum -a 256 -c ropy-aarch64-apple-darwin-app.tar.xz.sha256
-          hdiutil verify ropy-aarch64-apple-darwin.dmg
-          shasum -a 256 ropy-aarch64-apple-darwin.dmg ropy-aarch64-apple-darwin-app.tar.xz > SHA256SUMS
-          printf '%s\n' "$EXPECTED_REVISION" > source-revision.txt
-      - uses: actions/upload-artifact@v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          name: desktop-test-aarch64-apple-darwin-${{ needs.plan.outputs.revision }}
-          path: |
-            target/distrib/ropy-aarch64-apple-darwin.dmg
-            target/distrib/ropy-aarch64-apple-darwin-app.tar.xz
-            target/distrib/ropy-aarch64-apple-darwin-app.tar.xz.sha256
-            target/distrib/SHA256SUMS
-            target/distrib/source-revision.txt
+          python-version: "3.12"
+
+      - name: Download staged target artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: rehearsal-target-*
+          path: staged
+          merge-multiple: false
+
+      - name: Assemble and verify 21-asset release rehearsal
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+        run: |
+          python3 scripts/release.py assemble \
+            --targets-dir staged \
+            --dir-prefix rehearsal-target- \
+            --output-dir release-rehearsal/assets \
+            --metadata-output release-rehearsal/release-metadata.json \
+            --notes-output release-rehearsal/release-notes.md \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --repository "$GITHUB_REPOSITORY" \
+            --revision "$REVISION" \
+            --prerelease "$PRERELEASE"
+          printf '%s\n' "$REVISION" > release-rehearsal/source-revision.txt
+          cat release-rehearsal/source-revision.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload assembled rehearsal bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-test-full-rehearsal-${{ needs.plan.outputs.revision }}
+          path: release-rehearsal
           if-no-files-found: error
           retention-days: 7
