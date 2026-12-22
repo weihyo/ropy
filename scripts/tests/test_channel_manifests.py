@@ -146,15 +146,17 @@ class ChannelManifestTests(unittest.TestCase):
 
     def test_select_channel_manifests_promotes_newer_stable_to_prerelease_channel(self):
         releases = [
-            make_release("0.8.0-alpha.1", self.expected, prerelease=True),
-            make_release("0.8.0", self.expected, prerelease=False),
+            make_release("0.7.5", self.expected),
+            make_release("v0.8.0-rc.1", self.expected, prerelease=True),
+            make_release("v0.8.0", self.expected),
         ]
 
         stable, prerelease = self.module.select_channel_manifests(releases, self.expected)
 
-        self.assertEqual(stable["tag_name"], "0.8.0")
+        self.assertEqual(stable["tag_name"], "v0.8.0")
         self.assertFalse(stable["prerelease"])
-        self.assertEqual(prerelease["tag_name"], "0.8.0")
+        self.assertEqual(prerelease["tag_name"], "v0.8.0")
+        self.assertIn("/download/v0.8.0/", prerelease["assets"][0]["browser_download_url"])
         self.assertFalse(prerelease["prerelease"])
 
     def test_select_channel_manifests_respects_github_prerelease_flag_on_clean_semver(self):

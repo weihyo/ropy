@@ -50,7 +50,7 @@ class AurTests(unittest.TestCase):
             self.assertNotIn("SKIP", pkgbuild)
 
     def test_prerelease_and_injected_versions_fail(self):
-        for version in ("0.7.1-beta.1", "latest", "0.7.1'", "v0.7.1"):
+        for version in ("0.7.1-beta.1", "latest", "0.7.1'", "V0.7.1", "vv0.7.1", "v0.7.1$(id)"):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 self.module.render_local(version, Path("unused"))
 
@@ -150,12 +150,17 @@ class AurTests(unittest.TestCase):
         self.assertIn("/download/0.8.0-rc.1/", rc)
         self.assertIn("/tags/0.8.0-rc.1/assets/logo.svg", rc)
         self.assertEqual(render(release, prerelease=True, existing_pkgbuild=rc), rc)
-        stable = render(
-            {**release, "tagName": "0.8.0", "isPrerelease": False},
-            prerelease=True, existing_pkgbuild=rc,
-        )
-        self.assertIn("pkgver=0.8.0\npkgrel=1\n", stable)
-        for recipe in (rc, stable):
+        next_rc = render({**release, "tagName": "v0.8.1-rc.1"}, prerelease=True, existing_pkgbuild=rc)
+        self.assertIn("pkgver=0.8.1rc.1\npkgrel=1\n", next_rc)
+        self.assertIn("/download/v0.8.1-rc.1/", next_rc)
+        self.assertIn("/tags/v0.8.1-rc.1/assets/logo.svg", next_rc)
+        final = {**release, "tagName": "v0.8.1", "isPrerelease": False}
+        stable = render(final, prerelease=True, existing_pkgbuild=next_rc)
+        self.assertIn("pkgver=0.8.1\npkgrel=1\n", stable)
+        self.assertIn("/download/v0.8.1/", stable)
+        self.assertIn("/tags/v0.8.1/assets/logo.svg", stable)
+        self.assertIn("pkgver=0.8.1\n", render(final))
+        for recipe in (rc, next_rc, stable):
             self.assertIn("pkgname=ropy-prerelease-bin\n", recipe)
             self.assertIn('provides=("ropy=$pkgver")', recipe)
             self.assertIn("conflicts=('ropy')", recipe)

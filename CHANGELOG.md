@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Breaking changes
+
+- New Git tags start with `v`, including prereleases. Use the full tag (e.g. `v1.2.3` or `v1.2.3-rc.1`) in GitHub release URLs. Existing tags and download URLs are unchanged.
+
 ### Improvements
 
 - Support Ctrl+Insert to copy, Shift+Insert to paste and Shift+Delete to cut selected text in input fields on Windows and Linux.
