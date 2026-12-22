@@ -63,9 +63,9 @@ jobs:
       max-parallel: 1
       matrix:
         include: ${{ fromJSON(needs.resolve.outputs.casks) }}
-    uses: weihyo/homebrew-tap/.github/workflows/publish-tap.yml@55d93139346b4b07c475f97fe6ac06d041366ebb
+    uses: weihyo/homebrew-tap/.github/workflows/homebrew-publish.yml@v1 # arbitre ignore=unpinned-uses
     with:
       project: ${{ matrix.project }}
-      ropy_tag: ${{ matrix.tag }}
+      ropy-tag: ${{ matrix.tag }}
     secrets:
       HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
