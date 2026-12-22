@@ -170,6 +170,9 @@ unused_result_ok = "deny"
 [profile.dev]
 debug = "line-tables-only"
 
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
