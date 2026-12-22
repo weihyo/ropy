@@ -1890,6 +1890,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         if not (repo_root / doc).is_file():
             raise ValueError(f"Configured documentation file is missing: {repo_root / doc}")
     manifest = read_package_manifest(args.cargo_toml, expected_name=config.package_name)
+    release_tag = f"v{manifest.version}"
 
     outputs: dict[str, str] = {
         "version": manifest.version,
@@ -1916,7 +1917,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             section = extract_changelog_section(args.changelog, manifest.version)
             triples = list(config.target_triples)
             outputs["title"] = section.title
-            outputs["tag"] = manifest.version
+            outputs["tag"] = release_tag
         else:
             triples = list(config.default_desktop_test_targets)
             if args.include_macos_arm64:
@@ -1935,13 +1936,10 @@ def cmd_plan(args: argparse.Namespace) -> int:
         tag = args.tag
         if not tag:
             raise ValueError("--tag is required in tag mode")
-        if parse_semver(tag, allow_v_prefix=False) is None:
+        if tag != release_tag:
             raise ValueError(
-                f"Release tag must be bare SemVer without leading 'v', got: {tag!r}"
-            )
-        if tag != manifest.version:
-            raise ValueError(
-                f"Release tag {tag!r} does not match Cargo.toml version {manifest.version!r}"
+                f"Release tag {tag!r} does not match Cargo.toml version {manifest.version!r}; "
+                f"expected {release_tag!r}"
             )
         revision = git_rev_parse(f"refs/tags/{tag}^{{commit}}", cwd=repo_root)
         if args.expected_sha and revision != args.expected_sha:

@@ -70,7 +70,7 @@ When updating dependencies or packaging metadata (`depends` in `scripts/generate
 2. Submit the generator or `ropy.desktop` change through the contribution workflow.
 3. Trigger `.github/workflows/aur.yml` manually (`workflow_dispatch`) to publish the updated package (`pkgrel` increments automatically when `pkgver` is unchanged).
 
-For `ropy-prerelease-bin`, pass `--prerelease` to the generator even when packaging a stable release. The generator keeps the original tag in download URLs but converts tags such as `0.8.0-rc.1` to `0.8.0rc.1` so pacman orders them below `0.8.0`. Supported suffixes are `alpha`, `beta` and `rc`, optionally followed by a dot and a number.
+For `ropy-prerelease-bin`, pass `--prerelease` to the generator even when packaging a stable release. Pass the exact Git tag, including the `v` prefix for new releases. The generator keeps the tag in the archive and icon URLs but converts `v0.8.1-rc.1` to `0.8.1rc.1` and `v0.8.1` to `0.8.1` for pacman. Supported suffixes are `alpha`, `beta` and `rc`, optionally followed by a dot and a number.
 
 For manual AUR updates or recovery:
 

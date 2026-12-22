@@ -281,7 +281,17 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertNotEqual(dt_full_missing.returncode, 0)
         self.assertIn("no section for version 0.8.1", dt_full_missing.stderr)
 
-        # Tag mode rejects v-prefixed tags, mismatched versions, and wrong SHAs; accepts annotated prerelease tags.
+        (repo / "CHANGELOG.md").write_text("## [0.8.1] - 2026-12-22\n\n- Stable note.\n")
+        rehearsal_out = self.work / "rehearsal-out.txt"
+        rehearsal = subprocess.run(
+            [*dt_full_missing.args, "--github-output", str(rehearsal_out)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(rehearsal.returncode, 0, rehearsal.stderr)
+        self.assertIn("tag=v0.8.1", rehearsal_out.read_text().splitlines())
+
+        # An annotated prerelease tag must match the package version and the triggering commit.
         pre_repo = self.work / "pre-repo"
         pre_repo.mkdir()
         shutil.copyfile(ROOT / "release-targets.toml", pre_repo / "release-targets.toml")
@@ -294,7 +304,7 @@ class ReleasePipelineTests(unittest.TestCase):
         (pre_repo / "CHANGELOG.md").write_text(
             "# Changelog\n\n## Unreleased\n\n## [0.8.1-rc.1] - 2026-12-22\n\n- RC note.\n"
         )
-        pre_sha = init_git_repo(pre_repo, tag="0.8.1-rc.1")
+        pre_sha = init_git_repo(pre_repo, tag="v0.8.1-rc.1")
 
         tag_out = self.work / "tag-out.txt"
         ok = subprocess.run(
@@ -305,7 +315,7 @@ class ReleasePipelineTests(unittest.TestCase):
                 "--mode",
                 "tag",
                 "--tag",
-                "0.8.1-rc.1",
+                "v0.8.1-rc.1",
                 "--expected-sha",
                 pre_sha,
                 "--targets-config",
@@ -325,13 +335,17 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertEqual(ok.returncode, 0, ok.stderr)
         payload = json.loads(ok.stdout)
         self.assertTrue(payload["prerelease"])
+        self.assertEqual(payload["tag"], "v0.8.1-rc.1")
+        self.assertEqual(payload["version"], "0.8.1-rc.1")
         self.assertEqual(payload["title"], "0.8.1-rc.1 - 2026-12-22")
         self.assertEqual(payload["revision"], pre_sha)
 
         for bad_tag, expected_sha, expected_err in (
-            ("v0.8.1-rc.1", pre_sha, "bare SemVer"),
-            ("0.8.2", pre_sha, "does not match Cargo.toml"),
-            ("0.8.1-rc.1", head, "does not match expected SHA"),
+            ("0.8.1-rc.1", pre_sha, "expected 'v0.8.1-rc.1'"),
+            ("V0.8.1-rc.1", pre_sha, "expected 'v0.8.1-rc.1'"),
+            ("vv0.8.1-rc.1", pre_sha, "expected 'v0.8.1-rc.1'"),
+            ("v0.8.2", pre_sha, "does not match Cargo.toml"),
+            ("v0.8.1-rc.1", head, "does not match expected SHA"),
         ):
             with self.subTest(bad_tag=bad_tag, expected_sha=expected_sha):
                 bad = subprocess.run(
@@ -502,7 +516,7 @@ class ReleasePipelineTests(unittest.TestCase):
 
     def test_assemble_builds_complete_21_assets_and_rejects_tampering(self):
         repo = self.write_repo_fixture(version="0.8.1-rc.1")
-        revision = init_git_repo(repo, tag="0.8.1-rc.1")
+        revision = init_git_repo(repo, tag="v0.8.1-rc.1")
         staged_root = self._stage_all_five_targets(repo, revision)
 
         out_dir = self.work / "assembled"
@@ -513,7 +527,7 @@ class ReleasePipelineTests(unittest.TestCase):
             staged_root,
             out_dir,
             version="0.8.1-rc.1",
-            tag="0.8.1-rc.1",
+            tag="v0.8.1-rc.1",
             repository="weihyo/ropy",
             revision=revision,
             prerelease=True,
@@ -546,7 +560,9 @@ class ReleasePipelineTests(unittest.TestCase):
         )
         # Verify latest.json has 14 updater assets, explicit draft/prerelease flags, and clean changelog body.
         latest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
-        self.assertEqual(latest["tag_name"], "0.8.1-rc.1")
+        self.assertEqual(latest["tag_name"], "v0.8.1-rc.1")
+        for asset in latest["assets"]:
+            self.assertIn(f"/download/v0.8.1-rc.1/{asset['name']}", asset["browser_download_url"])
         self.assertFalse(latest["draft"])
         self.assertTrue(latest["prerelease"])
         self.assertNotIn("## Download ropy", latest["body"])
@@ -565,7 +581,7 @@ class ReleasePipelineTests(unittest.TestCase):
                 broken_staged,
                 self.work / "out-missing",
                 version="0.8.1-rc.1",
-                tag="0.8.1-rc.1",
+                tag="v0.8.1-rc.1",
                 repository="weihyo/ropy",
                 revision=revision,
                 prerelease=True,
@@ -587,7 +603,7 @@ class ReleasePipelineTests(unittest.TestCase):
                 mismatch_staged,
                 self.work / "out-rev",
                 version="0.8.1-rc.1",
-                tag="0.8.1-rc.1",
+                tag="v0.8.1-rc.1",
                 repository="weihyo/ropy",
                 revision=revision,
                 prerelease=True,
@@ -598,7 +614,7 @@ class ReleasePipelineTests(unittest.TestCase):
 
     def _prepare_assembled_for_publish(self):
         repo = self.write_repo_fixture(version="0.8.1-rc.1")
-        revision = init_git_repo(repo, tag="0.8.1-rc.1")
+        revision = init_git_repo(repo, tag="v0.8.1-rc.1")
         staged_root = self._stage_all_five_targets(repo, revision)
         assets_dir = self.work / "pub-assets"
         meta_path = self.work / "pub-meta.json"
@@ -608,7 +624,7 @@ class ReleasePipelineTests(unittest.TestCase):
             staged_root,
             assets_dir,
             version="0.8.1-rc.1",
-            tag="0.8.1-rc.1",
+            tag="v0.8.1-rc.1",
             repository="weihyo/ropy",
             revision=revision,
             prerelease=True,
@@ -640,13 +656,14 @@ class ReleasePipelineTests(unittest.TestCase):
             if cmd[:4] == ["gh", "api", "--paginate", "--slurp"]:
                 return subprocess.CompletedProcess(cmd, 0, json.dumps([state["releases"]]), "")
             if cmd[:3] == ["gh", "release", "create"]:
+                self.assertEqual(cmd[3], "v0.8.1-rc.1")
                 self.assertIn("--verify-tag", cmd)
                 self.assertIn("--draft", cmd)
                 self.assertIn("--prerelease", cmd)
                 state["releases"].append(
                     {
                         "id": 901,
-                        "tag_name": "0.8.1-rc.1",
+                        "tag_name": "v0.8.1-rc.1",
                         "target_commitish": revision,
                         "draft": True,
                         "prerelease": True,
@@ -655,7 +672,7 @@ class ReleasePipelineTests(unittest.TestCase):
                         "assets": [],
                     }
                 )
-                return subprocess.CompletedProcess(cmd, 0, "https://github.com/weihyo/ropy/releases/tag/0.8.1-rc.1\n", "")
+                return subprocess.CompletedProcess(cmd, 0, "https://github.com/weihyo/ropy/releases/tag/v0.8.1-rc.1\n", "")
             if cmd[:4] == ["gh", "api", "--method", "POST"] and "uploads.github.com" in cmd[4]:
                 name = cmd[4].split("?name=", 1)[1]
                 state["uploaded"].append(name)
@@ -675,7 +692,7 @@ class ReleasePipelineTests(unittest.TestCase):
             meta_path,
             notes_path,
             repository="weihyo/ropy",
-            tag="0.8.1-rc.1",
+            tag="v0.8.1-rc.1",
             revision=revision,
             title=metadata["title"],
             prerelease=True,
@@ -692,7 +709,7 @@ class ReleasePipelineTests(unittest.TestCase):
         resume_state = {
             "draft": {
                 "id": 902,
-                "tag_name": "0.8.1-rc.1",
+                "tag_name": "v0.8.1-rc.1",
                 "target_commitish": revision,
                 "draft": True,
                 "prerelease": True,
@@ -727,7 +744,7 @@ class ReleasePipelineTests(unittest.TestCase):
             meta_path,
             notes_path,
             repository="weihyo/ropy",
-            tag="0.8.1-rc.1",
+            tag="v0.8.1-rc.1",
             revision=revision,
             title=metadata["title"],
             prerelease=True,
@@ -741,7 +758,7 @@ class ReleasePipelineTests(unittest.TestCase):
         # 3. Fail-closed refusal cases must never upload or publish.
         base_draft = {
             "id": 903,
-            "tag_name": "0.8.1-rc.1",
+            "tag_name": "v0.8.1-rc.1",
             "target_commitish": revision,
             "draft": True,
             "prerelease": True,
@@ -784,7 +801,7 @@ class ReleasePipelineTests(unittest.TestCase):
                         meta_path,
                         notes_path,
                         repository="weihyo/ropy",
-                        tag="0.8.1-rc.1",
+                        tag="v0.8.1-rc.1",
                         revision=revision,
                         title=metadata["title"],
                         prerelease=True,

@@ -60,8 +60,8 @@ jobs:
             jq -s 'add // []' > "$RUNNER_TEMP/releases.json"
           python3 scripts/generate_channel_manifests.py \
             --releases-json "$RUNNER_TEMP/releases.json" --output-dir "$RUNNER_TEMP/site"
-          version="$(jq -er .tag_name "$RUNNER_TEMP/site/updates/$manifest.json")"
-          gh release view "$version" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/aur-release.json"
+          tag="$(jq -er .tag_name "$RUNNER_TEMP/site/updates/$manifest.json")"
+          gh release view "$tag" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/aur-release.json"
 
       - name: Configure AUR SSH and clone the selected package
         env:
@@ -87,12 +87,12 @@ jobs:
         env:
           INPUT_PKGREL: ${{ inputs.pkgrel }}
         run: |
-          version="$(jq -r .tagName "$RUNNER_TEMP/aur-release.json")"
+          tag="$(jq -r .tagName "$RUNNER_TEMP/aur-release.json")"
           icon=logo.svg
-          if ! git cat-file -e "refs/tags/$version:assets/$icon" 2>/dev/null; then
+          if ! git cat-file -e "refs/tags/$tag:assets/$icon" 2>/dev/null; then
             icon=logo.png
           fi
-          git show "refs/tags/$version:assets/$icon" > "$RUNNER_TEMP/$icon"
+          git show "refs/tags/$tag:assets/$icon" > "$RUNNER_TEMP/$icon"
           cp packaging/aur/ropy-bin/ropy.desktop aur-repo/ropy.desktop
 
           extra_args=()

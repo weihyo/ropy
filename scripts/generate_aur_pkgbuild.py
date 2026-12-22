@@ -20,15 +20,16 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def arch_version(version: str, prerelease: bool) -> str:
+def arch_version(tag: str, prerelease: bool) -> str:
     """Keep alpha, beta and rc below the final release in pacman's ordering."""
+    version = tag.removeprefix("v")
     base, _, suffix = version.partition("-")
     if STABLE_VERSION_RE.fullmatch(base):
         if version == base:
             return base
         if prerelease and re.fullmatch(r"(alpha|beta|rc)(?:\.(?:0|[1-9][0-9]*))?", suffix):
             return base + suffix
-    raise ValueError(f"Unsupported release tag for this channel: {version!r}")
+    raise ValueError(f"Unsupported release tag for this channel: {tag!r}")
 
 
 def parse_pkgbuild_version(content: str) -> tuple[str, int] | None:
@@ -41,7 +42,7 @@ def parse_pkgbuild_version(content: str) -> tuple[str, int] | None:
 
 
 def render_pkgbuild(
-    version: str,
+    tag: str,
     archive_sha256: str,
     icon_sha256: str,
     desktop_sha256: str,
@@ -51,10 +52,10 @@ def render_pkgbuild(
     icon_format: str = "svg",
 ) -> str:
     """Render a recipe without changing the upstream tag in download URLs."""
-    pkgver = arch_version(version, prerelease)
+    pkgver = arch_version(tag, prerelease)
     package = "ropy-prerelease-bin" if prerelease else "ropy-bin"
     description = "prerelease channel" if prerelease else "prebuilt binary"
-    tag = version if version != pkgver else "$pkgver"
+    source_tag = "$pkgver" if tag == pkgver else tag
     if icon_format == "svg":
         icon_target = "icons/hicolor/scalable/apps/ropy.svg"
     elif icon_format == "png":
@@ -84,9 +85,9 @@ optdepends=('xdg-desktop-portal: desktop-approved global shortcuts (requires a c
 provides=("ropy=$pkgver")
 conflicts=('ropy')
 options=('!strip' '!debug')
-source=("ropy-$pkgver.{icon_format}::$url/raw/refs/tags/{tag}/assets/logo.{icon_format}"
+source=("ropy-$pkgver.{icon_format}::$url/raw/refs/tags/{source_tag}/assets/logo.{icon_format}"
         'ropy.desktop')
-source_x86_64=("ropy-$pkgver-x86_64.tar.xz::$url/releases/download/{tag}/ropy-x86_64-unknown-linux-gnu.tar.xz")
+source_x86_64=("ropy-$pkgver-x86_64.tar.xz::$url/releases/download/{source_tag}/ropy-x86_64-unknown-linux-gnu.tar.xz")
 sha256sums=('{icon_sha256}'
             '{desktop_sha256}')
 sha256sums_x86_64=('{archive_sha256}')
@@ -102,11 +103,11 @@ package() {{
 
 
 def extract_release_archive_digest(release: dict, prerelease: bool = False) -> tuple[str, str]:
-    """Validate release metadata and return (version, x86_64_archive_sha256)."""
+    """Validate release metadata and return (tag, x86_64_archive_sha256)."""
     if release.get("isDraft") or (release.get("isPrerelease") and not prerelease):
         raise ValueError("Expected a published release for the selected channel")
-    version = release["tagName"]
-    arch_version(version, prerelease)
+    tag = release["tagName"]
+    arch_version(tag, prerelease)
     name = "ropy-x86_64-unknown-linux-gnu.tar.xz"
     matches = [asset for asset in release.get("assets", []) if asset.get("name") == name]
     if len(matches) != 1:
@@ -115,11 +116,11 @@ def extract_release_archive_digest(release: dict, prerelease: bool = False) -> t
     match = SHA256_DIGEST_RE.fullmatch(digest)
     if not match:
         raise ValueError(f"Missing or invalid SHA-256 digest: {name}")
-    return version, match.group(1)
+    return tag, match.group(1)
 
 
 def render_package(
-    version: str,
+    tag: str,
     archive_sha256: str,
     icon_path: Path = DEFAULT_ICON,
     desktop_path: Path = DEFAULT_DESKTOP,
@@ -127,13 +128,13 @@ def render_package(
     pkgrel_override: int | None = None,
     prerelease: bool = False,
 ) -> str:
-    pkgver = arch_version(version, prerelease)
+    pkgver = arch_version(tag, prerelease)
     icon_sha256 = sha256_file(icon_path)
     desktop_sha256 = sha256_file(desktop_path)
 
     def render(pkgrel: int) -> str:
         return render_pkgbuild(
-            version, archive_sha256, icon_sha256, desktop_sha256, pkgrel,
+            tag, archive_sha256, icon_sha256, desktop_sha256, pkgrel,
             prerelease=prerelease, icon_format=icon_path.suffix.removeprefix("."),
         )
 
@@ -147,13 +148,13 @@ def render_package(
 
 
 def render_release(release: dict, *, prerelease: bool = False, **options) -> str:
-    version, digest = extract_release_archive_digest(release, prerelease)
-    return render_package(version, digest, prerelease=prerelease, **options)
+    tag, digest = extract_release_archive_digest(release, prerelease)
+    return render_package(tag, digest, prerelease=prerelease, **options)
 
 
-def render_local(version: str, archive_path: Path, *, prerelease: bool = False, **options) -> str:
-    arch_version(version, prerelease)
-    return render_package(version, sha256_file(archive_path), prerelease=prerelease, **options)
+def render_local(tag: str, archive_path: Path, *, prerelease: bool = False, **options) -> str:
+    arch_version(tag, prerelease)
+    return render_package(tag, sha256_file(archive_path), prerelease=prerelease, **options)
 
 
 def main() -> None:
@@ -164,7 +165,7 @@ def main() -> None:
     parser.add_argument("--desktop", type=Path, default=DEFAULT_DESKTOP)
     parser.add_argument("--existing-pkgbuild", type=Path)
     parser.add_argument("--pkgrel", type=int)
-    parser.add_argument("version", nargs="?")
+    parser.add_argument("tag", nargs="?", help="Exact Git release tag, including any v prefix")
     parser.add_argument("archive", nargs="?", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
@@ -175,8 +176,8 @@ def main() -> None:
         else None
     )
 
-    if args.release_json and (args.version is not None or args.archive is not None):
-        parser.error("Do not pass positional version or archive with --release-json")
+    if args.release_json and (args.tag is not None or args.archive is not None):
+        parser.error("Do not pass positional tag or archive with --release-json")
 
     options = dict(
         icon_path=args.icon, desktop_path=args.desktop, existing_pkgbuild=existing,
@@ -186,10 +187,10 @@ def main() -> None:
         content = render_release(
             json.loads(args.release_json.read_text(encoding="utf-8")), **options
         )
-    elif args.version and args.archive:
-        content = render_local(args.version, args.archive, **options)
+    elif args.tag and args.archive:
+        content = render_local(args.tag, args.archive, **options)
     else:
-        parser.error("Provide --release-json or both version and archive")
+        parser.error("Provide --release-json or both tag and archive")
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(content, encoding="utf-8")
