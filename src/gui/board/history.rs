@@ -380,10 +380,16 @@ impl RopyBoard {
             && self.history.next == first_page.next
     }
 
-    pub(super) fn resume_history(&mut self, cx: &Context<'_, Self>) {
+    pub(super) fn resume_history(&mut self, cx: &mut Context<'_, Self>) {
         self.activated = true;
         self.history.preferred = None;
+        // Reset before checking the first page so a favorites-only snapshot cannot be reused.
+        let was_favorites_only = std::mem::take(&mut self.filter_state.favorites_only);
         let Some(repo) = GlobalRepository::global(cx).get() else {
+            if was_favorites_only {
+                self.sync_filtered_records(cx);
+                self.selected_index = 0;
+            }
             if let Some(span) = self.active_trace_span() {
                 span.history_ready(true, self.filtered_record_len(), false);
             }

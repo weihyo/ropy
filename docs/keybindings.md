@@ -52,7 +52,7 @@ Action IDs are stable configuration names and are not translated.
 | `confirm_selection_plain_text` | `shift-enter` | Confirm as plain text |
 | `cycle_filter_next` | `alt-right` | Next content-type filter |
 | `cycle_filter_prev` | `alt-left` | Previous content-type filter |
-| `toggle_favorites_filter` | `alt-f` | Toggle the favorites filter |
+| `toggle_favorites_filter` | `alt-f` | Toggle the favorites filter. It turns off when you reopen the history window. |
 | `confirm_record_1` … `confirm_record_5` | `1` … `5`, respectively | Confirm the corresponding visible record |
 
 ## Key syntax and scope

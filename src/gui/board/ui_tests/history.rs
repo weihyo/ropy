@@ -610,6 +610,61 @@ fn test_history_deep_refresh_preserves_visible_anchor_and_hide_releases_pages(
 }
 
 #[gpui_kit::test]
+fn test_history_reopen_resets_only_favorites_and_discards_filtered_page(cx: &mut TestAppContext) {
+    let f = fixture(cx, LayoutMode::Grid);
+    let favorite = f.ids[1];
+    f.repo.toggle_favorite(favorite).unwrap();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.click("filter-text-btn", cx);
+        window.click("filter-favorites-btn", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        let board = f.board.read(cx);
+        assert_eq!(board.filtered_record_len(), 1);
+        assert_eq!(board.filtered_record_id_at(0), Some(favorite));
+        f.board.update(cx, |board, cx| {
+            board.suspend_history();
+            board.on_active_action(&super::super::Active, window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(window.find("filter-favorites-btn").checked(), Some(false));
+        assert_eq!(window.find("filter-text-btn").checked(), Some(true));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(f.board.read(cx).filtered_record_id_at(0), Some(f.ids[0]));
+        assert_eq!(
+            window.find(("favorite-btn", favorite)).checked(),
+            Some(true)
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_history_pinned_refocus_keeps_favorites_until_reopen(cx: &mut TestAppContext) {
+    let (handle, board, _) = open_board(cx, vec![record(1)]);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("alt-f", cx);
+        board.update(cx, |board, cx| {
+            board.on_active_action(&super::super::Active, window, cx);
+            assert!(board.filter_state.favorites_only);
+            assert_eq!(board.filtered_record_len(), 0);
+            board.suspend_history();
+            board.on_active_action(&super::super::Active, window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(window.find("filter-favorites-btn").checked(), Some(false));
+        assert!(window.find(("record", 1_u64)).visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn test_history_warm_reopen_reuses_first_page_with_zero_reads_and_preserves_continuation(
     cx: &mut TestAppContext,
 ) {
