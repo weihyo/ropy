@@ -92,6 +92,96 @@ fn fixture_with_text(
 }
 
 #[gpui_kit::test]
+fn test_history_favorite_keeps_rows_in_place_during_write(cx: &mut TestAppContext) {
+    let f = fixture(cx, LayoutMode::List);
+    let id = f.ids[1];
+    let before = cx
+        .update_window(f.handle, |_, window, cx| {
+            let before = window.find(("record", id)).bounds();
+            window.click(("favorite-btn", id), cx);
+            assert!(f.board.read(cx).is_history_mutation_running());
+            assert_eq!(window.find(("record", id)).bounds(), before);
+            assert_ne!(
+                window.find(("favorite-btn", f.ids[0])).disabled(),
+                Some(true)
+            );
+            before
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // A completed write must not leave a delayed progress update behind.
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!f.board.read(cx).is_history_mutation_running());
+        assert_eq!(window.find(("favorite-btn", id)).checked(), Some(true));
+        assert_eq!(window.find(("record", id)).bounds(), before);
+        assert!(f.copies.is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_history_slow_toggle_shows_progress_in_place(cx: &mut TestAppContext) {
+    use crate::gui::board::record_ops::{HistoryMutation, HistoryMutationState};
+
+    let f = fixture(cx, LayoutMode::Grid);
+    let id = f.ids[1];
+    let before = cx
+        .update_window(f.handle, |_, window, cx| {
+            // Start the UI transition without a storage completion racing the test clock.
+            f.board.update(cx, |board, cx| {
+                board.history_mutation =
+                    HistoryMutationState::start(HistoryMutation::TogglePin(id), cx);
+            });
+            window.find(("record", id)).bounds()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let button = window.find(("pin-btn", id));
+        assert_eq!(button.disabled(), Some(true));
+        assert_eq!(
+            button.description(),
+            Some(t!("history_operation_pending", locale = "en").as_ref())
+        );
+        assert_eq!(window.find(("record", id)).bounds(), before);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_history_alt_f_filters_after_favoriting_and_in_search(cx: &mut TestAppContext) {
+    let f = fixture(cx, LayoutMode::Grid);
+    let id = f.ids[1];
+    cx.update_window(f.handle, |_, window, cx| {
+        window.click(("favorite-btn", id), cx);
+        window.press("alt-f", cx);
+        assert_eq!(window.find("filter-favorites-btn").checked(), Some(true));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(f.board.read(cx).filtered_record_len(), 1);
+        assert!(window.find(("record", id)).visible());
+        window.press("/", cx);
+        window.input("history", cx);
+        // Option+F can carry a printable character on macOS.
+        window.press("alt-f->ƒ", cx);
+        assert_eq!(window.find("filter-favorites-btn").checked(), Some(false));
+        assert_eq!(f.board.read(cx).search_input.read(cx).value(), "history");
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(f.board.read(cx).filtered_record_id_at(0), Some(f.ids[0])));
+}
+
+#[gpui_kit::test]
 fn test_history_search_reaches_last_page_and_discards_superseded_queries(cx: &mut TestAppContext) {
     let HistoryFixture {
         handle,
