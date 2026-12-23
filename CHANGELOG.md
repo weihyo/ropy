@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Improvements
 
+- Reset the favorites filter each time you reopen the history window.
 - Support Ctrl+Insert to copy, Shift+Insert to paste and Shift+Delete to cut selected text in input fields on Windows and Linux.
 
 ### Bug fixes
