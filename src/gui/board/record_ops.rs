@@ -1,6 +1,9 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use gpui_kit::{AppContext, Context, ReadGlobal};
+use gpui_kit::{AppContext, Context, ReadGlobal, Task};
 
 use super::{
     RopyBoard,
@@ -20,7 +23,9 @@ use crate::{
     utils::{lock_or_recover, read_or_recover},
 };
 
-#[derive(Debug, Clone, Copy)]
+const TOGGLE_PROGRESS_DELAY: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HistoryMutation {
     ClearAll,
     ClearOrdinary,
@@ -29,21 +34,54 @@ pub(super) enum HistoryMutation {
     TogglePin(u64),
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Default)]
 pub(super) enum HistoryMutationState {
     #[default]
     Idle,
-    Running,
+    DelayingProgress {
+        _delay: Task<()>,
+    },
+    ShowingProgress(HistoryMutation),
     Failed(HistoryMutation),
 }
 
 impl HistoryMutationState {
-    pub(super) const fn is_running(self) -> bool {
-        matches!(self, Self::Running)
+    pub(super) fn start(operation: HistoryMutation, cx: &Context<'_, RopyBoard>) -> Self {
+        if !operation.is_toggle() {
+            return Self::ShowingProgress(operation);
+        }
+        // Block duplicate writes immediately without dimming the list for quick toggles.
+        // Completing the write replaces this state, cancelling the delay.
+        let delay = cx.spawn(async move |board, cx| {
+            cx.background_executor().timer(TOGGLE_PROGRESS_DELAY).await;
+            let _ = board.update(cx, |board, cx| {
+                board.history_mutation = Self::ShowingProgress(operation);
+                cx.notify();
+            });
+        });
+        Self::DelayingProgress { _delay: delay }
+    }
+
+    const fn is_running(&self) -> bool {
+        matches!(
+            self,
+            Self::DelayingProgress { .. } | Self::ShowingProgress(_)
+        )
+    }
+
+    pub(super) const fn progress(&self) -> Option<HistoryMutation> {
+        match self {
+            Self::ShowingProgress(operation) => Some(*operation),
+            _ => None,
+        }
     }
 }
 
 impl HistoryMutation {
+    pub(super) const fn is_toggle(self) -> bool {
+        matches!(self, Self::ToggleFavorite(_) | Self::TogglePin(_))
+    }
+
     pub(super) fn error_message(self) -> gpui_kit::SharedString {
         match self {
             Self::ClearAll | Self::ClearOrdinary => rust_i18n::t!("history_clear_failed"),
@@ -230,7 +268,7 @@ impl RopyBoard {
             cx.notify();
             return;
         };
-        self.history_mutation = HistoryMutationState::Running;
+        self.history_mutation = HistoryMutationState::start(operation, cx);
         self.history.invalidate();
         self.invalidate_copy_confirmation();
         self.dismiss_preview(cx);

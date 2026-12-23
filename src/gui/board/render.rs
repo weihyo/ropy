@@ -10,7 +10,10 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-use super::{ActivePanel, RopyBoard, header::render_header, search::render_search_input};
+use super::{
+    ActivePanel, RopyBoard, header::render_header, record_ops::HistoryMutationState,
+    search::render_search_input,
+};
 use crate::{
     config::Settings,
     gui::{
@@ -342,7 +345,11 @@ impl RopyBoard {
 
     fn render_history_feedback(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         match self.history_mutation {
-            super::record_ops::HistoryMutationState::Running => {
+            HistoryMutationState::ShowingProgress(operation) => {
+                // The row button already shows progress without moving the list.
+                if operation.is_toggle() && self.active_panel == ActivePanel::ClipboardList {
+                    return None;
+                }
                 let message = gpui_kit::SharedString::from(t!("history_operation_pending"));
                 Some(
                     h_flex()
@@ -359,12 +366,12 @@ impl RopyBoard {
                         .into_any_element(),
                 )
             }
-            super::record_ops::HistoryMutationState::Failed(operation) => Some(render_error_alert(
+            HistoryMutationState::Failed(operation) => Some(render_error_alert(
                 "history-operation-error",
                 "history-operation-alert",
                 operation.error_message(),
             )),
-            super::record_ops::HistoryMutationState::Idle => None,
+            HistoryMutationState::Idle | HistoryMutationState::DelayingProgress { .. } => None,
         }
     }
 }

@@ -27,7 +27,7 @@ use super::{
     super::{
         RopyBoard,
         color::{ClipboardColor, parse_clipboard_color},
-        record_ops::HistoryMutationState,
+        record_ops::HistoryMutation,
     },
     metrics::{
         GRID_COLOR_SWATCH_GAP, GRID_COLOR_SWATCH_HEIGHT, GRID_CONTENT_PREVIEW_LIMIT,
@@ -205,6 +205,7 @@ struct RecordLabels {
     pin: SharedString,
     unpin: SharedString,
     delete: SharedString,
+    updating: SharedString,
 }
 
 pub(super) struct RecordsListState {
@@ -217,7 +218,7 @@ pub(super) struct RecordsListState {
     labels: RecordLabels,
     hover_preview_enabled: bool,
     overlay_visible: bool,
-    history_mutation: HistoryMutationState,
+    mutation_progress: Option<HistoryMutation>,
     view: gpui_kit::WeakEntity<RopyBoard>,
 }
 
@@ -233,6 +234,7 @@ impl RecordsListState {
                     pin: t!("record_pin", locale = locale).into(),
                     unpin: t!("record_unpin", locale = locale).into(),
                     delete: t!("record_delete", locale = locale).into(),
+                    updating: t!("history_operation_pending", locale = locale).into(),
                 },
                 settings.preview.hover_preview_enabled,
             )
@@ -249,7 +251,7 @@ impl RecordsListState {
                 && !overlay_visible
                 && !board.is_hold_preview_active(),
             overlay_visible,
-            history_mutation: board.history_mutation,
+            mutation_progress: board.history_mutation.progress(),
             view: context.weak_entity(),
         }
     }
@@ -402,13 +404,14 @@ fn render_record_actions(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
         Button::new((id, record_id))
             .xsmall()
             .icon(icon)
-            .disabled(ctx.state.history_mutation.is_running())
+            .disabled(ctx.state.mutation_progress.is_some())
             .accessibility_label(label.clone())
             .tooltip(label.clone())
             .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
     };
+    let show_progress = |button: Button| button.loading(true).tooltip(labels.updating.clone());
     let foreground = ctx.foreground(cx);
     let action_style = ButtonCustomVariant::new(cx)
         .foreground(foreground)
@@ -433,6 +436,10 @@ fn render_record_actions(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
     .custom(action_style)
     .when(favorite, ButtonVariants::primary)
     .toggled(favorite)
+    .when(
+        ctx.state.mutation_progress == Some(HistoryMutation::ToggleFavorite(record_id)),
+        show_progress,
+    )
     .on_click(move |_, _, cx| {
         let _ = view.update(cx, |this, cx| this.toggle_record_favorite(record_id, cx));
     });
@@ -447,6 +454,10 @@ fn render_record_actions(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
     .custom(action_style)
     .when(pinned, ButtonVariants::primary)
     .toggled(pinned)
+    .when(
+        ctx.state.mutation_progress == Some(HistoryMutation::TogglePin(record_id)),
+        show_progress,
+    )
     .on_click(move |_, _, cx| {
         let _ = view.update(cx, |this, cx| this.toggle_record_pin(record_id, cx));
     });

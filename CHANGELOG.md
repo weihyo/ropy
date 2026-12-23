@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Bug fixes
 
+- The history list and grid no longer shift to make room for a progress message when you toggle a favorite or pin.
 - History deletion on macOS now defaults to the standard Delete key (`backspace`, `⌫`) alongside `D`, and forward delete (`delete`) now displays as `⌦` in shortcut help and the shortcut editor so it stays distinct from `⌫`.
 
 ## [0.8.0] - 2026-12-21
