@@ -6,6 +6,7 @@ Start with the [English README](../README.md) or [Chinese README](../README.zh-C
 
 | Task | Guide |
 | --- | --- |
+| Install a macOS DMG or switch Homebrew channels | [macOS installation](macos-installation.md) |
 | Find settings, change confirmation mode, or recover an unreadable configuration | [Configuration and recovery](configuration.md) |
 | Change history shortcuts or remove an alias | [History shortcuts](keybindings.md) |
 | Create, import, edit or reload a personal theme | [Custom themes](themes.md) |
