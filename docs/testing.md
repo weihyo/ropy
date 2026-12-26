@@ -14,7 +14,7 @@ A behavior change needs a test that fails without it. Doc tests and a clean Clip
 
 ## Precheck and CI
 
-Choose the gate by what the change contains. Code, checks, templates, configuration and assets need `./scripts/precheck.sh`; Markdown and agent instructions alone use `./scripts/precheck.sh --check --light`. Every PR, including a Markdown-only change, must still pass the full CI gate before merge.
+Choose the gate by what the change contains. Code, checks, templates, configuration and assets need `./scripts/precheck.sh`; Markdown and agent instructions alone use `./scripts/precheck.sh --check --light`. The local light check does not select the hosted CI plan. Every PR must pass the required checks before merge.
 
 The full gate formats locally, checks resources, Markdown links and script tests, then checks core dependency boundaries, runs Clippy, all-feature tests whose default targets cover unit, integration and doc tests, and documentation checks across the workspace. Clippy covers the compiler checks, so a separate `cargo check` is unnecessary. Criterion benchmark binaries are type-checked by Clippy but not executed by the gate; `make bench-search` runs them.
 
@@ -27,14 +27,16 @@ Use these [precheck](../scripts/precheck.sh) commands to check locally without m
 
 ### Reproduce a CI job
 
-[Ropy CI](../.github/workflows/ci.yml) runs `light-check` first with `./scripts/precheck.sh --check --light`. This calls [`scripts/ci.sh`](../scripts/ci.sh) for formatting, so a missing script fails before the shared workflow can fall back to generic Cargo defaults. After the light check passes, the following jobs run in parallel:
+[Ropy CI](../.github/workflows/ci.yml) classifies the PR in parallel with `light-check`, which runs `./scripts/precheck.sh --check --light`. This calls [`scripts/ci.sh`](../scripts/ci.sh) for formatting, so a missing script fails before the shared workflow can fall back to generic Cargo defaults. After the light check passes, `core` and `desktop` can run in parallel. The desktop build also waits for classification.
 
 - `core` runs `python3 scripts/check/check_core_dependencies.py` and `cargo test --locked -p ropy-core --all-features` on Linux without installing desktop libraries.
-- `desktop` calls `weihyo/workflows/.github/workflows/rust-ci.yml@v1`. It runs `./scripts/ci.sh lint` and `./scripts/ci.sh test` on Linux, macOS and Windows. Linux also runs `./scripts/ci.sh fmt` before lint and `./scripts/ci.sh doc` before test.
+- `desktop` calls `weihyo/workflows/.github/workflows/rust-ci.yml@v1`. It always runs Actions lint and the Linux stages: `fmt`, `lint`, `doc` and `test`. The `full` plan also runs `lint` and `test` on macOS and Windows.
+
+Only PRs that add or edit ordinary, non-executable Markdown files on the workflow’s `docs-files` list use the Linux-only `docs` plan. Deletions, renames, other paths and pushes to `main` use `full`. The release archive includes the English README and changelog, so editing either requires the full matrix.
 
 To reproduce the desktop test stage, run `./scripts/ci.sh test` on the affected OS. On macOS and Windows it builds all targets with all features before running the workspace suite. On Linux it first checks [clipkit transfers on private X11 displays](#native-clipboard-tests), then runs the workspace suite, the [private D-Bus tray test](#linux-tray-backend) and the [large cached-PNG test](#native-clipboard-tests). This stage requires the [platform dependencies](development.md#prerequisites). Use `make test` for the workspace suite alone.
 
-Ropy's [required aggregate check](releasing.md#main-branch-protection) passes only when `light-check`, `core` and the desktop matrix all succeed. A failed, skipped or cancelled dependency blocks it. These checks do not replace packaged GUI tests.
+Ropy's [required aggregate check](releasing.md#main-branch-protection) requires a valid plan and successful classification, `light-check`, `core` and all scheduled desktop jobs. A failed, skipped or cancelled dependency blocks it. These checks do not replace packaged GUI tests.
 
 ## Packaged desktop test builds
 
