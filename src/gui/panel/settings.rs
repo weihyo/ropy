@@ -3,7 +3,7 @@ use gpui_kit::{
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonVariants, Toggle, ToggleGroup},
         form::field,
         h_flex,
         input::{Input, InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton},
@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
+use crate::config::CaptureFormat;
 use crate::gui::{
     board::{LimitEdit, RopyBoard, filtering::ClearConfirmAction},
     icons::ExtraIcon,
@@ -94,9 +95,6 @@ fn section_card(
     card
 }
 
-// Index of the Storage card among the direct children of the scroll area below.
-pub(crate) const STORAGE_SECTION: usize = 2;
-
 pub(crate) fn render_settings_content(
     board: &RopyBoard,
     cx: &Context<'_, RopyBoard>,
@@ -138,6 +136,7 @@ pub(crate) fn render_settings_content(
     let storage_card = section_card(
         t!("settings_section_storage"),
         vec![
+            render_capture_formats(cx).into_any_element(),
             render_limit_row(board, cx).into_any_element(),
             render_clear_history_row(board, cx).into_any_element(),
         ],
@@ -325,6 +324,112 @@ fn render_hotkey_controls(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> imp
     )
 }
 
+fn render_capture_formats(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+    let (label, toggles, text_only, disabled) = GlobalSettings::read(cx, |s| {
+        let formats = &s.capture.formats;
+        let label = if formats.is_empty() {
+            t!("settings_capture_formats_paused")
+        } else {
+            t!("settings_capture_formats")
+        };
+        let toggles = CaptureFormat::all()
+            .map(|format| capture_toggle(format, formats.contains(&format), cx));
+        let text_only = formats.len() == 1 && formats.contains(&CaptureFormat::Text);
+        (label, toggles, text_only, s.is_recovery_required())
+    });
+    let shortcut_enabled = !disabled && !text_only;
+    let shortcut = Button::new("capture-text-only")
+        .ghost()
+        .xsmall()
+        .label(t!("settings_capture_text_only"))
+        .when(shortcut_enabled, |button| {
+            button.text_color(cx.theme().primary)
+        })
+        .disabled(!shortcut_enabled)
+        .on_click(cx.listener(|board, _, window, cx| {
+            board.save_capture_formats([CaptureFormat::Text].into(), window, cx);
+        }));
+    let group = ToggleGroup::new("capture-formats")
+        .accessibility_label(label.clone())
+        .items_stretch()
+        .flex_wrap()
+        .gap_2()
+        .disabled(disabled)
+        .when(disabled, |group| group.opacity(0.5))
+        .children(toggles)
+        .on_click(cx.listener(|board, checked: &Vec<bool>, window, cx| {
+            let formats = CaptureFormat::all()
+                .into_iter()
+                .zip(checked)
+                .filter_map(|(format, enabled)| enabled.then_some(format))
+                .collect();
+            board.save_capture_formats(formats, window, cx);
+        }));
+
+    v_flex()
+        .w_full()
+        .pb_3()
+        .child(settings_row(label, shortcut, cx))
+        .child(group)
+}
+
+fn capture_toggle(format: CaptureFormat, checked: bool, cx: &Context<'_, RopyBoard>) -> Toggle {
+    let (toggle, label, icon) = match format {
+        CaptureFormat::Text => (
+            Toggle::new("capture-text-toggle"),
+            t!("settings_capture_text"),
+            Icon::new(ExtraIcon::FilterText),
+        ),
+        CaptureFormat::RichText => (
+            Toggle::new("capture-rich-text-toggle").tooltip(t!("settings_capture_rich_text_info")),
+            t!("settings_capture_rich_text"),
+            Icon::new(IconName::FileText),
+        ),
+        CaptureFormat::Image => (
+            Toggle::new("capture-image-toggle"),
+            t!("settings_capture_image"),
+            Icon::new(ExtraIcon::FilterImage),
+        ),
+        CaptureFormat::Files => (
+            Toggle::new("capture-files-toggle").tooltip(t!("settings_capture_files_info")),
+            t!("settings_capture_files"),
+            Icon::new(ExtraIcon::FilterFiles),
+        ),
+    };
+    let primary = cx.theme().primary;
+    toggle
+        .checked(checked)
+        .relative()
+        .flex_1()
+        .min_w_16()
+        .flex_col()
+        .justify_start()
+        .h_auto()
+        .py_2p5()
+        .px_2()
+        .gap_1()
+        .rounded_lg()
+        .bg(cx.theme().tokens.background)
+        .text_color(cx.theme().muted_foreground)
+        .text_xs()
+        .text_center()
+        .icon(icon.size_5().when(checked, |icon| icon.text_color(primary)))
+        .label(label)
+        .when(checked, |toggle| {
+            toggle
+                .bg(primary.opacity(0.12))
+                .text_color(cx.theme().foreground)
+                .child(
+                    Icon::new(IconName::Check)
+                        .absolute()
+                        .top_1()
+                        .right_1()
+                        .size_3()
+                        .text_color(primary),
+                )
+        })
+}
+
 fn render_limit_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let label = t!("settings_max_storage");
     let info_label = t!("settings_max_storage_info");
@@ -417,7 +522,10 @@ fn render_limit_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl Into
                     .child(div().min_w_0().child(message.clone()))
             })
         });
-    div().id(("field", input.entity_id())).child(row)
+    div()
+        .id(("field", input.entity_id()))
+        .anchor_scroll(Some(board.settings_editor.storage_limit_anchor.clone()))
+        .child(row)
 }
 
 fn render_autostart_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {

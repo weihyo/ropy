@@ -19,7 +19,7 @@ use rust_i18n::t;
 use super::{ActivePanel, RopyBoard, filtering::ClearConfirmAction};
 use crate::{
     clipboard::{ClipboardWriteError, CopyRequest, CopyTracker},
-    config::{ConfirmMode, Settings},
+    config::{CaptureFormat, ConfirmMode, Settings},
     gui::{repository::GlobalRepository, settings::GlobalSettings},
     repository::{ClipboardRecord, ClipboardRepository},
 };
@@ -1569,6 +1569,120 @@ fn test_image_rows_only_load_the_original_when_the_thumbnail_fails(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn test_capture_formats_hide_filters_without_hiding_old_records(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut image = record(2);
+    image.content_type = crate::repository::ContentType::Image;
+    let (handle, board, _) = open_board(cx, vec![record(1), image]);
+    cx.update(|cx| {
+        cx.set_global(GlobalSettings::at_path(
+            Settings::default(),
+            Some(directory.path().join("config.toml")),
+        ));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let original_width = window.find("history-search").bounds().size.width;
+        window.click("filter-image-btn", cx);
+        assert_eq!(board.read(cx).filtered_record_len(), 1);
+        window.click("settings-button", cx);
+        window.click("capture-image-toggle", cx);
+        window.click("cancel-button", cx);
+
+        assert!(window.try_find("filter-image-btn").is_none());
+        let reduced_width = window.find("history-search").bounds().size.width;
+        assert!(reduced_width > original_width);
+        assert_eq!(board.read(cx).filtered_record_len(), 2);
+        assert!(window.find(("record", 2_u64)).visible());
+        window.press("alt-left", cx);
+        assert_eq!(window.find("filter-files-btn").checked(), Some(true));
+        window.press("alt-left", cx);
+        assert_eq!(window.find("filter-text-btn").checked(), Some(true));
+
+        window.click("settings-button", cx);
+        window.click("capture-text-only", cx);
+        window.click("cancel-button", cx);
+        for id in ["filter-text-btn", "filter-image-btn", "filter-files-btn"] {
+            assert!(window.try_find(id).is_none(), "{id}");
+        }
+        assert!(window.find("history-search").bounds().size.width > reduced_width);
+        assert!(window.find("filter-favorites-btn").visible());
+        window.press("alt-right", cx);
+        assert_eq!(board.read(cx).filtered_record_len(), 2);
+        assert!(window.find(("record", 2_u64)).visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_settings_capture_changes_reach_watcher_only_after_save(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("config.toml");
+    std::fs::create_dir(&file).unwrap();
+    let (handle, _, _) = open_board(cx, vec![]);
+    let mut settings = Settings::default();
+    settings.capture.formats = [CaptureFormat::Text, CaptureFormat::Image].into();
+    let initial = settings.capture.clone();
+    let capture = cx.update(|cx| {
+        cx.set_global(GlobalSettings::at_path(settings, Some(file.clone())));
+        GlobalSettings::watch_capture(cx)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("filter-image-btn", cx);
+        window.click("settings-button", cx);
+        for (label, checked) in [
+            (t!("settings_capture_text", locale = "en"), true),
+            (t!("settings_capture_rich_text", locale = "en"), false),
+            (t!("settings_capture_image", locale = "en"), true),
+            (t!("settings_capture_files", locale = "en"), false),
+        ] {
+            assert_eq!(
+                window.find_by_label(&label).checked(),
+                Some(checked),
+                "{label}"
+            );
+        }
+        focus_control(window, cx, "capture-image-toggle");
+        window.press("space", cx);
+        assert_eq!(window.notifications(cx).len(), 1);
+        assert_eq!(window.find("capture-image-toggle").checked(), Some(true));
+        window.click("cancel-button", cx);
+        assert_eq!(window.find("filter-image-btn").checked(), Some(true));
+        window.click("settings-button", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(*capture.lock().unwrap(), initial);
+
+    std::fs::remove_dir(file).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("capture-text-toggle", cx);
+        window.click("capture-rich-text-toggle", cx);
+        assert_eq!(window.find("capture-text-toggle").checked(), Some(false));
+        assert_eq!(
+            window.find("capture-rich-text-toggle").checked(),
+            Some(true)
+        );
+        assert_eq!(window.find("capture-image-toggle").checked(), Some(true));
+        window.click("capture-text-only", cx);
+        assert_eq!(window.find("capture-text-only").disabled(), Some(true));
+        assert_eq!(window.find("capture-text-toggle").checked(), Some(true));
+        assert_eq!(
+            window.find("capture-rich-text-toggle").checked(),
+            Some(false)
+        );
+        assert_eq!(window.find("capture-image-toggle").checked(), Some(false));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let saved = Settings::load_from_dir(directory.path()).unwrap();
+    assert_eq!(saved.capture.formats, [CaptureFormat::Text].into());
+    assert_eq!(*capture.lock().unwrap(), saved.capture);
+}
+
+#[gpui_kit::test]
 fn test_settings_keyboard_reveals_limit_and_preserves_invalid_edit(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("config.toml");
@@ -1586,6 +1700,8 @@ fn test_settings_keyboard_reveals_limit_and_preserves_invalid_edit(cx: &mut Test
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("settings-button", cx);
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
         let body = window.find("settings-content").bounds();
         assert!(
             body.bottom() <= window.viewport_size().height,
@@ -1612,6 +1728,8 @@ fn test_settings_keyboard_reveals_limit_and_preserves_invalid_edit(cx: &mut Test
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
+        // ScrollAnchor applies its offset in the next platform frame.
+        window.simulate_next_frame(cx);
         window.render_frame(cx);
         assert_eq!(window.find("max-storage-input").value(), Some("800000"));
         assert_eq!(
@@ -1740,6 +1858,7 @@ fn test_settings_storage_trim_warning_shows_only_when_lowering_limit(cx: &mut Te
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("settings-button", cx);
+        window.simulate_next_frame(cx);
         window.render_frame(cx);
         assert!(window.try_find("max-storage-trim-warning").is_none());
         focus_control(window, cx, "max-storage-input");
@@ -1767,6 +1886,7 @@ fn test_settings_storage_trim_warning_shows_only_when_lowering_limit(cx: &mut Te
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
+        window.simulate_next_frame(cx);
         window.render_frame(cx);
         let warning_text = t!("settings_storage_trim_warning", locale = "en");
         let warning = window.find("max-storage-trim-warning");

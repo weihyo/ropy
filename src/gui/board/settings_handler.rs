@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use gpui_kit::{
     Context, Window,
     component::{WindowExt, notification::Notification},
@@ -6,9 +8,9 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-use super::{RopyBoard, settings_editor};
+use super::{ContentFilter, RopyBoard, search::content_filter_cycle, settings_editor};
 use crate::{
-    config::{ConfirmMode, Settings, language_id::Language},
+    config::{CaptureFormat, ConfirmMode, Settings, language_id::Language},
     gui::settings::GlobalSettings,
 };
 
@@ -149,6 +151,25 @@ impl RopyBoard {
 
         self.set_confirm_mode(confirm_mode, window);
         Self::notify_settings_success(window, cx, t!("settings_save_success"));
+        cx.notify();
+    }
+
+    pub(crate) fn save_capture_formats(
+        &mut self,
+        formats: BTreeSet<CaptureFormat>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Err(message) = Self::persist_settings_update(cx, |settings| {
+            settings.capture.formats = formats;
+        }) {
+            Self::notify_settings_save_failed(window, cx, &message);
+            return;
+        }
+        if !content_filter_cycle(cx).contains(&self.filter_state.content_filter) {
+            self.filter_state.content_filter = ContentFilter::All;
+            self.sync_filtered_records(cx);
+        }
         cx.notify();
     }
 

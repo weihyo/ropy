@@ -18,7 +18,7 @@
 
 ## Features
 
-- Clipboard history for text, rich text, images, and file paths, with deduplication.
+- [Choose which formats to save](docs/configuration.md#clipboard-formats): plain text, rich text, images, and file paths. Ropy removes duplicates.
 - List and grid layouts with full-history search and filters.
 - Preview, pin, and favorite records.
 - Native macOS, Windows, and Linux support, with system tray integration.

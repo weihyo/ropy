@@ -1,12 +1,19 @@
 //! GPUI owns the live settings snapshot; the config module owns its format.
 
-use std::{path::PathBuf, str::FromStr};
+use std::{
+    path::PathBuf,
+    str::FromStr,
+    sync::{Arc, Mutex},
+};
 
 use gpui_kit::{App, BorrowAppContext, Global, ReadGlobal, SharedString};
 use ropy_core::config::settings::SettingsError;
 use rust_i18n::t;
 
-use crate::config::{LayoutMode, Settings, language_id::Language};
+use crate::{
+    config::{CaptureSettings, LayoutMode, Settings, language_id::Language},
+    utils::lock_or_recover,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct GlobalSettings {
@@ -30,6 +37,17 @@ impl GlobalSettings {
 
     pub(crate) fn read<R>(cx: &App, reader: impl FnOnce(&Settings) -> R) -> R {
         reader(&Self::global(cx).settings)
+    }
+
+    /// Keep the application-lifetime clipboard watcher in sync without passing GPUI to it.
+    pub(crate) fn watch_capture(cx: &mut App) -> Arc<Mutex<CaptureSettings>> {
+        let capture = Arc::new(Mutex::new(Self::read(cx, |s| s.capture.clone())));
+        let shared = capture.clone();
+        cx.observe_global::<Self>(move |cx| {
+            Self::read(cx, |s| lock_or_recover(&shared).clone_from(&s.capture));
+        })
+        .detach();
+        capture
     }
 
     pub(crate) fn themes_directory(cx: &App) -> Option<PathBuf> {

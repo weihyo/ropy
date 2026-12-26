@@ -1,5 +1,5 @@
 use gpui_kit::{
-    AppContext, Context, Entity, ScrollHandle, SharedString, Subscription, Window,
+    AppContext, Context, Entity, ScrollAnchor, ScrollHandle, SharedString, Subscription, Window,
     component::{
         IndexPath,
         input::{InputEvent, InputState},
@@ -50,6 +50,7 @@ pub(in crate::gui) struct SettingsEditor {
     pub(in crate::gui) settings_max_storage_input: Entity<InputState>,
     _subscriptions: [Subscription; 5],
     pub(in crate::gui) scroll: ScrollHandle,
+    pub(in crate::gui) storage_limit_anchor: ScrollAnchor,
     pub(in crate::gui) settings_window_opacity_slider: Entity<SliderState>,
     pub(in crate::gui) panel_state: SettingsPanelState,
     pub(in crate::gui) theme: theme::ThemeEditor,
@@ -195,12 +196,12 @@ impl SettingsEditor {
             window,
             |board, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change | InputEvent::Focus => {
-                    // Tab reveals the input, but not validation or trim feedback below it.
+                    // The Storage card can be taller than the viewport. Reveal the field and its feedback.
                     if board.storage_edit(cx).shows_feedback() {
                         board
                             .settings_editor
-                            .scroll
-                            .scroll_to_item(crate::gui::panel::settings::STORAGE_SECTION);
+                            .storage_limit_anchor
+                            .scroll_to(window, cx);
                     }
                     cx.notify();
                 }
@@ -211,6 +212,7 @@ impl SettingsEditor {
         let (settings_window_opacity_slider, opacity_subscription) =
             build_window_opacity_slider(settings.window.opacity_percent, window, cx);
 
+        let scroll = ScrollHandle::new();
         let theme = theme::ThemeEditor::new(window, cx);
         let (layout_select, layout_subscription) =
             build_layout_select(settings.layout.mode, window, cx);
@@ -230,7 +232,8 @@ impl SettingsEditor {
                 layout_subscription,
                 language_subscription,
             ],
-            scroll: ScrollHandle::new(),
+            storage_limit_anchor: ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
             settings_window_opacity_slider,
             theme,
             layout_select,
