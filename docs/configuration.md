@@ -17,9 +17,29 @@ Before editing the file outside the app, quit Ropy and keep a backup. Restart af
 - [History shortcuts](keybindings.md) explains action IDs, replacement versus disabled bindings, scope and conflict recovery. The global activation shortcut is separate.
 - [Custom themes](themes.md) explains personal theme files, appearance slots and reload/fallback behavior.
 - Set confirmation mode in Settings. `copy_to_clipboard` writes the chosen record for manual paste; `paste_immediately` waits for clipboard-write completion, dismisses the popup and sends a paste to the previous application. A failed or timed-out write keeps the popup open with an error.
+- [Choose which clipboard formats to save](#clipboard-formats), or turn them all off to pause capture.
 - Set the [history retention limit](#history-retention) to control how many ordinary records Ropy keeps. Search and filters cover all saved records, including those you haven’t scrolled to yet.
 - Update preferences control automatic checks and prerelease selection. Package-manager installations can check releases but do not self-replace; see [update behavior and recovery](releasing.md#update-behavior-and-recovery).
 - On Wayland, activation, clipboard capture and immediate paste have independent protocol requirements. Changing settings cannot add missing compositor support; see [capability limits](wayland.md#capabilities-and-limits).
+
+## Clipboard formats
+
+In **Settings → Storage → Formats to save**, select the formats you want to keep. All four are selected by default. Deselect all four to pause capture. Changes apply to new copies without restarting Ropy. They don’t change the system clipboard or delete existing records and their files.
+
+The search bar and filter shortcuts use only the enabled categories: text (plain or rich), images and files. If fewer than two categories are enabled, Ropy hides the category buttons and expands the search field. Favorites stay available. If the active category disappears, Ropy clears that filter without changing the search or favorites selection. Older records of every type remain in history.
+
+Select **Plain text only** to skip formatting files, images and thumbnails. Ropy saves the plain text the source app provides and skips copies with no plain text.
+
+If an app offers several formats, Ropy saves one of the enabled formats in this order: file paths, rich text, images, plain text. A file manager may also offer paths as plain text. Rich text entries include the plain text and its HTML or RTF formatting, even when **Plain text** isn’t selected.
+
+For the same text-only setup in `config.toml`:
+
+```toml
+[capture]
+formats = ["text"]
+```
+
+The other values are `"rich_text"`, `"image"` and `"files"`. Use `formats = []` to pause capture. You can still search and copy existing records.
 
 ## History retention
 
@@ -39,7 +59,7 @@ Startup does not rewrite the file. The next successful settings save writes the 
 
 ## Recovery after a load error
 
-If the configuration cannot be read or parsed, Ropy uses protected recovery defaults and shows a persistent alert. Saving, configurable history shortcuts and automatic history cleanup are paused. You can still browse and search every readable record. Ropy does not overwrite the broken file with defaults.
+If the configuration cannot be read or parsed, Ropy uses protected recovery defaults and shows a persistent alert. Ropy pauses clipboard capture, settings saves, configurable history shortcuts and automatic history cleanup. You can still browse and search every readable record. Ropy does not overwrite the broken file with defaults.
 
 1. Keep a copy of the original file and note the reported error. Quit Ropy before repairs.
 2. Repair the TOML, value types or file permissions at the path above. For shortcut-specific errors, follow [Configuration errors](keybindings.md#configuration-errors); a valid TOML file with an invalid shortcut catalog has a separate recovery path.

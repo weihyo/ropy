@@ -11,7 +11,7 @@ pub(crate) const QUICK_SELECT_COUNT: usize = 5;
 use crate::{
     config::LayoutMode,
     gui::{
-        board::{ActivePanel, RopyBoard, search::next_content_filter},
+        board::{ActivePanel, RopyBoard},
         panel::settings,
     },
 };
@@ -258,10 +258,7 @@ impl RopyBoard {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let next = next_content_filter(self.filter_state.content_filter, true);
-        self.filter_state.content_filter = next;
-        self.sync_filtered_records_and_reveal(cx);
-        cx.notify();
+        self.cycle_content_filter(true, cx);
     }
 
     pub(crate) fn on_cycle_filter_prev(
@@ -270,10 +267,7 @@ impl RopyBoard {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let next = next_content_filter(self.filter_state.content_filter, false);
-        self.filter_state.content_filter = next;
-        self.sync_filtered_records_and_reveal(cx);
-        cx.notify();
+        self.cycle_content_filter(false, cx);
     }
 
     pub(crate) fn on_toggle_favorites_filter(

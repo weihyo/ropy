@@ -1,6 +1,6 @@
 use std::{
     cfg_select,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Write as _,
     path::{Path, PathBuf},
 };
@@ -52,6 +52,8 @@ pub struct Settings {
     pub hotkey: HotkeySettings,
     /// Application shortcut overrides; key syntax and action names are validated by the GUI.
     pub keybindings: KeybindingSettings,
+    /// Formats to save from new clipboard changes.
+    pub capture: CaptureSettings,
     /// Ordinary history retention.
     pub storage: StorageSettings,
     /// Bundled theme used when system appearance following is disabled.
@@ -93,6 +95,10 @@ impl Settings {
     #[must_use]
     pub fn recovery_defaults() -> Self {
         Self {
+            // Never re-enable excluded formats when the user's choices are unreadable.
+            capture: CaptureSettings {
+                formats: BTreeSet::new(),
+            },
             recovery_required: true,
             ..Self::default()
         }
@@ -341,6 +347,45 @@ impl Default for HotkeySettings {
     }
 }
 
+/// Representations that Ropy can save from a clipboard change.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureFormat {
+    /// Plain text without formatting.
+    Text,
+    /// Plain text accompanied by HTML or RTF.
+    RichText,
+    /// An image and its thumbnail.
+    Image,
+    /// A list of local file paths.
+    Files,
+}
+
+impl CaptureFormat {
+    /// Supported formats in settings display order.
+    #[must_use]
+    pub const fn all() -> [Self; 4] {
+        [Self::Text, Self::RichText, Self::Image, Self::Files]
+    }
+}
+
+/// Formats enabled for new history entries.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CaptureSettings {
+    /// Omit to enable all formats. An empty set pauses capture.
+    pub formats: BTreeSet<CaptureFormat>,
+}
+
+impl Default for CaptureSettings {
+    fn default() -> Self {
+        Self {
+            formats: CaptureFormat::all().into(),
+        }
+    }
+}
+
 /// Retention policy for ordinary (neither pinned nor favorite) records.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(try_from = "StoredLimits", into = "StoredLimits")]
@@ -550,6 +595,23 @@ mod tests {
         assert_eq!(settings.appearance.dark_theme.code(), "ropy-dark");
     }
 
+    #[rstest]
+    #[case("[storage]\nmax_storage_records = 250", &[
+        CaptureFormat::Text, CaptureFormat::RichText, CaptureFormat::Image, CaptureFormat::Files
+    ])]
+    #[case("[capture]\nformats = [\"text\"]", &[CaptureFormat::Text])]
+    #[case("[capture]\nformats = []", &[])]
+    fn test_settings_capture_formats_survive_save(
+        #[case] config: &str,
+        #[case] expected: &[CaptureFormat],
+    ) {
+        let settings = Settings::from_config_content(config).unwrap();
+        assert_eq!(settings.capture.formats, expected.iter().copied().collect());
+        let saved = toml::to_string(&settings).unwrap();
+        let loaded = Settings::from_config_content(&saved).unwrap();
+        assert_eq!(loaded.capture, settings.capture);
+    }
+
     #[test]
     fn test_settings_recovery_after_invalid_load_blocks_save_and_preserves_file() {
         let directory = tempfile::tempdir().expect("tempdir");
@@ -566,6 +628,7 @@ mod tests {
             original
         );
         assert!(settings.is_recovery_required());
+        assert!(settings.capture.formats.is_empty());
 
         std::fs::write(&path, "[storage]\nmax_storage_records = 175").expect("repair config");
         let loaded = Settings::load_from_dir(directory.path()).expect("reload config");

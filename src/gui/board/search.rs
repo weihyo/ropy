@@ -1,5 +1,5 @@
 use gpui_kit::{
-    Context, Focusable, Window,
+    App, Context, Focusable, Window,
     component::{
         ActiveTheme, Icon, IconName, Sizable, ThemeStyled,
         button::{Button, ButtonVariants},
@@ -12,33 +12,56 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use super::RopyBoard;
-use crate::gui::icons::ExtraIcon;
+use crate::{
+    config::{CaptureFormat, CaptureSettings},
+    gui::{icons::ExtraIcon, settings::GlobalSettings},
+};
 pub(crate) use ropy_core::search::{ContentFilter, SearchOptions, filter_records_by_query};
 
-/// Cycle to the adjacent `ContentFilter` in display order.
-///
-/// Order matches the filter buttons in the search bar header: `All → Text →
-/// Image → Files → All`. `forward = true` advances; `false` walks backward.
-pub(crate) const fn next_content_filter(current: ContentFilter, forward: bool) -> ContentFilter {
-    const CYCLE: [ContentFilter; 4] = [
-        ContentFilter::All,
-        ContentFilter::Text,
-        ContentFilter::Image,
-        ContentFilter::Files,
-    ];
-    let len = CYCLE.len();
-    let index = match current {
-        ContentFilter::All => 0,
-        ContentFilter::Text => 1,
-        ContentFilter::Image => 2,
-        ContentFilter::Files => 3,
+/// All always includes old records, even for formats no longer captured.
+/// Plain and rich text share a button. A single category needs no selector.
+fn filter_cycle(capture: &CaptureSettings) -> &'static [ContentFilter] {
+    use ContentFilter::{All, Files, Image, Text};
+
+    let formats = &capture.formats;
+    let text = formats.contains(&CaptureFormat::Text) || formats.contains(&CaptureFormat::RichText);
+    let image = formats.contains(&CaptureFormat::Image);
+    let files = formats.contains(&CaptureFormat::Files);
+    match (text, image, files) {
+        (true, true, true) => &[All, Text, Image, Files],
+        (true, true, false) => &[All, Text, Image],
+        (true, false, true) => &[All, Text, Files],
+        (false, true, true) => &[All, Image, Files],
+        _ => &[All],
+    }
+}
+
+pub(super) fn content_filter_cycle(cx: &App) -> &'static [ContentFilter] {
+    GlobalSettings::read(cx, |settings| filter_cycle(&settings.capture))
+}
+
+fn next_content_filter(
+    cycle: &[ContentFilter],
+    current: ContentFilter,
+    forward: bool,
+) -> ContentFilter {
+    let Some(index) = cycle.iter().position(|&item| item == current) else {
+        return ContentFilter::All;
     };
-    let next = if forward {
-        (index + 1) % len
-    } else {
-        (index + len - 1) % len
-    };
-    CYCLE[next]
+    let step = if forward { 1 } else { cycle.len() - 1 };
+    cycle[(index + step) % cycle.len()]
+}
+
+impl RopyBoard {
+    pub(super) fn cycle_content_filter(&mut self, forward: bool, cx: &mut Context<'_, Self>) {
+        let current = self.filter_state.content_filter;
+        let next = next_content_filter(content_filter_cycle(cx), current, forward);
+        if next != current {
+            self.filter_state.content_filter = next;
+            self.sync_filtered_records_and_reveal(cx);
+            cx.notify();
+        }
+    }
 }
 
 fn create_case_sensitive_button(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> Button {
@@ -107,7 +130,7 @@ fn render_search_field(
         )
 }
 
-fn search_capsule(cx: &gpui_kit::App) -> gpui_kit::Div {
+fn search_capsule(cx: &App) -> gpui_kit::Div {
     h_flex()
         .bg(cx.theme().tokens.secondary)
         .border_1()
@@ -122,7 +145,7 @@ fn filter_button(
     icon: Icon,
     selected: bool,
     label: impl Into<gpui_kit::SharedString>,
-    cx: &gpui_kit::App,
+    cx: &App,
 ) -> Button {
     let label = label.into();
     Button::new(id)
@@ -138,41 +161,45 @@ fn filter_button(
         })
 }
 
-fn render_filter_buttons(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
-    let content_filter = |filter, id, icon, label| {
-        filter_button(
-            id,
-            icon,
-            board.filter_state.content_filter == filter,
-            label,
-            cx,
+fn render_filter_buttons(
+    board: &RopyBoard,
+    cx: &Context<'_, RopyBoard>,
+) -> Option<impl IntoElement> {
+    let cycle = content_filter_cycle(cx);
+    if cycle.len() == 1 {
+        return None;
+    }
+    let buttons = cycle.iter().filter_map(|&filter| {
+        let (id, icon, label) = match filter {
+            ContentFilter::All => return None,
+            ContentFilter::Text => ("filter-text-btn", ExtraIcon::FilterText, t!("filter_text")),
+            ContentFilter::Image => (
+                "filter-image-btn",
+                ExtraIcon::FilterImage,
+                t!("filter_image"),
+            ),
+            ContentFilter::Files => (
+                "filter-files-btn",
+                ExtraIcon::FilterFiles,
+                t!("filter_files"),
+            ),
+        };
+        let selected = board.filter_state.content_filter == filter;
+        Some(
+            filter_button(id, Icon::new(icon), selected, label, cx).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.toggle_content_filter(filter);
+                    this.sync_filtered_records_and_reveal(cx);
+                    cx.notify();
+                },
+            )),
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.toggle_content_filter(filter);
-            this.sync_filtered_records_and_reveal(cx);
-            cx.notify();
-        }))
-    };
-    search_capsule(cx)
-        .key_context("RopyCommand")
-        .child(content_filter(
-            ContentFilter::Text,
-            "filter-text-btn",
-            Icon::new(ExtraIcon::FilterText),
-            t!("filter_text"),
-        ))
-        .child(content_filter(
-            ContentFilter::Image,
-            "filter-image-btn",
-            Icon::new(ExtraIcon::FilterImage),
-            t!("filter_image"),
-        ))
-        .child(content_filter(
-            ContentFilter::Files,
-            "filter-files-btn",
-            Icon::new(ExtraIcon::FilterFiles),
-            t!("filter_files"),
-        ))
+    });
+    Some(
+        search_capsule(cx)
+            .key_context("RopyCommand")
+            .children(buttons),
+    )
 }
 
 fn render_favorites_button(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
@@ -208,7 +235,7 @@ pub(super) fn render_search_input(
         .mb_4()
         .gap_2()
         .child(render_search_field(board, window, cx))
-        .child(render_filter_buttons(board, cx))
+        .children(render_filter_buttons(board, cx))
         .child(render_favorites_button(board, cx))
 }
 
@@ -217,42 +244,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn next_content_filter_cycles_forward() {
-        assert_eq!(
-            next_content_filter(ContentFilter::All, true),
-            ContentFilter::Text
-        );
-        assert_eq!(
-            next_content_filter(ContentFilter::Text, true),
-            ContentFilter::Image
-        );
-        assert_eq!(
-            next_content_filter(ContentFilter::Image, true),
-            ContentFilter::Files
-        );
-        assert_eq!(
-            next_content_filter(ContentFilter::Files, true),
-            ContentFilter::All
-        );
-    }
+    fn test_content_filters_follow_capture_categories_in_both_directions() {
+        use ContentFilter::{All, Files, Image, Text};
 
-    #[test]
-    fn next_content_filter_cycles_backward() {
-        assert_eq!(
-            next_content_filter(ContentFilter::All, false),
-            ContentFilter::Files
-        );
-        assert_eq!(
-            next_content_filter(ContentFilter::Files, false),
-            ContentFilter::Image
-        );
-        assert_eq!(
-            next_content_filter(ContentFilter::Image, false),
-            ContentFilter::Text
-        );
-        assert_eq!(
-            next_content_filter(ContentFilter::Text, false),
-            ContentFilter::All
-        );
+        let mut capture = CaptureSettings::default();
+        let all = filter_cycle(&capture);
+        assert_eq!(all, [All, Text, Image, Files]);
+        for (current, next) in [(All, Text), (Text, Image), (Image, Files), (Files, All)] {
+            assert_eq!(next_content_filter(all, current, true), next);
+            assert_eq!(next_content_filter(all, next, false), current);
+        }
+
+        capture.formats.remove(&CaptureFormat::Text);
+        assert_eq!(filter_cycle(&capture), all);
+        capture.formats.remove(&CaptureFormat::RichText);
+        assert_eq!(filter_cycle(&capture), [All, Image, Files]);
+        capture.formats = [CaptureFormat::Text, CaptureFormat::RichText].into();
+        assert_eq!(filter_cycle(&capture), [All]);
+        capture.formats.clear();
+        assert_eq!(filter_cycle(&capture), [All]);
     }
 }

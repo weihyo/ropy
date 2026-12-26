@@ -146,7 +146,7 @@ fn sync_autostart_on_launch(autostart_enabled: bool) {
 }
 
 fn start_clipboard_monitor(
-    cx: &App,
+    cx: &mut App,
     images_dir: PathBuf,
     backend: ClipboardBackend,
     last_copy: Arc<Mutex<CopyTracker>>,
@@ -158,6 +158,7 @@ fn start_clipboard_monitor(
         clipboard_tx,
         last_copy,
         backend,
+        GlobalSettings::watch_capture(cx),
     );
     cx.background_spawn(encode).detach();
     if let Err(error) = std::thread::Builder::new()

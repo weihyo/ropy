@@ -8,6 +8,14 @@ All notable changes to this project will be documented in this file.
 
 - Building Ropy from source now requires Rust 1.101 or later.
 
+### Notable changes
+
+- Pause clipboard capture if Ropy can’t load your settings, so it won’t save formats you may have excluded.
+
+### New features
+
+- Choose which clipboard formats Ropy saves under Settings → Storage. Select **Plain text only** with one click or deselect all formats to pause capture. The search bar hides unused category filters without removing existing records.
+
 ## [0.8.1] - 2026-12-23
 
 ### Breaking changes

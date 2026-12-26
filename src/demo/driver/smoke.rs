@@ -185,12 +185,14 @@ impl<F: FnMut(&str) -> String> Driver<F> {
         self.send("click id:layout-select");
         self.send("key down enter");
         assert_ne!(self.find("id:layout-select")["value"], layout);
-        self.send("scroll id:settings-content 0 -40 line");
-        self.find("id:max-storage-input");
+        self.send("scroll id:settings-content 0 -12 line");
+        self.find("id:space-preview-toggle");
         for enabled in [false, true] {
             self.send("click id:space-preview-toggle");
             assert_eq!(self.find("id:space-preview-toggle")["checked"], enabled);
         }
+        self.send("scroll id:settings-content 0 -40 line");
+        self.find("id:max-storage-input");
         self.check_storage_limits(capture);
         self.send("click id:cancel-button");
         self.find("id:records-grid-scroll");

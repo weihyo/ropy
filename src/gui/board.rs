@@ -284,7 +284,7 @@ impl RopyBoard {
 
     pub(crate) fn open_settings_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.active_panel == ActivePanel::ClipboardList {
-            self.settings_editor.scroll = ScrollHandle::new();
+            self.settings_editor.scroll.set_offset(Point::default());
         }
         self.set_active_panel(ActivePanel::Settings, window, cx);
         self.schedule_settings_opacity_slider_reveal(window, cx);
