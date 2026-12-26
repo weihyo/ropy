@@ -1,6 +1,6 @@
 # Development
 
-Use this guide to prepare a source checkout and run local commands. For patch submission, follow [contribution-flow](../.agents/skills/contribution-flow/SKILL.md); for test selection and CI, see [Testing](testing.md). Commands below run from the repository root.
+Use this guide to prepare a source checkout and run local commands. For patch submission, follow [contribute](../.agents/skills/contribute/SKILL.md); for test selection and CI, see [Testing](testing.md). Commands below run from the repository root.
 
 ## Prerequisites
 

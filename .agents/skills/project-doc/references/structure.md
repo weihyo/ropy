@@ -5,7 +5,7 @@ Ropy 的页面归属和入口以[文档索引](../../../../docs/README.md)为准
 ## Ropy 的维护边界
 
 - README 帮助用户判断平台是否适用、安装和开始使用；开发工具与命令由 `docs/development.md` 拥有，不在两个 README 复制。
-- `CONTRIBUTING.md` 及其中文入口说明如何贡献资源和找到流程；Issue、分支、提交和 PR 命令由 contribution-flow 拥有，发布顺序由 `docs/releasing.md` 拥有。
+- `CONTRIBUTING.md` 及其中文入口说明如何贡献资源和找到流程；Issue、分支、提交和 PR 命令由 contribute 拥有，发布顺序由 `docs/releasing.md` 拥有。
 - 配置路径、编辑注意事项与加载失败恢复由 `docs/configuration.md` 拥有；快捷键和主题指南只维护各自的操作、覆盖、错误与回退契约。
 - 架构说明维护跨模块职责与一致性边界。测试指南串联检查与证据，不能复制完整实现或把历史测试数量当作当前基线。
 - `docs/benchmarks/` 保存历史证据，不是待办目录。正文说明测量边界和来源提交，生成结果不手改；新的设计状态不回写到旧测量值中。

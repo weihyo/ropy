@@ -6,7 +6,7 @@
 
 ## 准备修改
 
-1. 先读 [Ropy 贡献规则](AGENTS.md#contributions)，再按 [contribution-flow](.agents/skills/contribution-flow/SKILL.md) 执行 Issue → 分支 → PR → Rebase Merge 流程。使用对应的 [Issue 表单](.github/ISSUE_TEMPLATE/)，提交 PR 时必须填写 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md)。
+1. 先读 [Ropy 贡献规则](AGENTS.md#contributions)，再按 [contribute](.agents/skills/contribute/SKILL.md) 操作。改动明确时，直接在分支上实现并按[模板](.github/PULL_REQUEST_TEMPLATE.md)提交 PR，无需先建 Issue。已有相关 Issue 时，在 PR 正文中关联。
 2. 按[开发指南](docs/development.md)准备工具链和原生依赖。代码规范见 [AGENTS.md](AGENTS.md)，模块边界见[架构](docs/architecture.md)。
 3. 按[测试指南](docs/testing.md)选择测试。代码、检查、模板、配置和资源改动执行 `./scripts/precheck.sh`；仅修改 Markdown 和 agent 说明时执行 `./scripts/precheck.sh --check --light`。单独的资源检查不能替代所选门禁。
 
@@ -36,4 +36,4 @@
 
 维护者按照[发布流程](docs/releasing.md#protected-release-sequence)准备版本和发布，按照[发布包验收](docs/release-acceptance.md)记录精确制品的 GUI 证据。整理文档或创建 PR 不代表获准发布或合并。
 
-报告缺陷或功能建议时，选择对应的 [Issue 模板](https://github.com/weihyo/ropy/issues/new/choose)，提供平台、版本、复现步骤和相关日志，不附带个人剪贴板内容。
+如果需要记录待处理的问题或讨论方案，先查找已有报告，再按需填写 [Issue 表单](https://github.com/weihyo/ropy/issues/new/choose)。报告缺陷时提供平台、版本、复现步骤和相关日志，不附带个人剪贴板内容。
