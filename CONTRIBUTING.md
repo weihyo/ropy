@@ -9,6 +9,7 @@ Use this guide to contribute code, bundled themes, translations or documentation
 1. Read [Ropy’s contribution policy](AGENTS.md#contributions) and follow [contribute](.agents/skills/contribute/SKILL.md). If you know what to change, work on a branch and submit a PR using the [template](.github/PULL_REQUEST_TEMPLATE.md). No Issue is required. Link any existing Issue in the PR description.
 2. Prepare the toolchain and native dependencies with [Development](docs/development.md). Read [AGENTS.md](AGENTS.md) for coding conventions and [Architecture](docs/architecture.md) for module boundaries.
 3. Choose tests using [Testing](docs/testing.md). Run `./scripts/precheck.sh` for code, checks, templates, configuration and assets, or `./scripts/precheck.sh --check --light` when only Markdown and agent instructions change. A single resource check does not replace the selected gate.
+4. Check the [CI plan](docs/testing.md#reproduce-a-ci-job) separately. The local light check applies to more files than the Linux-only CI plan. For example, an edit to `README.md` still needs all three desktop builds.
 
 ## Add a bundled theme
 

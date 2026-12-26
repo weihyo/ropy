@@ -9,6 +9,7 @@
 1. 先读 [Ropy 贡献规则](AGENTS.md#contributions)，再按 [contribute](.agents/skills/contribute/SKILL.md) 操作。改动明确时，直接在分支上实现并按[模板](.github/PULL_REQUEST_TEMPLATE.md)提交 PR，无需先建 Issue。已有相关 Issue 时，在 PR 正文中关联。
 2. 按[开发指南](docs/development.md)准备工具链和原生依赖。代码规范见 [AGENTS.md](AGENTS.md)，模块边界见[架构](docs/architecture.md)。
 3. 按[测试指南](docs/testing.md)选择测试。代码、检查、模板、配置和资源改动执行 `./scripts/precheck.sh`；仅修改 Markdown 和 agent 说明时执行 `./scripts/precheck.sh --check --light`。单独的资源检查不能替代所选门禁。
+4. 另行核对 [CI 计划](docs/testing.md#reproduce-a-ci-job)。本地轻量检查的适用范围比仅运行 Linux 的 CI 计划更广。例如，只改 `README.md` 仍须通过三个平台的桌面构建。
 
 ## 添加内置主题
 
