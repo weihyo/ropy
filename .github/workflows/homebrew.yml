@@ -33,7 +33,7 @@ jobs:
     outputs:
       casks: ${{ steps.channels.outputs.casks }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -63,7 +63,7 @@ jobs:
       max-parallel: 1
       matrix:
         include: ${{ fromJSON(needs.resolve.outputs.casks) }}
-    uses: weihyo/homebrew-tap/.github/workflows/homebrew-publish.yml@v1 # arbitre ignore=unpinned-uses
+    uses: weihyo/homebrew-tap/.github/workflows/homebrew-publish.yml@v1
     with:
       project: ${{ matrix.project }}
       ropy-tag: ${{ matrix.tag }}
