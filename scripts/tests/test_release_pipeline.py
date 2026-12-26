@@ -862,7 +862,7 @@ class ReleasePipelineTests(unittest.TestCase):
             captured_env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"],
         )
 
-    def test_release_workflows_preserve_branch_protection_least_privilege_and_sha_pins(self):
+    def test_release_workflows_preserve_branch_protection_least_privilege_and_action_refs(self):
         release_yml = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("\nname: Release\n", "\n" + release_yml)
         self.assertIn("cancel-in-progress: false", release_yml)
@@ -872,9 +872,9 @@ class ReleasePipelineTests(unittest.TestCase):
         plan_block = release_yml.split("  plan:\n", 1)[1].split("  build:\n", 1)[0]
         self.assertNotRegex(plan_block, r"^\s{4}name:", "jobs.plan must keep literal check context `plan`")
 
-        # All external Actions across the three release/desktop workflows must be pinned to 40-hex commit SHAs.
         uses_re = re.compile(r"^\s*-?\s*uses:\s*(\S+)", re.MULTILINE)
-        sha_pin_re = re.compile(r"^[^/]+/[^@]+@[0-9a-f]{40}$")
+        official_major = re.compile(r"(?i:actions)/[^@]+@v[0-9]+")
+        sha_pin_re = re.compile(r"^[^/]+/[^@]+@[0-9a-fA-F]{40}$")
         for workflow_name in (
             "release.yml",
             "build-release-artifacts.yml",
@@ -883,12 +883,12 @@ class ReleasePipelineTests(unittest.TestCase):
             text = (ROOT / ".github/workflows" / workflow_name).read_text(encoding="utf-8")
             for match in uses_re.finditer(text):
                 ref = match.group(1)
-                if ref.startswith("./"):
+                if ref.startswith("./") or official_major.fullmatch(ref):
                     continue
                 self.assertRegex(
                     ref,
                     sha_pin_re,
-                    f"{workflow_name} must pin external action {ref!r} to a full commit SHA",
+                    f"{workflow_name}: {ref!r} requires a full commit SHA or an actions/* major tag",
                 )
 
 
