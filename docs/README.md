@@ -18,7 +18,7 @@ Start with the [English README](../README.md) or [Chinese README](../README.zh-C
 | Task | Guide |
 | --- | --- |
 | Set up a checkout and run development commands | [Development](development.md) |
-| Contribute code, themes, translations or documentation, and follow the Issue, branch, commit and PR procedure | [Contributing](../CONTRIBUTING.md) / [Contributing in Chinese](../CONTRIBUTING.zh-CN.md) |
+| Contribute code, themes, translations or documentation, or report a problem | [Contributing](../CONTRIBUTING.md) / [Contributing in Chinese](../CONTRIBUTING.zh-CN.md) |
 | Understand package boundaries, persistence and background tasks | [Architecture](architecture.md) |
 | Evaluate search snippets, storage controls and paste failure handling | [Clipboard history proposal](history-improvements.md) |
 | Review automatic history paging, full-history search and migration to a single retention limit | [History pagination design](history-pagination.md) |

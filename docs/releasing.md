@@ -113,13 +113,13 @@ Read the protection endpoint back to confirm the result. It requires a PR withou
 
 ## Protected release sequence
 
-Prepare the version and changelog on a branch and merge them through a PR before pushing a version tag. Review `## Unreleased` in [CHANGELOG.md](../CHANGELOG.md) against the previous release tag so all user-visible changes are present and follow [the changelog rules](../.agents/skills/contribution-flow/references/changelog.md). With cargo-release, use its preparation-only options:
+Prepare the version and changelog on a branch and merge them through a PR before pushing a version tag. Review `## Unreleased` in [CHANGELOG.md](../CHANGELOG.md) against the previous release tag so all user-visible changes are present and follow [the changelog rules](../.agents/skills/contribute/references/changelog.md). With cargo-release, use its preparation-only options:
 
 ```sh
 scripts/update_version.sh <version> --execute --no-tag --no-push
 ```
 
-Use `scripts/update_version.sh patch` for a dry-run patch bump. Explicit versions, including prereleases such as `0.6.0-beta`, are accepted; preparation updates the version, promotes `## Unreleased` into `## [<version>] - <date>` (keeping `## Unreleased` at the top), runs checks and creates a local commit. Review the generated diff and follow [contribution-flow](../.agents/skills/contribution-flow/SKILL.md) for the PR and explicit merge authorization.
+Use `scripts/update_version.sh patch` for a dry-run patch bump. Explicit versions, including prereleases such as `0.6.0-beta`, are accepted; preparation updates the version, promotes `## Unreleased` into `## [<version>] - <date>` (keeping `## Unreleased` at the top), runs checks and creates a local commit. Review the generated diff and follow [contribute](../.agents/skills/contribute/SKILL.md) for the PR and explicit merge authorization.
 
 After the preparation PR merges, wait for main CI to succeed. Tag the merged commit (not the pre-rebase branch commit) with `v<version>`, for example `v1.2.3` or `v1.2.3-rc.1`. Keep the full tag in update manifests and download URLs. Use the bare version in Cargo, the macOS bundle and the changelog. `plan` checks `scripts/check/check_release_ci.py` before starting the five native builds, and `publish` re-verifies it before creating or publishing the draft release. The gate queries `ci.yml` push runs on `main` for that exact SHA and accepts only the latest run when completed successfully. Missing, running, cancelled, skipped or failed runs block publication. API errors also fail closed. Once CI succeeds, retry the failed Release jobs; do not move an existing published tag.
 

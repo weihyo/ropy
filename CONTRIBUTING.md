@@ -6,7 +6,7 @@ Use this guide to contribute code, bundled themes, translations or documentation
 
 ## Prepare a change
 
-1. Read [Ropy’s contribution policy](AGENTS.md#contributions) and follow [contribution-flow](.agents/skills/contribution-flow/SKILL.md) for the Issue → Branch → PR → Rebase Merge workflow. Use the matching [Issue form](.github/ISSUE_TEMPLATE/) and complete the required [PR template](.github/PULL_REQUEST_TEMPLATE.md).
+1. Read [Ropy’s contribution policy](AGENTS.md#contributions) and follow [contribute](.agents/skills/contribute/SKILL.md). If you know what to change, work on a branch and submit a PR using the [template](.github/PULL_REQUEST_TEMPLATE.md). No Issue is required. Link any existing Issue in the PR description.
 2. Prepare the toolchain and native dependencies with [Development](docs/development.md). Read [AGENTS.md](AGENTS.md) for coding conventions and [Architecture](docs/architecture.md) for module boundaries.
 3. Choose tests using [Testing](docs/testing.md). Run `./scripts/precheck.sh` for code, checks, templates, configuration and assets, or `./scripts/precheck.sh --check --light` when only Markdown and agent instructions change. A single resource check does not replace the selected gate.
 
@@ -36,4 +36,4 @@ Read [project-doc](.agents/skills/project-doc/SKILL.md) before writing or reorga
 
 Maintainers use [Release workflow maintenance](docs/releasing.md#protected-release-sequence) for version preparation and publishing, and [Release package acceptance](docs/release-acceptance.md) for exact-artifact GUI evidence. Preparing documentation or a PR does not authorize publishing or merging.
 
-Report bugs and feature suggestions through the matching [Issue template](https://github.com/weihyo/ropy/issues/new/choose). Include the platform, version, reproduction steps and relevant logs without personal clipboard content.
+To track a problem for later work or discuss a proposal, check for an existing report before opening an [Issue](https://github.com/weihyo/ropy/issues/new/choose). For bugs, include the platform, version, reproduction steps and relevant logs without personal clipboard content.

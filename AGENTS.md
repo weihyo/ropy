@@ -16,11 +16,11 @@
 
 ## Contributions
 
-Before starting any change intended for commit, read [contribution-flow](.agents/skills/contribution-flow/SKILL.md). This applies to humans and agents. Keep the [pinned copy](.agents/contribution-flow.lock.json) unchanged between upgrades. Put Ropy policy here and keep the [English](CONTRIBUTING.md) and [Chinese](CONTRIBUTING.zh-CN.md) guides aligned.
+Before starting any change intended for commit, read [contribute](.agents/skills/contribute/SKILL.md). This applies to humans and agents. Keep the [pinned copy](.agents/contribute.lock.json) unchanged between upgrades. Put Ropy policy here and keep the [English](CONTRIBUTING.md) and [Chinese](CONTRIBUTING.zh-CN.md) guides aligned.
 
-- Target `main` by default. Write Issues, commits and PRs in English. Open or reuse an Issue using the matching [form](.github/ISSUE_TEMPLATE/) before branching. Use `Refs #<issue>` in the commit and `Closes #<issue>` in the mandatory [PR template](.github/PULL_REQUEST_TEMPLATE.md). Skip the Issue only at the user's explicit request and record that exception in the PR.
+- Write Issues and PRs in English. Use the matching [form](.github/ISSUE_TEMPLATE/) for new Issues and complete the [PR template](.github/PULL_REQUEST_TEMPLATE.md) for every PR.
 - Follow [Precheck and CI](docs/testing.md#precheck-and-ci). Only changes limited to Markdown and agent instructions qualify for the light gate. Code, checks, templates, configuration and assets require the full precheck.
-- Compare the desktop UI, shortcuts, tray, preview window, bundled themes, translations, CLI flags, configuration and storage migrations, and auto-updater behavior with the latest release tag. Record significant user-visible changes in [the changelog](CHANGELOG.md) in the same PR using the [changelog rules](.agents/skills/contribution-flow/references/changelog.md).
+- Compare the desktop UI, shortcuts, tray, preview window, bundled themes, translations, CLI flags, configuration and storage migrations, and auto-updater behavior with the latest release tag. Record significant user-visible changes in [the changelog](CHANGELOG.md) in the same PR using the [changelog rules](.agents/skills/contribute/references/changelog.md).
 - Before rebase merge, require the latest PR head to be up to date with the target and pass [the required checks](docs/releasing.md#main-branch-protection): `Precheck (fmt + clippy + test + i18n/icons/themes)`, Release `plan` and any other required aggregate checks. A local light check does not waive CI.
 
 ## Project Documentation

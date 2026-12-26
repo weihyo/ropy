@@ -5,7 +5,7 @@ description: 编写、重构、审查或迁移 Ropy 的项目文档，包括用�
 
 # Ropy 文档
 
-先帮助读者判断是否适用，再完成任务，最后按需理解设计。遵守仓库 [AGENTS.md](../../../AGENTS.md) 和 [contribution-flow](../contribution-flow/SKILL.md)；本技能不替代授权、协作、检查或发布要求。
+先帮助读者判断是否适用，再完成任务，最后按需理解设计。遵守仓库 [AGENTS.md](../../../AGENTS.md) 和 [contribute](../contribute/SKILL.md)；本技能不替代授权、协作、检查或发布要求。
 
 ## 项目约定
 
@@ -15,8 +15,8 @@ description: 编写、重构、审查或迁移 Ropy 的项目文档，包括用�
 - 状态约定：稳定指南描述当前源码；设计与历史证据在开头标明状态、日期或来源提交，区分拟议、已接受、已实现和被替代。历史测试通过不等于当前版本或所有桌面已验收；未测平台、重建制品与强化后的断言必须单独说明。
 - 命名：普通文档使用简短、描述任务的小写 `kebab-case.md`，不使用全大写、下划线或只为单页增加目录。保留约定入口 `README.md`、`CONTRIBUTING.md`、`AGENTS.md`、`CHANGELOG.md`，中文入口使用根目录 `README.zh-CN.md` 和 `CONTRIBUTING.zh-CN.md`。技能的 `SKILL.md`、GitHub 模板和生成测量文件沿用各自格式。重命名时同步所有入站链接、资源和脚本引用。
 - 格式：沿用 GitHub Markdown，普通段落与列表正文不按列宽硬换行；不新增 frontmatter 体系或手写页内目录。现有 README 展示 HTML、技能 YAML 元数据和生成文件格式保留。相对链接以页面目录为基准，命令默认从仓库根目录运行，其他执行目录须写明。
-- 生成与上游：`CHANGELOG.md` 的 `## Unreleased` 条目按 [contribution-flow](../contribution-flow/SKILL.md) 人工维护，发布时由 `scripts/release_prepare.sh` 转为对应版本小节；基准 Markdown/JSON 由 `make bench-record` 记录，不手改测量值、提交或环境。两个官方 GPUI skill 必须保持原样，约束见 [ropy-gpui](../ropy-gpui/SKILL.md)；`python3 scripts/check/check_agent_skills.py` 在轻量阶段校验目录摘要与版本记录。发布矩阵与流水线由 `release-targets.toml` 和 `scripts/release.py` 维护，按[发布指南](../../../docs/releasing.md) 校验。
-- 检查：在仓库根目录执行 `git diff --check`，并核对链接、锚点、资源与命令；`python3 scripts/check/check_markdown.py` 校验仓库 Markdown 的相对链接与标题锚点（跳过两个官方 GPUI 快照），不判断正文语义或外部链接。仓库无文档站构建。提交前门禁选择按 [contribution-flow](../contribution-flow/SKILL.md) 与[测试指南](../../../docs/testing.md#precheck-and-ci)执行。准备环境见[开发指南](../../../docs/development.md)，选择证据见[核验与审查](references/verification.md)。
+- 生成与上游：`CHANGELOG.md` 的 `## Unreleased` 条目按 [变更日志规则](../contribute/references/changelog.md) 人工维护，发布时由 `scripts/release_prepare.sh` 转为对应版本小节；基准 Markdown/JSON 由 `make bench-record` 记录，不手改测量值、提交或环境。两个官方 GPUI skill 必须保持原样，约束见 [ropy-gpui](../ropy-gpui/SKILL.md)；`python3 scripts/check/check_agent_skills.py` 在轻量阶段校验目录摘要与版本记录。发布矩阵与流水线由 `release-targets.toml` 和 `scripts/release.py` 维护，按[发布指南](../../../docs/releasing.md) 校验。
+- 检查：在仓库根目录执行 `git diff --check`，并核对链接、锚点、资源与命令；`python3 scripts/check/check_markdown.py` 校验仓库 Markdown 的相对链接与标题锚点（跳过两个官方 GPUI 快照），不判断正文语义或外部链接。仓库无文档站构建。提交前门禁选择按 [项目贡献规则](../../../AGENTS.md#contributions) 与[测试指南](../../../docs/testing.md#precheck-and-ci)执行。准备环境见[开发指南](../../../docs/development.md)，选择证据见[核验与审查](references/verification.md)。
 - 关键契约：保留[架构](../../../docs/architecture.md)中的存储兼容性、捕获确认、任务所有权和一致性边界；保留[配置恢复](../../../docs/configuration.md#recovery-after-a-load-error)、[快捷键失败](../../../docs/keybindings.md#configuration-errors)、[主题回退](../../../docs/themes.md#reload-and-recovery)、[更新回滚](../../../docs/releasing.md#update-behavior-and-recovery)与 [Wayland 能力限制](../../../docs/wayland.md#capabilities-and-limits)。GUI 验收仅使用隔离数据和对应制品，按[发布验收](../../../docs/release-acceptance.md)记录，不能以单元测试替代。
 
 ## 工作流程
@@ -45,4 +45,4 @@ description: 编写、重构、审查或迁移 Ropy 的项目文档，包括用�
 - 架构解释职责、生命周期、数据流与取舍；精确符号链接到实现。没有独立维护职责时不为凑模板新建页面。
 - 正式指南描述当前状态；未决问题显式列出，临时讨论不得混入稳定契约。已解决备注删除或转为带日期的历史证据。
 - 优先删除重复，再按职责拆分，最后压缩措辞；不以牺牲必要契约换取短文或检查通过。
-- 发布文档不等于授权发布产品、推送标签或变更远端保护。遵守 contribution-flow 的提交、PR 与合并授权边界。
+- 发布文档不等于授权发布产品、推送标签或变更远端保护。遵守 contribute 的提交、PR 与合并授权边界。
