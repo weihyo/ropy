@@ -21,7 +21,7 @@ Before starting any change intended for commit, read [contribute](.agents/skills
 - Write Issues and PRs in English. Use the matching [form](.github/ISSUE_TEMPLATE/) for new Issues and complete the [PR template](.github/PULL_REQUEST_TEMPLATE.md) for every PR.
 - Follow [Precheck and CI](docs/testing.md#precheck-and-ci). Only changes limited to Markdown and agent instructions qualify for the light gate. Code, checks, templates, configuration and assets require the full precheck.
 - Compare the desktop UI, shortcuts, tray, preview window, bundled themes, translations, CLI flags, configuration and storage migrations, and auto-updater behavior with the latest release tag. Record significant user-visible changes in [the changelog](CHANGELOG.md) in the same PR using the [changelog rules](.agents/skills/contribute/references/changelog.md).
-- Before rebase merge, require the latest PR head to be up to date with the target and pass [the required checks](docs/releasing.md#main-branch-protection): `Precheck (fmt + clippy + test + i18n/icons/themes)`, Release `plan` and any other required aggregate checks. A local light check does not waive CI.
+- Before rebase merge, require the latest PR head to be up to date with the target and pass [the required checks](docs/releasing.md#main-branch-protection): `Precheck (fmt + clippy + test + i18n/icons/themes)`, Release `plan` and any other required aggregate checks. Verify the selected [CI plan](docs/testing.md#reproduce-a-ci-job) and every planned job. Only PRs classified as `docs` can omit the macOS and Windows desktop builds. A local light check does not waive CI.
 
 ## Project Documentation
 

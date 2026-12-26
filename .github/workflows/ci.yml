@@ -16,6 +16,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  scope:
+    uses: weihyo/workflows/.github/workflows/ci-scope.yml@v1
+    with:
+      docs-files: |
+        AGENTS.md
+        CONTRIBUTING.md
+        CONTRIBUTING.zh-CN.md
+        docs/README.md
+        docs/ci-unification.md
+        docs/development.md
+        docs/testing.md
+        docs/releasing.md
+
   light-check:
     name: Lightweight checks (fmt + resources + scripts)
     runs-on: ubuntu-24.04
@@ -55,29 +68,36 @@ jobs:
         run: cargo test --locked -p ropy-core --all-features
 
   desktop:
-    needs: light-check
+    needs: [scope, light-check]
     # Follow compatible v1 updates only for this read-only call without secrets.
     uses: weihyo/workflows/.github/workflows/rust-ci.yml@v1
     with:
       lint-actions: true
-      os: '["ubuntu-24.04", "macos-latest", "windows-latest"]'
+      os: >-
+        ${{ needs.scope.outputs.scope == 'docs'
+          && '["ubuntu-24.04"]'
+          || '["ubuntu-24.04", "macos-latest", "windows-latest"]' }}
       linux-apt-packages: dbus pkg-config libfontconfig-dev libxdo-dev libxkbcommon-x11-dev xauth xvfb
       timeout-minutes: 45
 
   ci:
     # Branch protection requires this check even when an upstream job was skipped.
     name: Precheck (fmt + clippy + test + i18n/icons/themes)
-    needs: [light-check, core, desktop]
+    needs: [scope, light-check, core, desktop]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - name: Require all checks to pass
+      - name: Require a valid plan and all checks to pass
+        shell: bash
         env:
+          SCOPE: ${{ needs.scope.outputs.scope }}
+          CLASSIFY: ${{ needs.scope.result }}
           LIGHT_RESULT: ${{ needs.light-check.result }}
           CORE_RESULT: ${{ needs.core.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
         run: |
-          test "$LIGHT_RESULT" = success
-          test "$CORE_RESULT" = success
-          test "$DESKTOP_RESULT" = success
+          set -euo pipefail
+          [[ "$SCOPE" == full || ( "$GITHUB_EVENT_NAME" == pull_request && "$SCOPE" == docs ) ]]
+          [[ "$CLASSIFY" == success && "$LIGHT_RESULT" == success && "$CORE_RESULT" == success && "$DESKTOP_RESULT" == success ]]
+          echo "Passed the $SCOPE plan." >> "$GITHUB_STEP_SUMMARY"
