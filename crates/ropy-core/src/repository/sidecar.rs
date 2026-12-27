@@ -207,7 +207,7 @@ pub(super) fn remove_image_files(path: &str) {
 
 impl<B: StorageBackend> ClipboardRepository<B> {
     pub(super) fn remove_owned_image(&self, path: &str) {
-        if self.backend.database_path().is_none() || self.owns_image_file(path) {
+        if self.owns_image_file(path) {
             remove_image_files(path);
         }
     }

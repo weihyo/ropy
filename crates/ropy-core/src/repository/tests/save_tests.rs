@@ -391,6 +391,22 @@ fn test_save_image_from_path_dedup_keeps_latest_timestamp_redb(
 }
 
 #[test]
+fn test_transient_repository_preserves_external_image_on_delete() {
+    let (dir, repo) = create_test_repo_with(memory_backend_factory);
+    let external = dir.path().join("external.png");
+    let thumbnail = thumb_path_for(&external);
+    for path in [&external, &thumbnail] {
+        std::fs::write(path, b"external").unwrap();
+    }
+    let record = repo
+        .save_image_from_path(external.to_string_lossy().into_owned(), 42)
+        .unwrap();
+    assert!(repo.delete(record.id).unwrap());
+    assert!(external.exists());
+    assert!(thumbnail.exists());
+}
+
+#[test]
 fn test_save_image_from_path_redb_dedup_preserves_unowned_external_duplicate() {
     let (_temp_dir, repo) = create_test_repo_with(redb_backend_factory);
     let external_dir = tempfile::tempdir().expect("Failed to create external dir");
