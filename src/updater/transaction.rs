@@ -32,14 +32,27 @@ struct UpdateOrigin {
     installed_version: String,
     release_version: String,
     executable_sha256: String,
+    #[serde(default)]
+    alternate_slot: bool,
 }
 
 impl Transaction {
     fn root(&self) -> PathBuf {
         transaction_root(&self.target)
     }
+
+    fn uses_alternate_slot(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|origin| origin.alternate_slot)
+    }
+
     fn staged(&self) -> PathBuf {
-        self.root().join("staged")
+        self.root().join(if self.uses_alternate_slot() {
+            "staged-alt"
+        } else {
+            "staged"
+        })
     }
     fn backup(&self) -> PathBuf {
         self.root().join("backup")
@@ -58,13 +71,30 @@ impl Transaction {
         bundle: bool,
         release_version: &str,
     ) -> Result<Self, UpdateError> {
+        Self::stage_with(
+            target,
+            source,
+            bundle,
+            release_version,
+            crate::utils::write_atomic,
+        )
+    }
+
+    fn stage_with(
+        target: &Path,
+        source: &Path,
+        bundle: bool,
+        release_version: &str,
+        publish: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
+    ) -> Result<Self, UpdateError> {
         let mut transaction = Self {
             target: target.to_path_buf(),
             bundle,
             origin: None,
         };
-        fs::create_dir_all(transaction.root())?;
-        let _lock = transaction.lock()?;
+        let root = transaction.root();
+        fs::create_dir_all(&root)?;
+        let _lock = Self::lock(&root)?;
         if transaction.backup().exists() {
             if transaction.root().join("healthy").exists() {
                 remove_if_exists(&transaction.backup())?;
@@ -74,20 +104,42 @@ impl Transaction {
                 ));
             }
         }
+        // Never replace the slot named by the published metadata, even if a
+        // rollback removed its payload. One atomic metadata rename commits both.
+        let previous = match Self::load(&root) {
+            Ok(previous) => Some(previous),
+            Err(UpdateError::Io(error)) if error.kind() == io::ErrorKind::NotFound => None,
+            // A moved installation may carry unusable metadata from its old
+            // path. Never follow it for cleanup or block a fresh download.
+            Err(UpdateError::Parse(_) | UpdateError::Replace(_)) => None,
+            Err(error) => return Err(error),
+        };
         transaction.origin = Some(UpdateOrigin {
+            alternate_slot: previous
+                .as_ref()
+                .is_some_and(|old| !old.uses_alternate_slot()),
             installed_version: env!("CARGO_PKG_VERSION").into(),
             release_version: release_version.into(),
             executable_sha256: super::downloader::compute_sha256_hex(&transaction.executable())?,
         });
         transaction.validate_origin()?;
-        let pending = tempfile::tempdir_in(transaction.root())?;
-        let payload = pending.path().join("payload");
-        copy_tree(source, &payload)?;
-        remove_if_exists(&transaction.staged())?;
-        fs::rename(payload, transaction.staged())?;
         let bytes =
             serde_json::to_vec(&transaction).map_err(|e| UpdateError::Parse(e.to_string()))?;
-        crate::utils::write_atomic(&transaction.root().join("transaction.json"), &bytes)?;
+        let staged = transaction.staged();
+        remove_if_exists(&staged)?;
+        if let Err(error) = copy_tree(source, &staged).and_then(|()| {
+            publish(&root.join("transaction.json"), &bytes).map_err(UpdateError::from)
+        }) {
+            if let Err(cleanup) = remove_if_exists(&staged) {
+                tracing::warn!(%cleanup, "could not remove unpublished update");
+            }
+            return Err(error);
+        }
+        if let Some(previous) = previous
+            && let Err(error) = remove_if_exists(&previous.staged())
+        {
+            tracing::warn!(%error, "could not remove superseded update");
+        }
         Ok(transaction)
     }
 
@@ -102,13 +154,13 @@ impl Transaction {
         Ok(value)
     }
 
-    fn lock(&self) -> Result<File, UpdateError> {
+    fn lock(root: &Path) -> Result<File, UpdateError> {
         let lock = File::options()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(self.root().join("lock"))?;
+            .open(root.join("lock"))?;
         lock.try_lock()
             .map_err(|e| UpdateError::Replace(e.to_string()))?;
         Ok(lock)
@@ -338,8 +390,8 @@ fn install_helper_binary(source: &Path, root: &Path) -> Result<PathBuf, UpdateEr
 }
 
 fn start_helper(root: &Path) -> Result<Child, UpdateError> {
+    let lock = Transaction::lock(root)?;
     let transaction = Transaction::load(root)?;
-    let lock = transaction.lock()?;
     if !transaction.backup().exists() {
         transaction.validate_origin()?;
     }
@@ -408,6 +460,13 @@ fn recover_interrupted_transaction(root: &Path) -> bool {
     if !root.join("backup").exists() {
         return false;
     }
+    let Ok(lock) = Transaction::lock(root) else {
+        // A live helper already owns this transaction.
+        return false;
+    };
+    if !root.join("backup").exists() {
+        return false;
+    }
     let transaction = match Transaction::load(root) {
         Ok(transaction) => transaction,
         Err(error) => {
@@ -415,13 +474,10 @@ fn recover_interrupted_transaction(root: &Path) -> bool {
             // read is kept aside instead of blocking every later launch, because
             // startup has no UI that could explain or repair it.
             tracing::warn!(%error, path = %root.display(), "setting unreadable update transaction aside");
+            drop(lock);
             discard_transaction(root);
             return false;
         }
-    };
-    let Ok(lock) = transaction.lock() else {
-        // A live helper already owns this transaction.
-        return false;
     };
     if root.join("healthy").exists() {
         // A failed backup cleanup must not roll back an acknowledged
@@ -454,8 +510,8 @@ fn discard_transaction(root: &Path) {
 }
 
 fn run_helper(root: &Path, pid: u32) -> Result<(), UpdateError> {
+    let _lock = Transaction::lock(root)?;
     let transaction = Transaction::load(root)?;
-    let _lock = transaction.lock()?;
     let parent = parent::ParentProcess::open(pid)?;
     fs::write(root.join("ready"), std::process::id().to_string())?;
     // The parent retains the pipe until it exits. This avoids launching the new
@@ -570,6 +626,10 @@ mod tests {
             b"{ not a transaction",
         )?;
 
+        let helper_lock = Transaction::lock(&transaction.root())?;
+        assert!(!recover_interrupted_transaction(&transaction.root()));
+        assert!(transaction.backup().exists(), "a live helper owns recovery");
+        drop(helper_lock);
         assert!(!recover_interrupted_transaction(&transaction.root()));
         assert!(
             !transaction.root().exists(),
@@ -661,6 +721,76 @@ mod tests {
             Transaction::stage(&target, &dir.path().join("missing"), false, "999.0.0").is_err()
         );
         assert_eq!(fs::read_to_string(transaction.staged())?, "complete");
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    #[case::prior_update(true)]
+    #[case::after_rollback(false)]
+    fn test_failed_metadata_publish_never_offers_the_new_payload_under_old_metadata(
+        #[case] prior_payload: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("ropy");
+        let source = dir.path().join("candidate");
+        fs::write(&target, "installed")?;
+        fs::write(&source, "first")?;
+        let first = Transaction::stage(&target, &source, false, "998.0.0")?;
+        if !prior_payload {
+            fs::remove_file(first.staged())?;
+        }
+
+        fs::write(&source, "second")?;
+        let failed = Transaction::stage_with(&target, &source, false, "999.0.0", |_, _| {
+            Err(io::Error::other("metadata write failed"))
+        });
+        assert!(matches!(failed, Err(UpdateError::Io(_))));
+        let loaded = Transaction::load(&first.root())?;
+        assert_eq!(
+            loaded
+                .origin
+                .as_ref()
+                .map(|origin| origin.release_version.as_str()),
+            Some("998.0.0")
+        );
+        assert_eq!(loaded.staged().exists(), prior_payload);
+        if prior_payload {
+            assert_eq!(fs::read_to_string(loaded.staged())?, "first");
+        }
+        assert_eq!(fs::read_to_string(&target)?, "installed");
+
+        Transaction::stage(&target, &source, false, "999.0.0")?;
+        let retry = Transaction::load(&first.root())?;
+        assert!(!first.staged().exists());
+        assert_eq!(fs::read_to_string(retry.staged())?, "second");
+        retry.install()?;
+        assert_eq!(fs::read_to_string(target)?, "second");
+        Ok(())
+    }
+
+    #[test]
+    fn test_restaging_after_a_move_never_cleans_the_old_installation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("ropy");
+        let source = dir.path().join("candidate");
+        fs::write(&target, "installed")?;
+        fs::write(&source, "first")?;
+        let first = Transaction::stage(&target, &source, false, "998.0.0")?;
+
+        let moved = dir.path().join("moved/ropy");
+        let root = transaction_root(&moved);
+        fs::create_dir_all(&root)?;
+        fs::copy(&target, &moved)?;
+        fs::copy(
+            first.root().join("transaction.json"),
+            root.join("transaction.json"),
+        )?;
+        assert!(Transaction::load(&root).is_err());
+        fs::write(&source, "second")?;
+        let fresh = Transaction::stage(&moved, &source, false, "999.0.0")?;
+        assert_eq!(fs::read_to_string(fresh.staged())?, "second");
+        assert_eq!(fs::read_to_string(first.staged())?, "first");
         Ok(())
     }
 
