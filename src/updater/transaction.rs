@@ -172,7 +172,7 @@ impl Transaction {
                 && semver::Version::parse(&origin.release_version)
                     .ok()
                     .zip(semver::Version::parse(current).ok())
-                    .is_some_and(|(release, installed)| release > installed)
+                    .is_some_and(|(release, installed)| super::is_newer(&release, &installed))
         })
     }
 
@@ -675,6 +675,11 @@ mod tests {
         assert!(transaction.matches_version(env!("CARGO_PKG_VERSION")));
         assert!(!transaction.matches_version("998.0.0"));
         assert!(Transaction::stage(&target, &source, false, env!("CARGO_PKG_VERSION")).is_err());
+        let build = format!("{}+build.2", env!("CARGO_PKG_VERSION"));
+        assert!(matches!(
+            Transaction::stage(&target, &source, false, &build),
+            Err(UpdateError::StaleUpdate)
+        ));
         assert_eq!(fs::read_to_string(transaction.staged())?, "new");
 
         fs::write(

@@ -29,6 +29,7 @@ All notable changes to this project will be documented in this file.
 - On Wayland, repeated `--show` requests no longer discard a pending focus token.
 - On Hyprland, Ropy now waits briefly for shortcut cleanup on quit.
 - If Ropy fails to save a downloaded update, it no longer offers the new files under an older version number.
+- Changes to build metadata alone no longer trigger an update.
 
 ## [0.8.1] - 2026-12-23
 
