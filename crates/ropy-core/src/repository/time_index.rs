@@ -249,24 +249,6 @@ impl<T: KvTree> TimeIndex<T> {
         Ok(pinned)
     }
 
-    /// Collect all pinned record IDs in newest-first order.
-    pub(super) fn pinned_ids(&self) -> Result<Vec<u64>, RepositoryError> {
-        let mut pinned = Vec::new();
-
-        self.entries.scan_descending(&mut |key, value| {
-            let Some(entry) = Self::decode_entry(key, value) else {
-                return true;
-            };
-
-            if entry.is_pinned {
-                pinned.push(entry.id);
-            }
-            true
-        })?;
-
-        Ok(pinned)
-    }
-
     /// Collect up to `max` oldest unpinned entries for cleanup.
     ///
     /// Returns `(encoded_key, record_id)` pairs sorted oldest-first

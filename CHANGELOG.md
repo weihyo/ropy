@@ -16,6 +16,10 @@ All notable changes to this project will be documented in this file.
 
 - Choose which clipboard formats Ropy saves under Settings → Storage. Select **Plain text only** with one click or deselect all formats to pause capture. The search bar hides unused category filters without removing existing records.
 
+### Bug fixes
+
+- Unreadable history entries no longer cause cleanup to delete readable entries within the storage limit.
+
 ## [0.8.1] - 2026-12-23
 
 ### Breaking changes
