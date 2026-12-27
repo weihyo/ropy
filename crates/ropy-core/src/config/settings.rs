@@ -155,7 +155,13 @@ impl Settings {
 
         let config_content = match std::fs::read_to_string(&config_file) {
             Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A dangling symlink is an unreadable configuration, not a first launch.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && config_file
+                        .symlink_metadata()
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
                 return Ok(Self::default().validated());
             }
             Err(source) => {
@@ -682,12 +688,13 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn test_load_from_dir_when_config_lookup_fails_requires_recovery() {
+    #[rstest::rstest]
+    #[case::looped("config.toml")]
+    #[case::dangling("unavailable.toml")]
+    fn test_load_from_dir_when_config_lookup_fails_requires_recovery(#[case] target: &str) {
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
         let config_path = temp_dir.path().join("config.toml");
-        // A symlink loop makes metadata lookup fail even for privileged test runners.
-        std::os::unix::fs::symlink("config.toml", &config_path).expect("Failed to create fixture");
+        std::os::unix::fs::symlink(target, &config_path).expect("Failed to create fixture");
 
         let result = Settings::load_from_dir(temp_dir.path());
 
@@ -698,7 +705,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_link(config_path).expect("Failed to inspect fixture"),
-            PathBuf::from("config.toml")
+            PathBuf::from(target)
         );
     }
 
