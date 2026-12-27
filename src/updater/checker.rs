@@ -105,7 +105,7 @@ fn select_release(
     if release.draft || (!prerelease && (release.prerelease || !version.pre.is_empty())) {
         return Ok(None);
     }
-    if version <= *current {
+    if !super::is_newer(&version, current) {
         return Ok(None);
     }
     let asset_target = if bundle {
@@ -189,6 +189,14 @@ mod tests {
             .version,
             "0.8.0"
         );
+    }
+
+    #[test]
+    fn test_select_release_ignores_build_metadata_only_changes() -> Result<(), UpdateError> {
+        let current = Version::new(1, 0, 0);
+        let candidate = release("v1.0.0+build.2", "linux");
+        assert!(select_release(candidate, &current, "linux", false, false)?.is_none());
+        Ok(())
     }
 
     #[test]
