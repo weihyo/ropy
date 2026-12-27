@@ -21,10 +21,11 @@ managers/distributions.
   overrides to test children; verify runtime libraries before launch. Follow
   normal authorization for system installation rather than changing the host
   desktop configuration to enable testing.
-- The executable needs every shared library reported by `ldd`, including the
-  runtime counterparts of `libxdo` and `libxkbcommon-x11`. The KSNI tray backend
-  needs a D-Bus session and a StatusNotifierItem host for tray assertions; it
-  does not need GTK3 or AppIndicator.
+- Check the actual Ropy executable with `ldd` for missing libraries, including
+  `libxkbcommon-x11`. Ropy uses the `x11rb` input backend. Check `xdotool` and
+  its `libxdo` dependency separately if the test uses that tool. The KSNI tray
+  backend needs a D-Bus session and a StatusNotifierItem host for tray assertions;
+  it does not need GTK3 or AppIndicator.
 - If comparing a baseline, retain distinct executable copies or use separate
   build output directories. Do not accidentally test a baseline binary as the
   current branch; restore any shared build output afterward.
