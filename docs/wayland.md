@@ -27,7 +27,7 @@ Ropy starts hidden and keeps its history, clipboard services, settings and updat
 
 On Linux, `ropy --show` opens the existing instance, or starts one and shows it if none is running. A subsequent plain `ropy` invocation also opens the existing instance. Instances are scoped to the display session, and a stale activation socket is recovered after a crash. X11 sessions without `XDG_RUNTIME_DIR` use a private temporary directory scoped to the current user and display.
 
-A launcher-provided `XDG_ACTIVATION_TOKEN` is forwarded to the existing instance and applied through `xdg_activation_v1`. Portal activation tokens use the same path. The compositor decides whether to grant focus; an untrusted, expired or missing token does not bypass its focus policy.
+A launcher-provided `XDG_ACTIVATION_TOKEN` is forwarded to the existing instance and applied through `xdg_activation_v1`. If several `--show` requests arrive before Ropy handles them, it keeps the most recent nonempty token. Portal activation tokens use the same path. The compositor decides whether to grant focus; an untrusted, expired or missing token does not bypass its focus policy.
 
 ## Global shortcuts
 

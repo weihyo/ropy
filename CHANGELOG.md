@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file.
 - Releasing a different preview shortcut no longer closes a preview while you hold the original key.
 - Custom theme errors now follow language changes without reloading the theme files.
 - Changes to **Launch at system startup** now take effect even while Ropy is starting.
+- On Wayland, repeated `--show` requests no longer discard a pending focus token.
 
 ## [0.8.1] - 2026-12-23
 

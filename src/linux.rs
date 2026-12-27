@@ -115,10 +115,7 @@ impl Instance {
                 return;
             }
         };
-        let (tx, rx) = async_channel::bounded::<(
-            Option<String>,
-            Option<crate::gui::activation_trace::ActivationSpan>,
-        )>(1);
+        let (tx, rx) = async_channel::bounded::<ActivationRequest>(1);
         if self.show_on_start {
             // GPUI already applies the startup token to the first surface.
             let _ = tx.try_send((
@@ -140,12 +137,7 @@ impl Instance {
                         }
                     };
                     if let Ok(token) = decode_activation(&message[..size])
-                        && tx
-                            .force_send((
-                                token,
-                                crate::gui::activation_trace::ActivationSpan::start("cli_show"),
-                            ))
-                            .is_err()
+                        && !queue_activation(&tx, token)
                     {
                         break;
                     }
@@ -163,6 +155,25 @@ impl Instance {
             }
         })
         .detach();
+    }
+}
+
+type ActivationRequest = (
+    Option<String>,
+    Option<crate::gui::activation_trace::ActivationSpan>,
+);
+
+/// A tokenless show is redundant while an open is pending. Never take the
+/// pending request out of the channel to merge it: the UI may be receiving it.
+fn queue_activation(tx: &async_channel::Sender<ActivationRequest>, token: Option<String>) -> bool {
+    let trace = crate::gui::activation_trace::ActivationSpan::start("cli_show");
+    if token.is_some() {
+        tx.force_send((token, trace)).is_ok()
+    } else {
+        match tx.try_send((None, trace)) {
+            Ok(()) | Err(async_channel::TrySendError::Full(_)) => true,
+            Err(async_channel::TrySendError::Closed(_)) => false,
+        }
     }
 }
 
@@ -274,6 +285,25 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[test]
+    fn test_pending_activation_retains_the_latest_token_until_consumed() {
+        let (tx, rx) = async_channel::bounded(1);
+        assert!(queue_activation(&tx, Some("first".into())));
+        assert!(queue_activation(&tx, None));
+        assert_eq!(rx.try_recv().unwrap().0.as_deref(), Some("first"));
+
+        assert!(queue_activation(&tx, None));
+        assert!(queue_activation(&tx, Some("second".into())));
+        assert!(queue_activation(&tx, Some("latest".into())));
+        assert_eq!(rx.try_recv().unwrap().0.as_deref(), Some("latest"));
+        assert!(queue_activation(&tx, None));
+        assert_eq!(rx.try_recv().unwrap().0, None);
+
+        drop(rx);
+        assert!(!queue_activation(&tx, None));
+        assert!(!queue_activation(&tx, Some("closed".into())));
+    }
 
     #[test]
     fn test_activation_message_preserves_token_and_legacy_show() {
