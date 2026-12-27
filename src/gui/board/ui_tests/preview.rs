@@ -1196,10 +1196,10 @@ fn test_board_space_preview_release_after_search_focus_hides_preview(cx: &mut Te
 fn test_board_preview_release_follows_configured_binding(cx: &mut TestAppContext) {
     let mut settings = Settings::default();
     settings.preview.space_preview_enabled = true;
-    settings
-        .keybindings
-        .history
-        .insert("preview_selection".into(), vec!["v".into()]);
+    settings.keybindings.history.insert(
+        "preview_selection".into(),
+        vec!["v".into(), "ctrl-space".into()],
+    );
     let (main, board, _) = open_board_with_preview_settings(cx, vec![record(1)], settings);
     cx.update_window(main, |_, window, cx| {
         window.render_frame(cx);
@@ -1211,6 +1211,7 @@ fn test_board_preview_release_follows_configured_binding(cx: &mut TestAppContext
         assert!(board.read(cx).preview_window.is_some());
         window.focus(&board.read(cx).search_input.focus_handle(cx), cx);
         window.render_frame(cx);
+        window.key_down("space", false, cx);
         window.key_up("space", cx);
         assert!(board.read(cx).preview_window.is_some());
         window.key_up("shift-v", cx);
