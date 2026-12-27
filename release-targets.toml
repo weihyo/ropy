@@ -8,7 +8,6 @@ docs = ["LICENSE", "README.md", "CHANGELOG.md"]
 [dependencies.apt]
 packages = [
   "pkg-config",
-  "libxdo-dev",
   "libxkbcommon-x11-dev",
 ]
 
