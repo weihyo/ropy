@@ -31,7 +31,7 @@
 
 ## 维护文档
 
-编写或整理项目文档前，阅读 [project-doc](.agents/skills/project-doc/SKILL.md)。通过[文档索引](docs/README.md)选择已有的事实拥有者，并同步中英文 README 和贡献入口。不要手改生成的基准结果，也不要将历史测量写成当前版本已经完成的验证。
+编写或整理项目文档时，遵守 [docs/AGENTS.md](docs/AGENTS.md)。通过[文档索引](docs/README.md)选择已有的事实拥有者，并同步中英文 README 和贡献入口。不要手改生成的基准结果，也不要将历史测量写成当前版本已经完成的验证。
 
 ## 发布与问题反馈
 

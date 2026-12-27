@@ -31,7 +31,7 @@ Run `python3 scripts/check/check_i18n.py` to check TOML, key parity and interpol
 
 ## Maintain documentation
 
-Read [project-doc](.agents/skills/project-doc/SKILL.md) before writing or reorganizing project documentation. Use the [documentation index](docs/README.md) to choose the existing owner; keep the English and Chinese README/contribution entry points aligned. Do not hand-edit generated benchmark results or rewrite historical measurements as current validation.
+Follow [docs/AGENTS.md](docs/AGENTS.md) when writing or reorganizing project documentation. Use the [documentation index](docs/README.md) to choose the existing owner; keep the English and Chinese README/contribution entry points aligned. Do not hand-edit generated benchmark results or rewrite historical measurements as current validation.
 
 ## Releases and issue reports
 
