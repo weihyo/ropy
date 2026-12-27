@@ -1,6 +1,10 @@
 //! Validated theme snapshots. Only startup and explicit reload read user files.
 
-use std::{collections::BTreeMap, path::Path, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use gpui_kit::{App, Global};
 use rust_i18n::t;
@@ -21,6 +25,64 @@ pub(super) fn validate_user_theme_stem(id: &ThemeId) -> Option<&str> {
         .filter(|stem| is_valid_user_theme_stem(stem))
 }
 
+// Catalog snapshots survive locale changes. Keep the arguments, not the
+// translation (or the TOML parser's copy of the entire source file).
+#[derive(Clone)]
+enum Diagnostic {
+    Missing(String),
+    Directory(PathBuf),
+    Filename(PathBuf),
+    Read(PathBuf),
+    Invalid(PathBuf, InvalidTheme),
+}
+
+#[derive(Clone)]
+enum InvalidTheme {
+    Color(&'static str, String),
+    EmptyName,
+    Toml(String),
+}
+
+impl Diagnostic {
+    fn message(&self, locale: &str) -> String {
+        match self {
+            Self::Missing(id) => t!("themes_missing", locale = locale, theme = id),
+            Self::Directory(path) => t!(
+                "themes_directory_failed",
+                locale = locale,
+                path = path.display()
+            ),
+            Self::Filename(path) => t!(
+                "themes_invalid_filename",
+                locale = locale,
+                file = path.display()
+            ),
+            Self::Read(path) => t!("themes_read_failed", locale = locale, file = path.display()),
+            Self::Invalid(path, reason) => {
+                let reason = match reason {
+                    InvalidTheme::Color(field, value) => t!(
+                        "themes_invalid_color",
+                        locale = locale,
+                        field = field,
+                        value = value
+                    ),
+                    InvalidTheme::EmptyName => t!("themes_empty_name", locale = locale),
+                    InvalidTheme::Toml(detail) => {
+                        t!("themes_invalid_toml", locale = locale, detail = detail)
+                    }
+                };
+                t!(
+                    "themes_invalid_file",
+                    locale = locale,
+                    file = path.display(),
+                    reason = reason
+                )
+            }
+        }
+        .into_owned()
+    }
+}
+
 #[derive(Clone)]
 #[expect(
     clippy::redundant_pub_crate,
@@ -28,7 +90,7 @@ pub(super) fn validate_user_theme_stem(id: &ThemeId) -> Option<&str> {
 )]
 pub(crate) struct ThemeCatalog {
     themes: BTreeMap<String, (ThemeDefinition, String)>,
-    pub(crate) diagnostics: Vec<String>,
+    diagnostics: Vec<Diagnostic>,
 }
 
 impl Global for ThemeCatalog {}
@@ -52,6 +114,12 @@ impl Default for ThemeCatalog {
 }
 
 impl ThemeCatalog {
+    pub(crate) fn diagnostics(&self, locale: &str) -> impl ExactSizeIterator<Item = String> {
+        self.diagnostics
+            .iter()
+            .map(move |issue| issue.message(locale))
+    }
+
     pub(crate) fn insert(&mut self, definition: ThemeDefinition, source: String) {
         self.themes
             .insert(definition.id().code().to_owned(), (definition, source));
@@ -123,15 +191,14 @@ impl ThemeCatalog {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 for id in self.themes.keys().filter(|id| id.starts_with("user:")) {
-                    self.diagnostics
-                        .push(t!("themes_missing", theme = id).to_string());
+                    self.diagnostics.push(Diagnostic::Missing(id.clone()));
                 }
                 return self;
             }
             Err(error) => {
                 tracing::warn!(%error, path = %directory.display(), "cannot read theme directory");
                 self.diagnostics
-                    .push(t!("themes_directory_failed", path = directory.display()).to_string());
+                    .push(Diagnostic::Directory(directory.to_path_buf()));
                 return self;
             }
         };
@@ -142,9 +209,8 @@ impl ThemeCatalog {
                 Ok(entry) => paths.push(entry.path()),
                 Err(error) => {
                     tracing::warn!(%error, "cannot read theme entry");
-                    self.diagnostics.push(
-                        t!("themes_directory_failed", path = directory.display()).to_string(),
-                    );
+                    self.diagnostics
+                        .push(Diagnostic::Directory(directory.to_path_buf()));
                 }
             }
         }
@@ -158,8 +224,7 @@ impl ThemeCatalog {
                 .and_then(|name| name.to_str())
                 .filter(|stem| is_valid_user_theme_stem(stem))
             else {
-                self.diagnostics
-                    .push(t!("themes_invalid_filename", file = path.display()).to_string());
+                self.diagnostics.push(Diagnostic::Filename(path));
                 continue;
             };
             let id = ThemeId::new(format!("user:{stem}"));
@@ -168,8 +233,7 @@ impl ThemeCatalog {
                 Ok(source) => source,
                 Err(error) => {
                     tracing::warn!(%error, path = %path.display(), "cannot read user theme");
-                    self.diagnostics
-                        .push(t!("themes_read_failed", file = path.display()).to_string());
+                    self.diagnostics.push(Diagnostic::Read(path));
                     continue;
                 }
             };
@@ -182,22 +246,18 @@ impl ThemeCatalog {
                     tracing::warn!(%error, path = %path.display(), "invalid user theme");
                     let reason = match error {
                         ThemeError::InvalidColor { field, value, .. } => {
-                            t!("themes_invalid_color", field = field, value = value).to_string()
+                            InvalidTheme::Color(field, value)
                         }
-                        ThemeError::EmptyName => t!("themes_empty_name").to_string(),
+                        ThemeError::EmptyName => InvalidTheme::EmptyName,
                         ThemeError::ParseToml { source, .. } => {
-                            t!("themes_invalid_toml", detail = source.message()).to_string()
+                            InvalidTheme::Toml(source.message().to_owned())
                         }
-                        _ => t!("themes_read_failed", file = path.display()).to_string(),
+                        _ => {
+                            self.diagnostics.push(Diagnostic::Read(path));
+                            continue;
+                        }
                     };
-                    self.diagnostics.push(
-                        t!(
-                            "themes_invalid_file",
-                            file = path.display(),
-                            reason = reason
-                        )
-                        .to_string(),
-                    );
+                    self.diagnostics.push(Diagnostic::Invalid(path, reason));
                 }
             }
         }
@@ -206,8 +266,7 @@ impl ThemeCatalog {
             .keys()
             .filter(|id| id.starts_with("user:") && !seen.contains(*id))
         {
-            self.diagnostics
-                .push(t!("themes_missing", theme = id).to_string());
+            self.diagnostics.push(Diagnostic::Missing(id.clone()));
         }
         self
     }
@@ -277,6 +336,20 @@ mod tests {
         let catalog = catalog.reload(directory.path());
         assert_eq!(catalog.source(&id), Some(source.as_str()));
         assert_eq!(catalog.diagnostics.len(), 1);
+        assert!(
+            catalog
+                .diagnostics("en")
+                .next()
+                .unwrap()
+                .contains("Check the TOML fields")
+        );
+        assert!(
+            catalog
+                .diagnostics("zh-CN")
+                .next()
+                .unwrap()
+                .contains("请检查 TOML 字段")
+        );
         std::fs::remove_file(&path).unwrap();
         let catalog = catalog.reload(directory.path());
         assert_eq!(catalog.source(&id), Some(source.as_str()));

@@ -54,7 +54,7 @@ pub(crate) fn render_themes(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                 .p_2()
                 .border_t_1()
                 .border_color(cx.theme().border)
-                .when(board.theme_files.busy, |footer| {
+                .when(board.theme_files.is_busy(), |footer| {
                     footer.child(div().text_sm().child(t!("themes_working")))
                 })
                 .children(workspace.error.iter().map(|error| {
@@ -82,7 +82,7 @@ pub(crate) fn render_themes(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                             Button::new("theme-save")
                                 .primary()
                                 .label(t!("themes_save"))
-                                .disabled(board.theme_files.busy)
+                                .disabled(board.theme_files.is_busy())
                                 .on_click(cx.listener(|board, _, window, cx| {
                                     board.save_theme_draft(window, cx);
                                 })),
@@ -91,12 +91,12 @@ pub(crate) fn render_themes(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                     h_flex()
                         .justify_between()
                         .gap_2()
-                        .child(theme_menu(board.theme_files.busy, cx))
+                        .child(theme_menu(board.theme_files.is_busy(), cx))
                         .child(
                             Button::new("theme-use")
                                 .primary()
                                 .label(t!("themes_use"))
-                                .disabled(board.theme_files.busy)
+                                .disabled(board.theme_files.is_busy())
                                 .on_click(cx.listener(|board, _, window, cx| {
                                     board.use_selected_theme(window, cx);
                                 })),
@@ -107,6 +107,7 @@ pub(crate) fn render_themes(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
 }
 
 fn render_catalog(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+    let locale = rust_i18n::locale();
     let selected = board
         .theme_workspace
         .as_ref()
@@ -120,7 +121,7 @@ fn render_catalog(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoEl
                     Button::new("theme-new")
                         .small()
                         .label(t!("themes_new"))
-                        .disabled(board.theme_files.busy)
+                        .disabled(board.theme_files.is_busy())
                         .on_click(cx.listener(|board, _, window, cx| {
                             board.new_theme_draft(true, window, cx);
                         })),
@@ -132,7 +133,7 @@ fn render_catalog(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoEl
                             Button::new("theme-edit")
                                 .small()
                                 .label(t!("themes_edit"))
-                                .disabled(board.theme_files.busy)
+                                .disabled(board.theme_files.is_busy())
                                 .on_click(cx.listener(|board, _, window, cx| {
                                     board.new_theme_draft(false, window, cx);
                                 })),
@@ -167,10 +168,10 @@ fn render_catalog(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoEl
         .children(
             board
                 .theme_files
-                .message
-                .iter()
-                .chain(ThemeCatalog::global(cx).diagnostics.iter())
-                .map(|message| div().text_sm().child(message.clone())),
+                .message(&locale)
+                .into_iter()
+                .chain(ThemeCatalog::global(cx).diagnostics(&locale))
+                .map(|message| div().text_sm().child(message)),
         )
 }
 
