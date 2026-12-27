@@ -102,6 +102,39 @@ fn test_display_corrupt_record_fills_limit_with_readable_history(#[case] reopen:
     assert_eq!(repo.count().expect("count"), 4);
 }
 
+#[rstest::rstest]
+#[case::indexed(true)]
+#[case::unindexed(false)]
+fn test_retention_counts_only_readable_ordinary_records(
+    #[case] indexed: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::repository::test_helpers::save_text_at;
+
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("history.redb");
+    let images = dir.path().join("images");
+    let repo = ClipboardRepository::open(&database, images.clone())?;
+    let good = save_text_at(&repo, "keep", 1);
+    for time in [2, 3] {
+        let id = if indexed {
+            save_text_at(&repo, time.to_string(), time).id
+        } else {
+            u64::try_from(time)?
+        };
+        repo.records.insert(&id.to_be_bytes(), b"broken")?;
+    }
+    drop(repo);
+
+    let repo = ClipboardRepository::open(&database, images)?;
+    assert_eq!(repo.cleanup_old_records_if_needed(1)?, 0);
+    assert_eq!(repo.get_display_records(1)?, [good]);
+    let newest = save_text_at(&repo, "newest", 4);
+    assert_eq!(repo.cleanup_old_records(1)?, 1);
+    assert_eq!(repo.get_display_records(1)?, [newest]);
+    assert_eq!(repo.count()?, 3);
+    Ok(())
+}
+
 #[test]
 fn test_save_failed_commit_preserves_record_and_index() {
     use crate::repository::{

@@ -43,7 +43,7 @@ The other values are `"rich_text"`, `"image"` and `"files"`. Use `formats = []` 
 
 ## History retention
 
-Lowering the storage limit deletes the oldest ordinary records above the new limit. Pinned records and favorites are exempt. In Settings, enter a number from 1 to 100,000 (default 200) and press Enter or click the checkmark. A successful change requests immediate cleanup in the background. If saving fails, the old limit stays active and the edit does not trigger cleanup. During normal capture Ropy batches deletions, so the count may temporarily exceed the limit.
+Lowering the storage limit deletes the oldest ordinary records above the new limit. Pinned records and favorites are exempt. Unreadable records do not count toward the limit, and automatic cleanup leaves them in place. In Settings, enter a number from 1 to 100,000 (default 200) and press Enter or click the checkmark. A successful change requests immediate cleanup in the background. If saving fails, the old limit stays active and the edit does not trigger cleanup. During normal capture Ropy batches deletions, so the count may temporarily exceed the limit.
 
 To keep 80 ordinary records in a hand-edited file, use:
 
