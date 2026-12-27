@@ -102,7 +102,7 @@ For packaging-only changes (such as `depends` or `ropy.desktop`), update `script
 
 ## Main branch protection
 
-The main branch requires the aggregate `Precheck (fmt + clippy + test + i18n/icons/themes)` check and the Release `plan` check, with the PR up to date before merge. Require the [Ropy aggregate](testing.md#reproduce-a-ci-job), not the individual runner names in the shared workflow. GitHub branch protection is server configuration, not something workflow YAML enables itself; the reviewed API payload is `.github/main-branch-protection.json`. Administrators reconcile it with:
+Before merging, bring the PR up to date with `main` and require both the [`CI` aggregate check](testing.md#reproduce-a-ci-job) and the Release `plan` check to pass. Do not require individual matrix jobs: the selected plan determines which runners start. Changing the workflow does not update GitHub branch protection. Administrators can apply the [reviewed settings](../.github/main-branch-protection.json) with:
 
 ```sh
 gh api --method PUT repos/weihyo/ropy/branches/main/protection \
