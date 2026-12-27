@@ -22,6 +22,7 @@ All notable changes to this project will be documented in this file.
 - Ropy now asks before deleting a newly pinned or favorited record even if refreshing history fails.
 - A broken `config.toml` symlink now triggers recovery instead of loading first-run defaults.
 - Copying an image again after moving your profile now restores a missing image file.
+- When rich text is unreadable, Ropy now prefers an available image over plain text if both formats are enabled.
 
 ## [0.8.1] - 2026-12-23
 
