@@ -64,20 +64,22 @@ enum HandoffScenario {
 }
 
 #[rstest::rstest]
-#[case(HandoffScenario::Healthy)]
-#[case(HandoffScenario::FailedStartup)]
-#[case(HandoffScenario::StaleInstallation)]
+#[case::legacy_slot(HandoffScenario::Healthy, false)]
+#[case::alternate_slot(HandoffScenario::Healthy, true)]
+#[case::failed_startup(HandoffScenario::FailedStartup, false)]
+#[case::stale_installation(HandoffScenario::StaleInstallation, true)]
 fn test_restart_handoff_waits_for_parent_and_recovers_failed_startup(
     #[case] scenario: HandoffScenario,
+    #[case] alternate_slot: bool,
 ) {
-    run_handoff(scenario);
+    run_handoff(scenario, alternate_slot);
 }
 
 #[expect(
     clippy::expect_used,
     reason = "The scenario needs a temporary installation and a running updater"
 )]
-fn run_handoff(scenario: HandoffScenario) {
+fn run_handoff(scenario: HandoffScenario, alternate_slot: bool) {
     let temporary = tempfile::tempdir().expect("temporary installation");
     let directory = temporary
         .path()
@@ -95,8 +97,13 @@ fn run_handoff(scenario: HandoffScenario) {
     fs::copy(&binary, &target).expect("original executable");
     let candidate = directory.join(fixture_name("candidate"));
     compile_fixture(&candidate, 1);
-    fs::copy(candidate, root.join("staged")).expect("staged executable");
-    let staged_bytes = fs::read(root.join("staged")).expect("staged contents");
+    let staged = root.join(if alternate_slot {
+        "staged-alt"
+    } else {
+        "staged"
+    });
+    fs::copy(candidate, &staged).expect("staged executable");
+    let staged_bytes = fs::read(&staged).expect("staged contents");
     assert_ne!(
         Sha256::digest(fs::read(&target).expect("original contents")),
         Sha256::digest(&staged_bytes),
@@ -107,18 +114,21 @@ fn run_handoff(scenario: HandoffScenario) {
         use std::fmt::Write as _;
         write!(executable_sha256, "{byte:02x}").expect("format digest");
     }
+    let mut metadata = serde_json::json!({
+        "target": target,
+        "bundle": false,
+        "origin": {
+            "installed_version": env!("CARGO_PKG_VERSION"),
+            "release_version": "999.0.0",
+            "executable_sha256": executable_sha256,
+        },
+    });
+    if alternate_slot {
+        metadata["origin"]["alternate_slot"] = true.into();
+    }
     fs::write(
         root.join("transaction.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "target": target,
-            "bundle": false,
-            "origin": {
-                "installed_version": env!("CARGO_PKG_VERSION"),
-                "release_version": "999.0.0",
-                "executable_sha256": executable_sha256,
-            },
-        }))
-        .expect("serialize transaction"),
+        serde_json::to_vec(&metadata).expect("serialize transaction"),
     )
     .expect("persist transaction");
     if matches!(scenario, HandoffScenario::FailedStartup) {
@@ -154,7 +164,7 @@ fn run_handoff(scenario: HandoffScenario) {
     });
     assert!(!root.join("new-started").exists());
     assert!(!root.join("backup").exists());
-    assert!(root.join("staged").exists());
+    assert!(staged.exists());
     if let Some(replacement) = replacement {
         fs::rename(replacement, &target).expect("replace target installation");
     }
@@ -203,6 +213,7 @@ fn assert_completed_handoff(
         !matches!(scenario, HandoffScenario::StaleInstallation)
     );
     assert!(!root.join("staged").exists());
+    assert!(!root.join("staged-alt").exists());
     let expected = if matches!(scenario, HandoffScenario::Healthy) {
         staged_bytes
     } else {
