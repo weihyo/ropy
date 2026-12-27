@@ -356,13 +356,12 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         });
         record.created_at = record.created_at.max(captured_at);
         let stored = Path::new(&record.content);
-        // A relocated profile already contains the canonical payload. Do not
-        // adopt arbitrary external files or overwrite a still-resolvable path.
+        // A new capture can restore a missing PNG after a profile move. Only
+        // redirect a missing canonical path from a directory we previously owned.
         if record.content_type == ContentType::Image
             && !self.same_owned_image_path(stored, &destination)
             && stored.file_name() == destination.file_name()
             && stored.try_exists().is_ok_and(|exists| !exists)
-            && destination.is_file()
             && let Some(old_directory) = stored.parent()
             && self
                 .meta
