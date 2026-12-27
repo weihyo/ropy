@@ -123,6 +123,35 @@ fn test_history_favorite_keeps_rows_in_place_during_write(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn test_history_failed_refresh_preserves_favorite_delete_confirmation(cx: &mut TestAppContext) {
+    assert_delete_protected_after_failed_refresh(cx, "favorite-btn");
+}
+
+#[gpui_kit::test]
+fn test_history_failed_refresh_preserves_pin_delete_confirmation(cx: &mut TestAppContext) {
+    assert_delete_protected_after_failed_refresh(cx, "pin-btn");
+}
+
+fn assert_delete_protected_after_failed_refresh(cx: &mut TestAppContext, button: &'static str) {
+    let f = fixture(cx, LayoutMode::List);
+    let id = f.ids[0];
+    f.repo.fail_next_history_read();
+    cx.update_window(f.handle, |_, window, cx| window.click((button, id), cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(f.board.read(cx).history.failed());
+        assert_eq!(window.find((button, id)).checked(), Some(true));
+        window.press("d", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert!(f.board.read(cx).ui_state.delete_confirm_visible()));
+    assert!(f.repo.get_by_id(id).unwrap().is_some());
+}
+
+#[gpui_kit::test]
 fn test_history_slow_toggle_shows_progress_in_place(cx: &mut TestAppContext) {
     use crate::gui::board::record_ops::{HistoryMutation, HistoryMutationState};
 
