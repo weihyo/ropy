@@ -139,7 +139,7 @@ fn detect_clipboard_payload(
     }
 
     let text = access.has_format(StandardFormat::Text);
-    if formats.contains(&CaptureFormat::RichText)
+    let fallback_text = if formats.contains(&CaptureFormat::RichText)
         && text
         && (access.has_format(StandardFormat::Html) || access.has_format(StandardFormat::Rtf))
     {
@@ -153,15 +153,21 @@ fn detect_clipboard_payload(
                 rtf,
             }));
         }
-        if formats.contains(&CaptureFormat::Text) {
-            return Ok(Some(ClipboardPayload::Text(plain_text)));
-        }
-    }
+        Some(plain_text)
+    } else {
+        None
+    };
 
-    if formats.contains(&CaptureFormat::Image) && access.has_format(StandardFormat::Image) {
-        return Ok(access.image_with_fallback()?.map(ClipboardPayload::Image));
+    if formats.contains(&CaptureFormat::Image)
+        && access.has_format(StandardFormat::Image)
+        && let Some(image) = ignore_format_error(access.image_with_fallback())?
+    {
+        return Ok(Some(ClipboardPayload::Image(image)));
     }
     if formats.contains(&CaptureFormat::Text) && text {
+        if let Some(plain_text) = fallback_text {
+            return Ok(Some(ClipboardPayload::Text(plain_text)));
+        }
         return Ok(access.text()?.map(ClipboardPayload::Text));
     }
     Ok(None)
@@ -926,6 +932,12 @@ mod tests {
             detect_clipboard_payload(&mut reader, &capture),
             Ok(Some(ClipboardPayload::RichText { .. }))
         ));
+        reader.html = Err(ClipboardError::InvalidData);
+        assert!(matches!(
+            detect_clipboard_payload(&mut reader, &capture),
+            Ok(Some(ClipboardPayload::Image(_)))
+        ));
+        reader.html = Ok(Some("<b>mixed</b>".into()));
         capture.formats.remove(&CaptureFormat::RichText);
         assert!(matches!(
             detect_clipboard_payload(&mut reader, &capture),
@@ -1043,6 +1055,7 @@ mod tests {
         text: Result<Option<String>, ClipboardError>,
         html: Result<Option<String>, ClipboardError>,
         rtf: Result<Option<String>, ClipboardError>,
+        image_error: Option<ClipboardError>,
     }
 
     impl FakeReader {
@@ -1053,6 +1066,7 @@ mod tests {
                 text: Ok(Some(text.to_owned())),
                 html: Ok(None),
                 rtf: Ok(None),
+                image_error: None,
             }
         }
     }
@@ -1079,6 +1093,9 @@ mod tests {
         }
 
         fn image_with_fallback(&mut self) -> Result<Option<ClipboardImage>, ClipboardError> {
+            if let Some(error) = self.image_error {
+                return Err(error);
+            }
             Ok(Some(ClipboardImage::from_bytes(
                 clipkit::ImageEncoding::Png,
                 vec![],
@@ -1117,6 +1134,13 @@ mod tests {
             Ok(Some(ClipboardPayload::Text(text))) if text == "rtf fallback"
         ));
 
+        bad_html.formats.push(StandardFormat::Image);
+        bad_html.image_error = Some(error);
+        assert!(matches!(
+            detect_clipboard_payload(&mut bad_html, &CaptureSettings::default()),
+            Ok(Some(ClipboardPayload::Text(text))) if text == "html fallback"
+        ));
+
         let mut bad_html_valid_rtf = FakeReader::plain_text("mixed");
         bad_html_valid_rtf
             .formats
@@ -1148,6 +1172,14 @@ mod tests {
         html_changed.html = Err(ClipboardError::ChangedDuringRead);
         assert!(matches!(
             detect_clipboard_payload(&mut html_changed, &CaptureSettings::default()),
+            Err(ClipboardError::ChangedDuringRead)
+        ));
+
+        let mut image_changed = FakeReader::plain_text("text");
+        image_changed.formats.push(StandardFormat::Image);
+        image_changed.image_error = Some(ClipboardError::ChangedDuringRead);
+        assert!(matches!(
+            detect_clipboard_payload(&mut image_changed, &CaptureSettings::default()),
             Err(ClipboardError::ChangedDuringRead)
         ));
 
