@@ -114,7 +114,7 @@ impl RopyBoard {
         }
 
         if !crate::demo::active(cx)
-            && let Err(error) = Self::sync_autostart_state_for(next_value)
+            && let Err(error) = GlobalSettings::autostart(cx).set_enabled(next_value)
         {
             tracing::warn!(error = ?error, "failed to sync auto-start state");
             if let Err(rollback_error) = Self::persist_settings_update(cx, |settings| {
@@ -221,14 +221,5 @@ impl RopyBoard {
         }
         Self::notify_settings_success(window, cx, t!("settings_save_success"));
         cx.notify();
-    }
-
-    pub(super) fn sync_autostart_state_for(
-        enabled: bool,
-    ) -> Result<(), crate::config::AutoStartError> {
-        use crate::constants::APP_NAME;
-        let manager = crate::config::AutoStartManager::new(APP_NAME)?;
-        manager.sync_state(enabled)?;
-        Ok(())
     }
 }

@@ -17,8 +17,7 @@ use gpui_kit::{App, AppContext, ReadGlobal};
 
 use crate::{
     clipboard::{ClipboardBackend, ClipboardCapture, CopyTracker},
-    config::{AutoStartManager, Settings},
-    constants::APP_NAME,
+    config::Settings,
     gui::{
         board::{CaptureUnavailable, RopyBoard, bind_application_keys},
         repository::GlobalRepository,
@@ -125,22 +124,6 @@ fn initialize_repository() -> Option<Arc<ClipboardRepository>> {
         Err(e) => {
             tracing::error!(error = %e, "clipboard repository initialization failed");
             None
-        }
-    }
-}
-
-/// Synchronize auto-start state with system on application launch
-fn sync_autostart_on_launch(autostart_enabled: bool) {
-    match AutoStartManager::new(APP_NAME) {
-        Ok(manager) => {
-            if let Err(e) = manager.sync_state(autostart_enabled) {
-                tracing::warn!(error = %e, "failed to sync auto-start state on launch");
-            } else {
-                tracing::info!(autostart_enabled, "auto-start state synced");
-            }
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "failed to initialize auto-start manager");
         }
     }
 }
@@ -259,9 +242,11 @@ pub(crate) fn launch(
         .detach();
 
         if !settings.is_recovery_required() {
-            let autostart_enabled = settings.autostart.enabled;
+            let autostart = GlobalSettings::autostart(cx).clone();
             cx.background_spawn(async move {
-                sync_autostart_on_launch(autostart_enabled);
+                if let Err(error) = autostart.on_launch() {
+                    tracing::warn!(%error, "failed to sync auto-start state on launch");
+                }
             })
             .detach();
         }
