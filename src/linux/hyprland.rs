@@ -41,6 +41,13 @@ impl Connection {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(directory: &Path) -> Self {
+        Self {
+            directory: directory.to_owned(),
+        }
+    }
+
     fn from_env(signature: Option<&OsStr>, runtime_dir: Option<&OsStr>) -> Option<Self> {
         let signature = signature.filter(|value| !value.is_empty())?;
         let runtime_dir = runtime_dir

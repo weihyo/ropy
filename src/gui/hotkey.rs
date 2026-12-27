@@ -333,10 +333,23 @@ enum Registration {
     Hyprland { _manager: hyprland::Registration },
 }
 
+/// Register before spawning: quit can race registration as well as an active
+/// listener. GPUI bounds the quit futures, so a stalled compositor cannot block exit.
+#[cfg(target_os = "linux")]
+fn track_cleanup(
+    cleanups: &RefCell<Vec<async_channel::Receiver<()>>>,
+) -> async_channel::Sender<()> {
+    let (completion, completed) = async_channel::bounded(1);
+    let mut cleanups = cleanups.borrow_mut();
+    cleanups.retain(|cleanup| !cleanup.is_closed());
+    cleanups.push(completed);
+    completion
+}
+
 #[cfg(target_os = "linux")]
 #[expect(
     clippy::future_not_send,
-    reason = "the foreground listener owns the cleanup registry; portal I/O runs in background tasks"
+    reason = "the foreground listener owns the cleanup registry; IPC runs in background tasks"
 )]
 async fn register_linux_hotkey(
     hotkey: String,
@@ -350,18 +363,14 @@ async fn register_linux_hotkey(
         return None;
     }
     if crate::linux::hyprland::is_session() {
+        let completion = track_cleanup(cleanups);
         return executor
-            .spawn(async move { hyprland::Registration::register(&hotkey, sender) })
+            .spawn(async move { hyprland::Registration::register(&hotkey, sender, completion) })
             .await
             .map(|manager| Registration::Hyprland { _manager: manager });
     }
     if crate::linux::is_wayland() {
-        let (completion, completed) = async_channel::bounded(1);
-        {
-            let mut cleanups = cleanups.borrow_mut();
-            cleanups.retain(|cleanup| !cleanup.is_closed());
-            cleanups.push(completed);
-        }
+        let completion = track_cleanup(cleanups);
         let worker_executor = executor.clone();
         return executor
             .spawn(async move {
