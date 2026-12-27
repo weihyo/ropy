@@ -99,8 +99,12 @@ fn test_copied_database_edits_preserve_original_rich_text() -> Result<(), Box<dy
     Ok(())
 }
 
-#[test]
-fn test_image_recapture_repairs_relocated_profile_path() -> Result<(), Box<dyn std::error::Error>> {
+#[rstest::rstest]
+#[case::moved(true)]
+#[case::missing(false)]
+fn test_image_recapture_repairs_relocated_profile_path(
+    #[case] moved_payload: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     use ropy_core::repository::assets::PendingImage;
     let dir = tempfile::tempdir()?;
     let old = dir.path().join("old");
@@ -114,6 +118,9 @@ fn test_image_recapture_repairs_relocated_profile_path() -> Result<(), Box<dyn s
     std::fs::copy(&first.content, repo.images_dir().join("43.png"))?;
     drop(repo);
     std::fs::rename(old, &new)?;
+    if !moved_payload {
+        std::fs::remove_file(new.join("images/42.png"))?;
+    }
     let repo = ClipboardRepository::open(&new.join("history.redb"), new.join("images"))?;
     let record = repo.save_pending_image(PendingImage::encode(&pixels, 42, repo.images_dir())?)?;
     assert_eq!(record.id, first.id);
