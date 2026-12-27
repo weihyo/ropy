@@ -879,7 +879,7 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertEqual(release_yml.count("contents: write"), 1)
         # `jobs.plan` must not override check context name so branch protection keeps matching `plan`.
         plan_block = release_yml.split("  plan:\n", 1)[1].split("  build:\n", 1)[0]
-        self.assertNotRegex(plan_block, r"^\s{4}name:", "jobs.plan must keep literal check context `plan`")
+        self.assertNotRegex(plan_block, r"(?m)^ {4}name[ \t]*:", "jobs.plan must keep literal check context `plan`")
 
         uses_re = re.compile(r"^\s*-?\s*uses:\s*(\S+)", re.MULTILINE)
         official_major = re.compile(r"(?i:actions)/[^@]+@v[0-9]+")
