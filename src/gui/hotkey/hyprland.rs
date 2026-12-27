@@ -181,8 +181,14 @@ impl Registration {
     pub(super) fn register(
         input: &str,
         sender: async_channel::Sender<ListenerMessage>,
+        completion: async_channel::Sender<()>,
     ) -> Option<Self> {
-        Self::try_register(input, sender)
+        if sender.is_closed() {
+            return None;
+        }
+        Connection::current()
+            .ok_or(Error::Unsupported)
+            .and_then(|connection| Self::try_register(input, sender, completion, connection))
             .map_err(|error| {
                 tracing::warn!(%error, "failed to register Hyprland shortcut");
             })
@@ -192,9 +198,10 @@ impl Registration {
     fn try_register(
         input: &str,
         sender: async_channel::Sender<ListenerMessage>,
+        completion: async_channel::Sender<()>,
+        connection: Connection,
     ) -> Result<Self, Error> {
         let chord = Chord::parse(input)?;
-        let connection = Connection::current().ok_or(Error::Unsupported)?;
         // Subscribe before installing, so activation/reload cannot be lost between them.
         let socket = connection.events()?;
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
@@ -208,32 +215,29 @@ impl Registration {
         install(&connection, &chord, &token)?;
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
-        let cleanup = connection.clone();
-        let cleanup_token = token.clone();
         let id = chord.id;
-        let worker = thread::Builder::new()
+        // If spawning fails, dropping the unstarted closure also disables the binding.
+        let binding = std::mem::DropGuard::new((connection, token), move |(connection, token)| {
+            disable(&connection, id, &token);
+            drop(completion);
+        });
+        thread::Builder::new()
             .name("hyprland-hotkey".into())
             .spawn(move || {
                 let _reload_watcher = reload_watcher;
-                listen(socket, &chord, &token, &sender, &worker_stop, || {
+                let (connection, token) = &*binding;
+                listen(socket, &chord, token, &sender, &worker_stop, || {
                     crate::linux::hyprland::notify_config_reloaded();
                     tracing::debug!(id = chord.id, "restoring Hyprland shortcut after reload");
-                    if let Err(error) = install(&connection, &chord, &token) {
+                    if let Err(error) = install(connection, &chord, token) {
                         tracing::warn!(%error, "failed to restore Hyprland shortcut after reload");
                     }
                 });
-                disable(&connection, chord.id, &token);
-            });
-        match worker {
-            Ok(_) => Ok(Self {
-                stop,
-                socket: shutdown_socket,
-            }),
-            Err(error) => {
-                disable(&cleanup, id, &cleanup_token);
-                Err(error.into())
-            }
-        }
+            })?;
+        Ok(Self {
+            stop,
+            socket: shutdown_socket,
+        })
     }
 }
 
@@ -256,7 +260,8 @@ fn listen(
 ) {
     let mut reader = BufReader::new(socket);
     let mut line = Vec::new();
-    while !stop.load(Ordering::Acquire) {
+    // The app can quit before a registration reaches the foreground manager.
+    while !stop.load(Ordering::Acquire) && !sender.is_closed() {
         match reader.read_until(b'\n', &mut line) {
             Ok(0) => break,
             Ok(_) => {
@@ -278,8 +283,10 @@ fn listen(
                             break;
                         }
                     }
-                    Some(Event::Reload) => on_reload(),
-                    None => {}
+                    Some(Event::Reload) if !stop.load(Ordering::Acquire) && !sender.is_closed() => {
+                        on_reload();
+                    }
+                    Some(Event::Reload) | None => {}
                 }
                 line.clear();
             }
@@ -333,7 +340,10 @@ mod tests {
         let connection = Connection::current().expect("Hyprland session");
         let chord = Chord::parse("ctrl+shift+f12").expect("chord");
         let (sender, receiver) = async_channel::unbounded();
-        let registration = Registration::try_register("ctrl+shift+f12", sender).expect("register");
+        let (completion, _) = async_channel::bounded(1);
+        let registration =
+            Registration::try_register("ctrl+shift+f12", sender, completion, connection.clone())
+                .expect("register");
         let token_request = format!("/repl _ropy_hotkeys[{}].token", chord.id);
         let token = connection.request(&token_request).expect("token");
         send_test_shortcut();
@@ -385,10 +395,72 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(20));
         }
-        let (sender, _) = async_channel::unbounded();
-        let registration = Registration::try_register("ctrl+shift+f12", sender)
-            .expect("reuse disabled owned binding");
+        let (sender, _receiver) = async_channel::unbounded();
+        let (completion, _) = async_channel::bounded(1);
+        let registration =
+            Registration::try_register("ctrl+shift+f12", sender, completion, connection)
+                .expect("reuse disabled owned binding");
         drop(registration);
+    }
+
+    #[rstest]
+    #[case::active(false)]
+    #[case::quit_before_foreground_handoff(true)]
+    fn test_quit_tracks_hyprland_cleanup_until_disable_returns(
+        #[case] pending: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::{
+            io::{Read as _, Write as _},
+            os::unix::net::UnixListener,
+            sync::mpsc,
+        };
+
+        let directory = tempfile::tempdir()?;
+        let connection = Connection::for_test(directory.path());
+        let _events = UnixListener::bind(directory.path().join(".socket2.sock"))?;
+        let control = UnixListener::bind(directory.path().join(".socket.sock"))?;
+        let (reply, disable_request) = mpsc::channel();
+        let compositor = thread::spawn(move || {
+            for response in ["", "[]", "ok"] {
+                let (mut socket, _) = control.accept().expect("install request");
+                let mut request = [0; 4096];
+                assert!(socket.read(&mut request).expect("install command") > 0);
+                socket
+                    .write_all(response.as_bytes())
+                    .expect("install response");
+            }
+            let (mut socket, _) = control.accept().expect("disable request");
+            let mut request = [0; 4096];
+            let size = socket.read(&mut request).expect("disable command");
+            assert!(String::from_utf8_lossy(&request[..size]).contains("set_enabled(false)"));
+            reply.send(socket).expect("defer disable response");
+        });
+
+        let cleanups = std::cell::RefCell::default();
+        let completion = super::super::track_cleanup(&cleanups);
+        let (sender, receiver) = async_channel::unbounded();
+        let mut manager = Some(Registration::try_register(
+            "ctrl+shift+d",
+            sender,
+            completion,
+            connection,
+        )?);
+        receiver.close();
+        if !pending {
+            drop(manager.take());
+        }
+        let mut socket = disable_request.recv_timeout(Duration::from_secs(3))?;
+        let completed = cleanups.into_inner().pop().expect("registered cleanup");
+        assert!(
+            !completed.is_closed(),
+            "disable still awaits the compositor"
+        );
+        socket.write_all(b"ok")?;
+        drop(socket);
+        compositor.join().expect("mock compositor");
+        assert!(completed.recv_blocking().is_err());
+        drop(manager);
+        Ok(())
     }
 
     #[rstest]

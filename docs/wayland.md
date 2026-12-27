@@ -37,7 +37,7 @@ Ropy automatically registers the shortcut from its settings with Hyprland at run
 
 The adapter refuses confirmed symbol-key and catch-all conflicts instead of replacing existing bindings. Save failures retain the previous shortcut. Letters, digits, F1–F24, navigation keys and common punctuation are supported; unsupported keys fail registration. Hyprland’s binding list does not include the keymap needed to resolve numeric physical keycodes, so a physical-keycode binding alone is not treated as a confirmed conflict. Check those bindings manually and remove previous manual Ropy bindings before assigning the same chord in Ropy.
 
-On shutdown, Ropy disables only its own Lua binding handle. Disabled handles are reused on later registration and removed by Hyprland's next configuration reload. A crash can leave the binding until restart or compositor reload.
+On shutdown, Ropy asks Hyprland to disable only its own Lua binding and waits for a reply within the app's quit deadline. Disabled handles are reused on later registration and removed by Hyprland's next configuration reload. A crash or an unresponsive compositor can leave the binding until restart or compositor reload.
 
 ### GlobalShortcuts portal
 
