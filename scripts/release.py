@@ -441,8 +441,8 @@ def read_package_manifest(
 
 def _changelog_heading_pattern(version: str) -> re.Pattern[str]:
     return re.compile(
-        rf"^##\s+(?:\[v?{re.escape(version)}\](?:\([^)]*\))?|v?{re.escape(version)})"
-        r"(?:\s*-\s*([^\n]+?))?\s*$",
+        rf"^##[ \t]+(?:\[v?{re.escape(version)}\](?:\([^\n)]*\))?|v?{re.escape(version)})"
+        r"(?:[ \t]*-[ \t]*([^\n]+?))?[ \t]*$",
         re.MULTILINE,
     )
 

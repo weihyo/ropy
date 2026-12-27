@@ -202,6 +202,15 @@ class ReleasePipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Windows target"):
             self.mod.load_release_config(bad_win)
 
+    def test_undated_changelog_heading_keeps_first_bullet(self):
+        changelog = self.work / "CHANGELOG.md"
+        entries = "- First fix\n- Second fix"
+        changelog.write_text(f"## [1.0.0]\n\n{entries}\n\n## [0.9.0]\n", encoding="utf-8")
+        section = self.mod.extract_changelog_section(changelog, "1.0.0")
+        self.assertIsNone(section.date)
+        self.assertEqual(section.title, "1.0.0")
+        self.assertEqual(section.body, entries)
+
     def test_plan_modes_enforce_version_tag_changelog_and_desktop_test_matrix(self):
         # PR mode succeeds without a release section in CHANGELOG.md.
         repo = self.write_repo_fixture(version="0.8.1", changelog_body="")
