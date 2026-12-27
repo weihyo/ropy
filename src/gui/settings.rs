@@ -11,7 +11,7 @@ use ropy_core::config::settings::SettingsError;
 use rust_i18n::t;
 
 use crate::{
-    config::{CaptureSettings, LayoutMode, Settings, language_id::Language},
+    config::{AutoStartSync, CaptureSettings, LayoutMode, Settings, language_id::Language},
     utils::lock_or_recover,
 };
 
@@ -19,6 +19,7 @@ use crate::{
 pub(crate) struct GlobalSettings {
     settings: Settings,
     config_file: Option<PathBuf>,
+    autostart: AutoStartSync,
 }
 
 impl Global for GlobalSettings {}
@@ -28,11 +29,16 @@ impl GlobalSettings {
         Self::at_path(settings, Settings::config_file().ok())
     }
 
-    pub(crate) const fn at_path(settings: Settings, config_file: Option<PathBuf>) -> Self {
+    pub(crate) fn at_path(settings: Settings, config_file: Option<PathBuf>) -> Self {
         Self {
+            autostart: AutoStartSync::new(settings.autostart.enabled),
             settings,
             config_file,
         }
+    }
+
+    pub(crate) fn autostart(cx: &App) -> &AutoStartSync {
+        &Self::global(cx).autostart
     }
 
     pub(crate) fn read<R>(cx: &App, reader: impl FnOnce(&Settings) -> R) -> R {

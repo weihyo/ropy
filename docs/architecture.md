@@ -43,7 +43,7 @@ The diagram shows application dependencies, not every third-party dependency. In
 
 Localization uses `rust-i18n` directly: `main.rs` embeds `assets/locales/*.toml` with English fallback; UI code calls `t!`. Startup and successful language changes set the shared rust-i18n locale used by both Ropy and GPUI Component. Language changes also refresh retained selector labels, input placeholders and native tray menus through the application-owned `TrayState`. The theme catalog stores diagnostic arguments and formats them in the current language when the panel renders. Linux uses the KSNI D-Bus backend, whose worker threads are managed by `tray-icon`; no GTK event loop is required. Promo fixtures and translation tests pass an explicit locale so they do not change process-wide language state. Core retains only the serializable `Language` identifier and has no translation dependency.
 
-`config/autostart.rs` remains a desktop adapter. The settings and identifier modules live in core; the desktop `config` module re-exports their types alongside the autostart adapter. Likewise, `utils` contains application facilities such as logging, lock recovery, file-manager launching and single-instance enforcement; it is not a core API.
+`config/autostart.rs` serializes launch and settings changes to the native login registration. A successful settings change cancels any pending launch reconciliation. The settings and identifier modules live in core; the desktop `config` module re-exports their types alongside the autostart adapter. Likewise, `utils` contains application facilities such as logging, lock recovery, file-manager launching and single-instance enforcement; it is not a core API.
 
 ## History and payload ownership
 

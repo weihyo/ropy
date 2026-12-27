@@ -1,4 +1,8 @@
-use std::{env, path::Path};
+use std::{
+    env,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 #[cfg(target_os = "macos")]
 use auto_launch::MacOSLaunchMode;
@@ -25,9 +29,52 @@ pub(crate) enum AutoStartError {
     StatusCheck(String),
 }
 
+/// The startup task and the settings panel can reach the OS in either order.
+/// Keep the lock through the native write. A successful settings change
+/// retires the launch snapshot even if the background task hasn't started.
+#[derive(Debug, Clone)]
+pub(crate) struct AutoStartSync {
+    pending_launch: Arc<Mutex<Option<bool>>>,
+}
+
+impl AutoStartSync {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self {
+            pending_launch: Arc::new(Mutex::new(Some(enabled))),
+        }
+    }
+
+    pub(crate) fn on_launch(&self) -> Result<(), AutoStartError> {
+        self.sync_with(None, Self::apply)
+    }
+
+    pub(crate) fn set_enabled(&self, enabled: bool) -> Result<(), AutoStartError> {
+        self.sync_with(Some(enabled), Self::apply)
+    }
+
+    fn apply(enabled: bool) -> Result<(), AutoStartError> {
+        AutoStartManager::new(crate::constants::APP_NAME)?.sync_state(enabled)
+    }
+
+    fn sync_with(
+        &self,
+        change: Option<bool>,
+        apply: impl FnOnce(bool) -> Result<(), AutoStartError>,
+    ) -> Result<(), AutoStartError> {
+        let mut pending = crate::utils::lock_or_recover(&self.pending_launch);
+        let Some(enabled) = change.or(*pending) else {
+            return Ok(());
+        };
+        apply(enabled)?;
+        *pending = None;
+        drop(pending);
+        Ok(())
+    }
+}
+
 /// Manages the platform login registration. The app always boots hidden into
 /// the tray, so system-triggered launches need no additional CLI flag.
-pub(crate) struct AutoStartManager {
+struct AutoStartManager {
     #[cfg(target_os = "linux")]
     desktop_entry: linux::DesktopEntry,
     #[cfg(not(target_os = "linux"))]
@@ -37,7 +84,7 @@ pub(crate) struct AutoStartManager {
 }
 
 impl AutoStartManager {
-    pub(crate) fn new(app_name: &str) -> Result<Self, AutoStartError> {
+    fn new(app_name: &str) -> Result<Self, AutoStartError> {
         let app_path = Self::get_app_path()?;
 
         #[cfg(target_os = "linux")]
@@ -124,7 +171,7 @@ impl AutoStartManager {
 
     /// Reconcile the registered target as well as the enabled state. Matching
     /// registrations are left intact to avoid unnecessary native writes.
-    pub(crate) fn sync_state(&self, enabled: bool) -> Result<(), AutoStartError> {
+    fn sync_state(&self, enabled: bool) -> Result<(), AutoStartError> {
         #[cfg(target_os = "linux")]
         {
             self.desktop_entry.sync_state(enabled)
@@ -243,6 +290,42 @@ fn normalise_scoop_path(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_delayed_launch_cannot_undo_a_saved_autostart_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let entry = linux::DesktopEntry::new(directory.path(), "Ropy", "/opt/ropy");
+        let sync = AutoStartSync::new(false);
+        let delayed = sync.clone();
+        sync.sync_with(Some(true), |enabled| entry.sync_state(enabled))?;
+        delayed.sync_with(None, |enabled| entry.sync_state(enabled))?;
+        let path = directory.path().join("autostart/Ropy.desktop");
+        assert!(path.is_file());
+
+        sync.sync_with(Some(false), |enabled| entry.sync_state(enabled))?;
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn test_failed_autostart_change_keeps_launch_reconciliation_pending()
+    -> Result<(), AutoStartError> {
+        let sync = AutoStartSync::new(true);
+        assert!(
+            sync.sync_with(Some(false), |_| Err(AutoStartError::Disable(
+                "failed".into()
+            )))
+            .is_err()
+        );
+        let mut applied = None;
+        sync.sync_with(None, |enabled| {
+            applied = Some(enabled);
+            Ok(())
+        })?;
+        assert_eq!(applied, Some(true));
+        Ok(())
+    }
 
     #[test]
     fn test_autostart_manager_creation() {
