@@ -442,7 +442,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
     }
 
     /// Persist an image record whose payload already lives at `file_path`.
-    /// On a duplicate hash the new file is deleted to avoid leaking sidecar
+    /// On a duplicate hash the new owned file is deleted to avoid leaking sidecar
     /// blobs, and only `created_at` is bumped on the existing record.
     ///
     /// # Errors
