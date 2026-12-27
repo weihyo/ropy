@@ -59,10 +59,10 @@ Startup does not rewrite the file. The next successful settings save writes the 
 
 ## Recovery after a load error
 
-If the configuration cannot be read or parsed, Ropy uses protected recovery defaults and shows a persistent alert. Ropy pauses clipboard capture, settings saves, configurable history shortcuts and automatic history cleanup. You can still browse and search every readable record. Ropy does not overwrite the broken file with defaults.
+If the configuration cannot be read or parsed, Ropy uses protected recovery defaults and shows a persistent alert. This includes a `config.toml` symlink whose target is missing. Ropy pauses clipboard capture, settings saves, configurable history shortcuts and automatic history cleanup. You can still browse and search every readable record. Ropy does not overwrite the broken file with defaults.
 
 1. Keep a copy of the original file and note the reported error. Quit Ropy before repairs.
-2. Repair the TOML, value types or file permissions at the path above. For shortcut-specific errors, follow [Configuration errors](keybindings.md#configuration-errors); a valid TOML file with an invalid shortcut catalog has a separate recovery path.
+2. Repair the TOML, value types, file permissions or symlink target at the path above. For shortcut-specific errors, follow [Configuration errors](keybindings.md#configuration-errors); a valid TOML file with an invalid shortcut catalog has a separate recovery path.
 3. Restart Ropy. Confirm that the recovery alert is gone, intended settings loaded and shortcuts work before making further changes.
 
 If you intentionally start over, move the backed-up configuration out of the way while Ropy is stopped, then restart with defaults. Review retention settings before resuming normal use: defaults permit automatic cleanup. Do not delete clipboard databases or payload directories to repair a settings file.
