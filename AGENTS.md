@@ -25,7 +25,7 @@ Before starting any change intended for commit, read [contribute](.agents/skills
 
 ## Project Documentation
 
-For writing, reviewing or migrating Ropy documentation, read the project [project-doc](./.agents/skills/project-doc/SKILL.md) skill. It owns documentation structure, fact sources, translation scope and verification expectations. Use the [documentation index](./docs/README.md) to find the page responsible for a task; do not duplicate verification procedures or GPUI rules here.
+For writing, reviewing or migrating Ropy documentation, follow [docs/AGENTS.md](./docs/AGENTS.md). It owns documentation ownership, bilingual alignment, generated artifacts and verification expectations. Use the [documentation index](./docs/README.md) to find the page responsible for a task; do not duplicate verification procedures or GPUI rules here.
 
 ## GPUI Skills
 
