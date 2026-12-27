@@ -80,9 +80,9 @@ jobs:
       linux-apt-packages: dbus pkg-config libfontconfig-dev libxdo-dev libxkbcommon-x11-dev xauth xvfb
       timeout-minutes: 45
 
-  ci:
-    # Branch protection requires this check even when an upstream job was skipped.
-    name: Precheck (fmt + clippy + test + i18n/icons/themes)
+  gate:
+    # Report a failure even when an upstream job was skipped.
+    name: CI
     needs: [scope, light-check, core, desktop]
     if: always()
     runs-on: ubuntu-24.04
@@ -101,3 +101,16 @@ jobs:
           [[ "$SCOPE" == full || ( "$GITHUB_EVENT_NAME" == pull_request && "$SCOPE" == docs ) ]]
           [[ "$CLASSIFY" == success && "$LIGHT_RESULT" == success && "$CORE_RESULT" == success && "$DESKTOP_RESULT" == success ]]
           echo "Passed the $SCOPE plan." >> "$GITHUB_STEP_SUMMARY"
+
+  # Keep existing branch protection effective until it requires CI instead.
+  legacy-precheck:
+    name: Precheck (fmt + clippy + test + i18n/icons/themes)
+    needs: gate
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require the CI gate to pass
+        env:
+          GATE_RESULT: ${{ needs.gate.result }}
+        run: test "$GATE_RESULT" = success

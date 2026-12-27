@@ -3,7 +3,7 @@
     "strict": true,
     "checks": [
       {
-        "context": "Precheck (fmt + clippy + test + i18n/icons/themes)",
+        "context": "CI",
         "app_id": 15368
       },
       {
