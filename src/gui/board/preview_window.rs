@@ -6,9 +6,9 @@ mod image_viewport;
 use std::{ops::ControlFlow, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext, AsKeystroke, Bounds, Context, DisplayId, Entity,
-    FocusHandle, KeyDownEvent, KeyUpEvent, ListAlignment, ListState, MouseButton, Pixels, Point,
-    Render, SharedString, Size, StyledImage, Subscription, Task, WeakEntity, Window, WindowBounds,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, FocusHandle,
+    KeyDownEvent, KeyUpEvent, ListAlignment, ListState, MouseButton, Pixels, Point, Render,
+    SharedString, Size, StyledImage, Subscription, Task, WeakEntity, Window, WindowBounds,
     WindowKind, WindowOptions,
     base::TestSupportExt,
     component::{
@@ -40,11 +40,20 @@ use crate::{
 };
 use image_viewport::ImageViewport;
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Default)]
 pub(super) enum PreviewKeyState {
     #[default]
     Released,
-    Held,
+    Resolving {
+        _observer: Subscription,
+    },
+    Held(String),
+}
+
+impl PreviewKeyState {
+    const fn is_held(&self) -> bool {
+        !matches!(self, Self::Released)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -375,18 +384,6 @@ fn preview_bounds(
     Bounds::new(point(x, y), size(width, height))
 }
 
-pub(super) fn is_preview_key(key: &str, cx: &App) -> bool {
-    cx.key_bindings()
-        .borrow()
-        .bindings_for_action(&PreviewSelection)
-        .any(|binding| {
-            binding
-                .keystrokes()
-                .last()
-                .is_some_and(|stroke| stroke.as_keystroke().key == key)
-        })
-}
-
 const PREVIEW_HOVER_OPEN_DELAY: Duration = Duration::from_millis(350);
 const PREVIEW_HOVER_GRID_SWITCH_DELAY: Duration = Duration::from_millis(250);
 const PREVIEW_HOVER_CLOSE_DELAY: Duration = Duration::from_millis(200);
@@ -469,7 +466,7 @@ impl RopyBoard {
                 || self.ui_state.any_overlay_visible()
                 || window.has_active_dialog(cx)
                 || self.active_panel != ActivePanel::ClipboardList
-                || self.preview_key == PreviewKeyState::Held
+                || self.preview_key.is_held()
                 || self.is_hold_preview_active()
             {
                 return;
@@ -645,7 +642,7 @@ impl RopyBoard {
 
     pub(super) fn open_preview(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.cancel_hover_preview(cx);
-        if self.preview_key == PreviewKeyState::Held
+        if self.preview_key.is_held()
             || self.preview_window.is_some()
             || !GlobalSettings::read(cx, |s| s.preview.space_preview_enabled)
             || self.active_panel != ActivePanel::ClipboardList
@@ -669,6 +666,22 @@ impl RopyBoard {
         let Some(source) = self.record_source(id, cx) else {
             return;
         };
+        if mode == PreviewMode::Hold {
+            // GPUI reports the actual keystroke just after dispatching the action.
+            // Drop the observer on the first match so aliases cannot take over.
+            let observer = cx.observe_keystrokes(|board, event, _, _| {
+                if event
+                    .action
+                    .as_deref()
+                    .is_some_and(|action| action.partial_eq(&PreviewSelection))
+                {
+                    board.preview_key = PreviewKeyState::Held(event.keystroke.key.clone());
+                }
+            });
+            self.preview_key = PreviewKeyState::Resolving {
+                _observer: observer,
+            };
+        }
         if let super::history::RecordSource::Supplied(record) = &source
             && record.content_type != ContentType::Image
         {
@@ -692,7 +705,7 @@ impl RopyBoard {
             let _ = board.update_in(cx, |board, window, cx| {
                 let current = match mode {
                     PreviewMode::Hold => {
-                        board.preview_key == PreviewKeyState::Held
+                        board.preview_key.is_held()
                             && board.filtered_record_id_at(board.selected_index) == Some(id)
                     }
                     PreviewMode::Hover => {
@@ -719,10 +732,7 @@ impl RopyBoard {
             });
         });
         match mode {
-            PreviewMode::Hold => {
-                self.preview_key = PreviewKeyState::Held;
-                self.hold_preview_load = Some(task);
-            }
+            PreviewMode::Hold => self.hold_preview_load = Some(task),
             PreviewMode::Hover => self.hover_preview.open_task = Some(task),
         }
     }
@@ -770,9 +780,6 @@ impl RopyBoard {
         let Some(content) = content else {
             return;
         };
-        if mode == PreviewMode::Hold {
-            self.preview_key = PreviewKeyState::Held;
-        }
         let request = std::rc::Rc::new(());
         self.preview_open_request = Some(request.clone());
         let preview_owner = cx.weak_entity();
@@ -898,7 +905,7 @@ impl RopyBoard {
         }
         self.preview_open_request = None;
         let current = match mode {
-            PreviewMode::Hold => self.preview_key == PreviewKeyState::Held,
+            PreviewMode::Hold => self.preview_key.is_held(),
             PreviewMode::Hover => {
                 self.hover_preview.hovered_record_id == Some(record_id)
                     && (preview_active || crate::gui::window::has_native_focus(window))
@@ -909,6 +916,14 @@ impl RopyBoard {
             && self.active_panel == ActivePanel::ClipboardList
             && !self.ui_state.any_overlay_visible()
             && !window.has_active_dialog(cx)
+    }
+
+    pub(super) fn release_preview_key(&mut self, key: &str, cx: &mut Context<'_, Self>) {
+        // Focus and modifiers may change while the triggering key stays down.
+        if matches!(&self.preview_key, PreviewKeyState::Held(held) if held == key) {
+            self.preview_key = PreviewKeyState::Released;
+            self.close_preview(cx);
+        }
     }
 
     pub(super) fn close_preview(&mut self, cx: &mut Context<'_, Self>) -> bool {
@@ -1135,7 +1150,12 @@ impl PreviewWindow {
         }
     }
 
-    fn request_close(&self, window: &Window, cx: &mut Context<'_, Self>) {
+    fn request_close(
+        &self,
+        released_key: Option<String>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let owner = self.owner.clone();
         let handle = window.window_handle();
         cx.defer(move |cx| {
@@ -1146,7 +1166,11 @@ impl PreviewWindow {
                     .as_ref()
                     .is_some_and(|session| session.handle == handle)
                 {
-                    board.close_preview(cx);
+                    if let Some(key) = released_key {
+                        board.release_preview_key(&key, cx);
+                    } else {
+                        board.close_preview(cx);
+                    }
                 }
             });
         });
@@ -1330,7 +1354,9 @@ impl PreviewWindow {
                     .icon(IconName::Close)
                     .accessibility_label(t!("preview_close"))
                     .tooltip(t!("preview_close"))
-                    .on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.request_close(None, window, cx)),
+                    ),
             )
     }
 
@@ -1442,18 +1468,11 @@ impl Render for PreviewWindow {
                 });
             }))
             .capture_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
-                if is_preview_key(&event.keystroke.key, cx) {
-                    let owner = this.owner.clone();
-                    cx.defer(move |cx| {
-                        let _ = owner
-                            .update(cx, |board, _| board.preview_key = PreviewKeyState::Released);
-                    });
-                    this.request_close(window, cx);
-                }
+                this.request_close(Some(event.keystroke.key.clone()), window, cx);
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.request_close(window, cx);
+                    this.request_close(None, window, cx);
                     cx.stop_propagation();
                 }
             }))

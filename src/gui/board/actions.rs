@@ -548,12 +548,6 @@ impl RopyBoard {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        // Focus may have moved into search or another panel since the preview
-        // key was pressed. Ignore modifiers on release, which can change while held.
-        let released_preview_key = super::preview_window::is_preview_key(&event.keystroke.key, cx);
-        if released_preview_key {
-            self.preview_key = super::preview_window::PreviewKeyState::Released;
-            self.close_preview(cx);
-        }
+        self.release_preview_key(&event.keystroke.key, cx);
     }
 }
