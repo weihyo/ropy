@@ -1,23 +1,23 @@
 //! File commands for user themes; I/O completes before updating the UI snapshot.
 
 use gpui_kit::{AppContext, Context, Window};
-use rust_i18n::t;
 
 use super::RopyBoard;
-use crate::gui::{settings::GlobalSettings, theme::ThemeCatalog};
+use crate::gui::{
+    board::theme_workspace::ThemeFileState, settings::GlobalSettings, theme::ThemeCatalog,
+};
 
 impl RopyBoard {
     pub(crate) fn reload_themes(&mut self, cx: &mut Context<'_, Self>) {
-        if self.theme_files.busy {
+        if self.theme_files.is_busy() {
             return;
         }
         let Some(directory) = GlobalSettings::themes_directory(cx) else {
-            self.theme_files.message = Some(t!("themes_location_failed").to_string());
+            self.theme_files = ThemeFileState::LocationUnavailable;
             cx.notify();
             return;
         };
-        self.theme_files.busy = true;
-        self.theme_files.message = None;
+        self.theme_files = ThemeFileState::Busy;
         cx.notify();
         let catalog = ThemeCatalog::global(cx).clone();
         let task = cx.background_spawn(async move { catalog.reload(&directory) });
@@ -25,7 +25,7 @@ impl RopyBoard {
             let catalog = task.await;
             let _ = board.update(cx, |board, cx| {
                 cx.set_global(catalog);
-                board.theme_files.busy = false;
+                board.theme_files = ThemeFileState::Idle;
                 cx.notify();
             });
         })
@@ -41,11 +41,11 @@ impl RopyBoard {
     }
 
     fn theme_file_command(&mut self, export: bool, window: &Window, cx: &mut Context<'_, Self>) {
-        if self.theme_files.busy {
+        if self.theme_files.is_busy() {
             return;
         }
         let Some(directory) = GlobalSettings::themes_directory(cx) else {
-            self.theme_files.message = Some(t!("themes_location_failed").to_string());
+            self.theme_files = ThemeFileState::LocationUnavailable;
             cx.notify();
             return;
         };
@@ -61,7 +61,7 @@ impl RopyBoard {
             );
             let Some(source) = catalog.source(&id).map(str::to_owned) else {
                 tracing::warn!(theme_id = %id.code(), "theme source missing for export");
-                self.theme_files.message = Some(t!("themes_file_command_failed").to_string());
+                self.theme_files = ThemeFileState::CommandFailed;
                 cx.notify();
                 return;
             };
@@ -69,8 +69,7 @@ impl RopyBoard {
         } else {
             None
         };
-        self.theme_files.busy = true;
-        self.theme_files.message = None;
+        self.theme_files = ThemeFileState::Busy;
         cx.notify();
         let task =
             cx.background_spawn(
@@ -100,11 +99,13 @@ impl RopyBoard {
             }
             .await;
             let _ = board.update(cx, |board, cx| {
-                board.theme_files.busy = false;
-                if let Err(error) = result {
-                    tracing::warn!(%error, "theme file command failed");
-                    board.theme_files.message = Some(t!("themes_file_command_failed").to_string());
-                }
+                board.theme_files = match result {
+                    Ok(()) => ThemeFileState::Idle,
+                    Err(error) => {
+                        tracing::warn!(%error, "theme file command failed");
+                        ThemeFileState::CommandFailed
+                    }
+                };
                 cx.notify();
             });
         })

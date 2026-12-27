@@ -19,10 +19,31 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-#[derive(Default)]
-pub(crate) struct ThemeFileState {
-    pub(crate) busy: bool,
-    pub(crate) message: Option<String>,
+#[derive(Default, Clone, Copy)]
+pub(crate) enum ThemeFileState {
+    #[default]
+    Idle,
+    Busy,
+    LocationUnavailable,
+    CommandFailed,
+}
+
+impl ThemeFileState {
+    pub(crate) const fn is_busy(self) -> bool {
+        matches!(self, Self::Busy)
+    }
+
+    pub(crate) fn message(self, locale: &str) -> Option<String> {
+        match self {
+            Self::Idle | Self::Busy => None,
+            Self::LocationUnavailable => {
+                Some(t!("themes_location_failed", locale = locale).into_owned())
+            }
+            Self::CommandFailed => {
+                Some(t!("themes_file_command_failed", locale = locale).into_owned())
+            }
+        }
+    }
 }
 
 pub(crate) struct ThemeWorkspace {
@@ -164,7 +185,7 @@ impl RopyBoard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.theme_files.busy {
+        if self.theme_files.is_busy() {
             return;
         }
         let Some(workspace) = &mut self.theme_workspace else {
@@ -224,7 +245,7 @@ impl RopyBoard {
     }
 
     pub(crate) fn use_selected_theme(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.theme_files.busy {
+        if self.theme_files.is_busy() {
             return;
         }
         let Some(workspace) = &mut self.theme_workspace else {
@@ -257,7 +278,7 @@ impl RopyBoard {
     }
 
     pub(crate) fn save_theme_draft(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.theme_files.busy {
+        if self.theme_files.is_busy() {
             return;
         }
         let Some(workspace) = &mut self.theme_workspace else {

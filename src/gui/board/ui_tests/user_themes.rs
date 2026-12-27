@@ -129,7 +129,7 @@ fn test_user_theme_selection_reload_and_failure_preserve_saved_choice(cx: &mut T
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
-        assert!(!board.read(cx).theme_files.busy);
+        assert!(!board.read(cx).theme_files.is_busy());
         assert_eq!(
             gpui_kit::component::Theme::global(cx).background,
             gpui_kit::rgb(0x0023_4567).into()
@@ -142,7 +142,7 @@ fn test_user_theme_selection_reload_and_failure_preserve_saved_choice(cx: &mut T
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(ThemeCatalog::global(cx).diagnostics.len(), 1);
+        assert_eq!(ThemeCatalog::global(cx).diagnostics("en").len(), 1);
         assert_eq!(
             gpui_kit::component::Theme::global(cx).background,
             gpui_kit::rgb(0x0023_4567).into()
@@ -161,6 +161,22 @@ fn test_user_theme_selection_reload_and_failure_preserve_saved_choice(cx: &mut T
             .code(),
         "user:midnight"
     );
+}
+
+#[gpui_kit::test]
+fn test_theme_file_failure_uses_the_current_language(cx: &TestAppContext) {
+    let (_, board, _) = open_board(cx, vec![]);
+    cx.update(|cx| {
+        cx.set_global(GlobalSettings::at_path(Settings::default(), None));
+        board.update(cx, RopyBoard::reload_themes);
+        let state = board.read(cx).theme_files;
+        for locale in ["en", "zh-CN"] {
+            assert_eq!(
+                state.message(locale).unwrap(),
+                t!("themes_location_failed", locale = locale)
+            );
+        }
+    });
 }
 
 #[gpui_kit::test]
@@ -199,8 +215,10 @@ fn test_user_theme_export_writes_complete_template_without_changing_selection(
     let catalog = ThemeCatalog::default().reload(&directory.path().join("themes"));
     assert!(catalog.get(&ThemeId::new("user:exported")).is_some());
     cx.update(|cx| {
-        assert!(!board.read(cx).theme_files.busy);
-        assert!(board.read(cx).theme_files.message.is_none());
+        assert!(matches!(
+            board.read(cx).theme_files,
+            crate::gui::board::theme_workspace::ThemeFileState::Idle
+        ));
         assert_eq!(
             GlobalSettings::read(cx, |settings| settings.theme.clone()),
             ThemeId::default()
@@ -275,7 +293,7 @@ fn test_theme_workspace_save_failure_preserves_draft_then_retry_persists(cx: &mu
     let settings = Settings::load_from_dir(directory.path()).unwrap();
     assert!(settings.theme.code().starts_with("user:custom-"));
     let catalog = ThemeCatalog::default().reload(&directory.path().join("themes"));
-    assert_eq!(catalog.diagnostics, Vec::<String>::new());
+    assert_eq!(catalog.diagnostics("en").len(), 0);
     assert_eq!(
         catalog.get(&settings.theme).unwrap().palette().background,
         0x0012_3456
@@ -341,7 +359,7 @@ fn test_theme_save_while_reload_busy_preserves_draft_and_disk(cx: &mut TestAppCo
         window.click("theme-new", cx);
         board.update(cx, RopyBoard::reload_themes);
         window.render_frame(cx);
-        assert!(board.read(cx).theme_files.busy);
+        assert!(board.read(cx).theme_files.is_busy());
         assert_eq!(window.find("theme-save").disabled(), Some(true));
         window.click("theme-save", cx);
         assert!(
@@ -360,7 +378,7 @@ fn test_theme_save_while_reload_busy_preserves_draft_and_disk(cx: &mut TestAppCo
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(!board.read(cx).theme_files.busy);
+        assert!(!board.read(cx).theme_files.is_busy());
         assert_ne!(window.find("theme-save").disabled(), Some(true));
     })
     .unwrap();
@@ -504,7 +522,7 @@ fn test_user_theme_edit_updates_existing_file_in_place(cx: &mut TestAppContext) 
     let settings = Settings::load_from_dir(directory.path()).unwrap();
     assert_eq!(settings.theme.code(), "user:midnight");
     let catalog = ThemeCatalog::default().reload(&themes);
-    assert_eq!(catalog.diagnostics, Vec::<String>::new());
+    assert_eq!(catalog.diagnostics("en").len(), 0);
     let edited = catalog.get(&ThemeId::new("user:midnight")).unwrap();
     assert_eq!(edited.name(), "Midnight Edited");
     assert_eq!(edited.palette().background, 0x0034_5678);

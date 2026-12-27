@@ -24,6 +24,7 @@ All notable changes to this project will be documented in this file.
 - Copying an image again after moving your profile now restores a missing image file.
 - When rich text is unreadable, Ropy now prefers an available image over plain text if both formats are enabled.
 - Releasing a different preview shortcut no longer closes a preview while you hold the original key.
+- Custom theme errors now follow language changes without reloading the theme files.
 
 ## [0.8.1] - 2026-12-23
 
