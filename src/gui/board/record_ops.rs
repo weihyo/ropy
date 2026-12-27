@@ -20,7 +20,7 @@ use crate::{
     },
     gui::{repository::GlobalRepository, settings::GlobalSettings},
     repository::{ClipboardRepository, errors::RepositoryError},
-    utils::{lock_or_recover, read_or_recover},
+    utils::{lock_or_recover, read_or_recover, write_or_recover},
 };
 
 const TOGGLE_PROGRESS_DELAY: Duration = Duration::from_millis(150);
@@ -32,6 +32,13 @@ pub(super) enum HistoryMutation {
     Delete(u64),
     ToggleFavorite(u64),
     TogglePin(u64),
+}
+
+#[derive(Clone, Copy)]
+enum CommittedChange {
+    Removal,
+    Favorite(u64, bool),
+    Pin(u64, bool),
 }
 
 #[derive(Default)]
@@ -96,7 +103,7 @@ impl HistoryMutation {
         self,
         repo: &ClipboardRepository,
         tracker: &Mutex<CopyTracker>,
-    ) -> Result<(), RepositoryError> {
+    ) -> Result<CommittedChange, RepositoryError> {
         match self {
             Self::ClearAll => {
                 clear_tracked_history(repo, tracker)?;
@@ -108,11 +115,13 @@ impl HistoryMutation {
                 delete_tracked_record(repo, id, tracker)?;
             }
             Self::ToggleFavorite(id) => {
-                repo.toggle_favorite(id)?;
+                return Ok(CommittedChange::Favorite(id, repo.toggle_favorite(id)?));
             }
-            Self::TogglePin(id) => repo.toggle_pin(id)?,
+            Self::TogglePin(id) => {
+                return Ok(CommittedChange::Pin(id, repo.toggle_pin_and_get(id)?));
+            }
         }
-        Ok(())
+        Ok(CommittedChange::Removal)
     }
 }
 
@@ -282,7 +291,10 @@ impl RopyBoard {
             let result = task.await;
             let _ = board.update(cx, |board, cx| {
                 board.history_mutation = match result {
-                    Ok(()) => HistoryMutationState::Idle,
+                    Ok(change) => {
+                        board.apply_committed_change(change);
+                        HistoryMutationState::Idle
+                    }
                     Err(error) => {
                         tracing::warn!(%error, ?operation, "history operation failed");
                         HistoryMutationState::Failed(operation)
@@ -296,6 +308,36 @@ impl RopyBoard {
         })
         .detach();
         cx.notify();
+    }
+
+    // Rows stay interactive during refresh and after a failed read. Publish
+    // deletion protection before admitting the next keyboard or mouse action.
+    fn apply_committed_change(&mut self, change: CommittedChange) {
+        match change {
+            CommittedChange::Removal => {}
+            CommittedChange::Favorite(id, favorite) => {
+                let favorites = Arc::make_mut(&mut self.favorite_ids);
+                if favorite {
+                    favorites.insert(id);
+                } else {
+                    favorites.remove(&id);
+                }
+            }
+            CommittedChange::Pin(id, pinned) => {
+                if let Some(row) = Arc::make_mut(&mut self.history.rows)
+                    .iter_mut()
+                    .find(|row| row.id == id)
+                {
+                    row.pinned = pinned;
+                }
+                if let Some(record) = write_or_recover(&self.records)
+                    .iter_mut()
+                    .find(|record| record.id == id)
+                {
+                    record.pinned = pinned;
+                }
+            }
+        }
     }
 
     pub(crate) fn clear_history(&mut self, cx: &mut Context<'_, Self>) {

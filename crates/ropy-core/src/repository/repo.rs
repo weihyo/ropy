@@ -643,6 +643,14 @@ impl<B: StorageBackend> ClipboardRepository<B> {
     /// Returns an error if the record does not exist or cannot be read, encoded,
     /// or transactionally updated.
     pub fn toggle_pin(&self, id: u64) -> Result<(), RepositoryError> {
+        self.toggle_pin_and_get(id).map(|_| ())
+    }
+
+    /// Toggle the pin and return its committed state without a second read.
+    ///
+    /// # Errors
+    /// Returns an error if the record is missing or the update fails.
+    pub fn toggle_pin_and_get(&self, id: u64) -> Result<bool, RepositoryError> {
         let _operation = self.lock_operation();
         let mut record = self
             .get_by_id(id)?
@@ -652,7 +660,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
 
         let key = id.to_be_bytes();
         self.put_indexed_record(&key, &record)?;
-        Ok(())
+        Ok(record.pinned)
     }
 
     /// Delete a record and its payload files, returning whether it existed.

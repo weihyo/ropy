@@ -19,6 +19,7 @@ All notable changes to this project will be documented in this file.
 ### Bug fixes
 
 - Unreadable history entries no longer cause cleanup to delete readable entries within the storage limit.
+- Ropy now asks before deleting a newly pinned or favorited record even if refreshing history fails.
 
 ## [0.8.1] - 2026-12-23
 
