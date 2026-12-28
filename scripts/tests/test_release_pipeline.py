@@ -818,6 +818,151 @@ class ReleasePipelineTests(unittest.TestCase):
                         runner=refusal_runner,
                     )
 
+    def test_publish_retries_delayed_draft_visibility_and_fails_closed(self):
+        repo, revision, assets_dir, meta_path, notes_path, metadata = self._prepare_assembled_for_publish()
+        notes_body = notes_path.read_text(encoding="utf-8")
+
+        def make_remote_asset(name: str):
+            info = metadata["assets"][name]
+            return {
+                "name": name,
+                "state": "uploaded",
+                "size": info["size"],
+                "digest": f"sha256:{info['sha256']}",
+            }
+
+        def make_draft(release_id: int, *, draft: bool = True):
+            return {
+                "id": release_id,
+                "tag_name": "v0.8.1-rc.1",
+                "target_commitish": revision,
+                "draft": draft,
+                "prerelease": True,
+                "name": metadata["title"],
+                "body": notes_body,
+                "assets": [],
+            }
+
+        # 1. Eventual consistency lag after draft creation recovers without re-creating draft.
+        created_draft = make_draft(910)
+        state = {"creates": 0, "post_create_polls": 0, "uploaded": [], "patched": False}
+        sleeps: list[float] = []
+
+        def delayed_runner(cmd):
+            if cmd[:4] == ["gh", "api", "--paginate", "--slurp"]:
+                if state["creates"] == 0:
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps([[]]), "")
+                state["post_create_polls"] += 1
+                visible = [created_draft] if state["post_create_polls"] >= 3 else []
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([visible]), "")
+            if cmd[:3] == ["gh", "release", "create"]:
+                state["creates"] += 1
+                return subprocess.CompletedProcess(cmd, 0, "https://github.com/weihyo/ropy/releases/tag/untagged-123\n", "")
+            if cmd[:4] == ["gh", "api", "--method", "POST"] and "uploads.github.com" in cmd[4]:
+                name = cmd[4].split("?name=", 1)[1]
+                state["uploaded"].append(name)
+                created_draft["assets"].append(make_remote_asset(name))
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            if cmd[:2] == ["gh", "api"] and cmd[2] == "repos/weihyo/ropy/releases/910":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(created_draft), "")
+            if cmd[:4] == ["gh", "api", "--method", "PATCH"] and cmd[4] == "repos/weihyo/ropy/releases/910":
+                state["patched"] = True
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        release_id = self.mod.publish_release(
+            self.config,
+            assets_dir,
+            meta_path,
+            notes_path,
+            repository="weihyo/ropy",
+            tag="v0.8.1-rc.1",
+            revision=revision,
+            title=metadata["title"],
+            prerelease=True,
+            repo_root=repo,
+            runner=delayed_runner,
+            draft_lookup_delays=(0.5, 1.0),
+            sleep=sleeps.append,
+        )
+        self.assertEqual(release_id, 910)
+        self.assertEqual(state["creates"], 1)
+        self.assertEqual(state["post_create_polls"], 3)
+        self.assertEqual(sleeps, [0.5, 1.0])
+        self.assertEqual(len(state["uploaded"]), 21)
+        self.assertTrue(state["patched"])
+
+        # 2. Exhausted retries fail closed without re-creating, uploading or publishing.
+        exhausted = {"creates": 0, "polls": 0}
+        exhausted_sleeps: list[float] = []
+
+        def missing_runner(cmd):
+            if cmd[:4] == ["gh", "api", "--paginate", "--slurp"]:
+                if exhausted["creates"] > 0:
+                    exhausted["polls"] += 1
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([[]]), "")
+            if cmd[:3] == ["gh", "release", "create"]:
+                exhausted["creates"] += 1
+                return subprocess.CompletedProcess(cmd, 0, "https://github.com/weihyo/ropy/releases/tag/untagged-456\n", "")
+            raise AssertionError(f"Unexpected mutation after missing draft: {cmd}")
+
+        with self.assertRaisesRegex(RuntimeError, "found 0 after 3 attempts"):
+            self.mod.publish_release(
+                self.config,
+                assets_dir,
+                meta_path,
+                notes_path,
+                repository="weihyo/ropy",
+                tag="v0.8.1-rc.1",
+                revision=revision,
+                title=metadata["title"],
+                prerelease=True,
+                repo_root=repo,
+                runner=missing_runner,
+                draft_lookup_delays=(0.5, 1.0),
+                sleep=exhausted_sleeps.append,
+            )
+        self.assertEqual(exhausted, {"creates": 1, "polls": 3})
+        self.assertEqual(exhausted_sleeps, [0.5, 1.0])
+
+        # 3. Conflicts during post-create lookup fail immediately without sleeping.
+        conflict_cases = [
+            ("published release", [make_draft(911, draft=False)], "Published release already exists"),
+            ("duplicate drafts", [make_draft(912), make_draft(913)], "Multiple draft releases"),
+        ]
+        for label, post_create_payload, expected_error in conflict_cases:
+            with self.subTest(case=label):
+                conflict_state = {"creates": 0}
+                conflict_sleeps: list[float] = []
+
+                def conflict_runner(cmd, payload=post_create_payload, st=conflict_state):
+                    if cmd[:4] == ["gh", "api", "--paginate", "--slurp"]:
+                        result_payload = [] if st["creates"] == 0 else payload
+                        return subprocess.CompletedProcess(cmd, 0, json.dumps([result_payload]), "")
+                    if cmd[:3] == ["gh", "release", "create"]:
+                        st["creates"] += 1
+                        return subprocess.CompletedProcess(cmd, 0, "https://github.com/weihyo/ropy/releases/tag/untagged-789\n", "")
+                    raise AssertionError(f"Conflict case {label!r} attempted mutation: {cmd}")
+
+                with self.assertRaisesRegex(ValueError, expected_error):
+                    self.mod.publish_release(
+                        self.config,
+                        assets_dir,
+                        meta_path,
+                        notes_path,
+                        repository="weihyo/ropy",
+                        tag="v0.8.1-rc.1",
+                        revision=revision,
+                        title=metadata["title"],
+                        prerelease=True,
+                        repo_root=repo,
+                        runner=conflict_runner,
+                        draft_lookup_delays=(0.5, 1.0),
+                        sleep=conflict_sleeps.append,
+                    )
+                self.assertEqual(conflict_state["creates"], 1)
+                self.assertEqual(conflict_sleeps, [])
+
     def test_windows_static_msvc_crt_config_env_and_pe_import_guard(self):
         win = self.config.target_by_triple("x86_64-pc-windows-msvc")
         self.assertTrue(win.requires_static_crt)

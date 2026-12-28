@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 from typing import Any
 from urllib.parse import quote
@@ -43,6 +44,7 @@ VALID_FORMATS = frozenset({"tar.xz", "zip"})
 VALID_LAYOUTS = frozenset({"nested", "flat"})
 ALLOWED_ZIP_COMPRESSIONS = frozenset({zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED})
 TARGET_MANIFEST_PREFIX = "target-manifest-"
+DRAFT_LOOKUP_RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0, 15.0)
 
 # Mach-O, ELF and PE header constants for single-architecture verification.
 MACHO_MAGIC_64_LE = 0xFEEDFACF
@@ -1693,6 +1695,47 @@ def _validate_remote_assets(
     return verified
 
 
+def _find_matching_draft(
+    releases: Sequence[dict[str, Any]], tag: str
+) -> dict[str, Any] | None:
+    matching = [rel for rel in releases if rel.get("tag_name") == tag]
+    published = [rel for rel in matching if not rel.get("draft")]
+    if published:
+        raise ValueError(
+            f"Published release already exists for tag {tag!r} (id={published[0].get('id')}); "
+            "refusing to modify published release"
+        )
+    drafts = [rel for rel in matching if rel.get("draft")]
+    if len(drafts) > 1:
+        ids = [rel.get("id") for rel in drafts]
+        raise ValueError(
+            f"Multiple draft releases exist for tag {tag!r} (ids={ids}); resolve manually"
+        )
+    return drafts[0] if drafts else None
+
+
+def _wait_for_created_draft(
+    repository: str,
+    tag: str,
+    runner: Callable[[Sequence[str]], subprocess.CompletedProcess[str]],
+    *,
+    retry_delays: Sequence[float] = DRAFT_LOOKUP_RETRY_DELAYS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Wait for a freshly created draft release to appear in GitHub's list API."""
+    attempts = 1 + len(retry_delays)
+    for index in range(attempts):
+        draft = _find_matching_draft(_list_all_releases(repository, runner), tag)
+        if draft is not None:
+            return draft
+        if index < len(retry_delays):
+            sleep(retry_delays[index])
+    raise RuntimeError(
+        f"Expected one draft release after creation for {tag!r}, "
+        f"found 0 after {attempts} attempts"
+    )
+
+
 def publish_release(
     config: ReleaseConfig,
     assets_dir: Path,
@@ -1707,6 +1750,8 @@ def publish_release(
     repo_root: Path = REPO_ROOT,
     verify_git_tag: bool = True,
     runner: Callable[[Sequence[str]], subprocess.CompletedProcess[str]] = _default_command_runner,
+    draft_lookup_delays: Sequence[float] = DRAFT_LOOKUP_RETRY_DELAYS,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     """Create or safely resume a draft release, verify remote digests, then publish by ID."""
     if verify_git_tag:
@@ -1754,22 +1799,8 @@ def publish_release(
     if not expected_body:
         raise ValueError(f"Release notes file is empty: {notes_file}")
 
-    releases = _list_all_releases(repository, runner)
-    matching = [rel for rel in releases if rel.get("tag_name") == tag]
-    published = [rel for rel in matching if not rel.get("draft")]
-    if published:
-        raise ValueError(
-            f"Published release already exists for tag {tag!r} (id={published[0].get('id')}); "
-            "refusing to modify published release"
-        )
-    drafts = [rel for rel in matching if rel.get("draft")]
-    if len(drafts) > 1:
-        ids = [rel.get("id") for rel in drafts]
-        raise ValueError(
-            f"Multiple draft releases exist for tag {tag!r} (ids={ids}); resolve manually"
-        )
-
-    if not drafts:
+    draft = _find_matching_draft(_list_all_releases(repository, runner), tag)
+    if draft is None:
         create_cmd = [
             "gh",
             "release",
@@ -1793,14 +1824,14 @@ def publish_release(
             raise RuntimeError(
                 f"Failed to create draft release for {tag!r}: {create_result.stderr.strip()}"
             )
-        releases = _list_all_releases(repository, runner)
-        drafts = [rel for rel in releases if rel.get("tag_name") == tag and rel.get("draft")]
-        if len(drafts) != 1:
-            raise RuntimeError(
-                f"Expected one draft release after creation for {tag!r}, found {len(drafts)}"
-            )
+        draft = _wait_for_created_draft(
+            repository,
+            tag,
+            runner,
+            retry_delays=draft_lookup_delays,
+            sleep=sleep,
+        )
 
-    draft = drafts[0]
     release_id = draft.get("id")
     if not isinstance(release_id, int) or isinstance(release_id, bool):
         raise ValueError(f"Invalid draft release id: {release_id!r}")
