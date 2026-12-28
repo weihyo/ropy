@@ -20,7 +20,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read
     outputs:
       publishing: ${{ steps.plan.outputs.publishing }}
       tag: ${{ steps.plan.outputs.tag }}
@@ -61,15 +60,18 @@ jobs:
             echo "publishing=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Require successful main CI before starting native builds
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REVISION: ${{ steps.plan.outputs.revision }}
-        run: python3 scripts/check/check_release_ci.py "$GITHUB_REPOSITORY" "$REVISION"
+  verify-ci:
+    needs: plan
+    if: ${{ needs.plan.outputs.publishing == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: weihyo/workflows/.github/workflows/release-verify.yml@v2
+    with:
+      revision: ${{ needs.plan.outputs.revision }}
 
   build:
-    needs: plan
+    needs: [plan, verify-ci]
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     uses: ./.github/workflows/build-release-artifacts.yml
     with:
@@ -77,6 +79,8 @@ jobs:
       matrix: ${{ needs.plan.outputs.matrix }}
       artifact_prefix: release-target-
       retention_days: 7
+      macos_runner: ${{ needs.verify-ci.outputs.macos-runner }}
+      windows_runner: ${{ needs.verify-ci.outputs.windows-runner }}
 
   assemble:
     name: Assemble and verify release assets
@@ -139,15 +143,24 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  reverify-ci:
+    needs: [plan, assemble]
+    if: ${{ needs.plan.outputs.publishing == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: weihyo/workflows/.github/workflows/release-verify.yml@v2
+    with:
+      revision: ${{ needs.plan.outputs.revision }}
+
   publish:
     name: Publish GitHub Release
-    needs: [plan, assemble]
+    needs: [plan, assemble, reverify-ci]
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
-      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -156,12 +169,6 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-
-      - name: Re-verify successful main CI before publication
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REVISION: ${{ needs.plan.outputs.revision }}
-        run: python3 scripts/check/check_release_ci.py "$GITHUB_REPOSITORY" "$REVISION"
 
       - name: Download verified release assets
         uses: actions/download-artifact@v8

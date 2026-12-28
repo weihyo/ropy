@@ -1022,11 +1022,13 @@ class ReleasePipelineTests(unittest.TestCase):
         # Only publish job may hold contents: write.
         self.assertEqual(release_yml.count("contents: write"), 1)
         # `jobs.plan` must not override check context name so branch protection keeps matching `plan`.
-        plan_block = release_yml.split("  plan:\n", 1)[1].split("  build:\n", 1)[0]
+        plan_block = release_yml.split("  plan:\n", 1)[1].split("  verify-ci:\n", 1)[0]
         self.assertNotRegex(plan_block, r"(?m)^ {4}name[ \t]*:", "jobs.plan must keep literal check context `plan`")
 
         uses_re = re.compile(r"^\s*-?\s*uses:\s*(\S+)", re.MULTILINE)
-        official_major = re.compile(r"(?i:actions)/[^@]+@v[0-9]+")
+        official_major = re.compile(
+            r"(?:(?i:actions)/[^@]+|weihyo/(?:workflows|homebrew-tap)/\.github/workflows/[^/@]+\.yml)@v[0-9]+"
+        )
         sha_pin_re = re.compile(r"^[^/]+/[^@]+@[0-9a-fA-F]{40}$")
         for workflow_name in (
             "release.yml",
@@ -1041,7 +1043,7 @@ class ReleasePipelineTests(unittest.TestCase):
                 self.assertRegex(
                     ref,
                     sha_pin_re,
-                    f"{workflow_name}: {ref!r} requires a full commit SHA or an actions/* major tag",
+                    f"{workflow_name}: {ref!r} requires a full commit SHA or an allowed major tag",
                 )
 
 

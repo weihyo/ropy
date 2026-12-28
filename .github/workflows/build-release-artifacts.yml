@@ -24,6 +24,14 @@ on:
         required: false
         default: 7
         type: number
+      macos_runner:
+        required: false
+        default: ""
+        type: string
+      windows_runner:
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -34,7 +42,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(inputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ matrix.os_family == 'macos' && inputs.macos_runner != '' && inputs.macos_runner
+        || (matrix.os_family == 'windows' && inputs.windows_runner != '' && inputs.windows_runner
+        || matrix.runner) }}
     timeout-minutes: 60
     steps:
       - name: Enable Windows long paths
@@ -71,12 +82,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y "${packages[@]}"
 
+      - name: Cache cargo-bundle
+        if: matrix.macos_bundle
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-bundle
+          key: cargo-bundle-0.12.0-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install macOS bundling tools
         if: matrix.macos_bundle
         shell: bash
         run: |
           command -v xz >/dev/null || brew install xz
-          cargo install cargo-bundle --version 0.12.0 --locked
+          command -v cargo-bundle >/dev/null || cargo install cargo-bundle --version 0.12.0 --locked
 
       - name: Build, package and verify target
         shell: bash

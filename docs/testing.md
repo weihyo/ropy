@@ -30,9 +30,9 @@ Use these [precheck](../scripts/precheck.sh) commands to check locally without m
 [Ropy CI](../.github/workflows/ci.yml) classifies the PR in parallel with `light-check`, which runs `./scripts/precheck.sh --check --light`. This calls [`scripts/ci.sh`](../scripts/ci.sh) for formatting, so a missing script fails before the shared workflow can fall back to generic Cargo defaults. After the light check passes, `core` and `desktop` can run in parallel. The desktop build also waits for classification.
 
 - `core` runs `python3 scripts/check/check_core_dependencies.py` and `cargo test --locked -p ropy-core --all-features` on Linux without installing desktop libraries.
-- `desktop` calls `weihyo/workflows/.github/workflows/rust-ci.yml@v1`. It always runs Actions lint and the Linux stages: `fmt`, `lint`, `doc` and `test`. The `full` plan also runs `lint` and `test` on macOS and Windows.
+- `desktop` calls `weihyo/workflows/.github/workflows/rust-ci.yml@v2`. It always runs Actions lint and the Linux stages (`fmt`, `lint`, `doc` and `test`) first. When `plan` is `full` and Linux succeeds, Stage 2 runs `lint` and `test` on the centralized macOS and Windows runners.
 
-Only PRs that add or edit ordinary, non-executable Markdown files on the workflow’s `docs-files` list use the Linux-only `docs` plan. Deletions, renames, other paths and pushes to `main` use `full`. The release archive includes the English README and changelog, so editing either requires the full matrix.
+Non-platform PRs matching `ci-scope@v2`'s built-in allowlist (and lockfile-free pushes to `main`) use the Linux-only `fast` plan. Code PRs, lockfile updates on `main`, manual dispatches and weekly schedules use `full`. Release tags verify full 3-OS coverage for the exact Git tree via `release-verify.yml@v2`.
 
 To reproduce the desktop test stage, run `./scripts/ci.sh test` on the affected OS. On macOS and Windows it builds all targets with all features before running the workspace suite. On Linux it first checks [clipkit transfers on private X11 displays](#native-clipboard-tests), then runs the workspace suite, the [private D-Bus tray test](#linux-tray-backend) and the [large cached-PNG test](#native-clipboard-tests). This stage requires the [platform dependencies](development.md#prerequisites). Use `make test` for the workspace suite alone.
 

@@ -1,6 +1,6 @@
 # Unifying Ropy CI with shared `weihyo/workflows`
 
-**Status: implemented.** The [Ropy caller](../.github/workflows/ci.yml) uses the shared [CI classifier](https://github.com/weihyo/workflows/blob/v1.3.0/.github/workflows/ci-scope.yml) and Rust CI workflow. Both calls require a compatible `v1` tag that includes the classifier (first released in `v1.3.0`).
+**Status: implemented.** The [Ropy caller](../.github/workflows/ci.yml) uses the shared `weihyo/workflows` `@v2` CI classifier (`ci-scope.yml@v2`) and two-stage Linux-first Rust CI (`rust-ci.yml@v2`). Release verification uses `release-verify.yml@v2`.
 
 **Design: share the desktop matrix and keep Ropy's merge gate (Option B).** Compared with [Ropy at `5be5b22`](https://github.com/weihyo/ropy/blob/5be5b22064b34bec77d301d30e0488259f4c325e/.github/workflows/ci.yml), the shared workflow takes over checkout, Windows long paths, toolchain setup, caching and scheduling for the selected desktop builds. Ropy still owns the checks, their dependencies and the required status name. See [Precheck and CI](testing.md#precheck-and-ci) for commands.
 
@@ -22,7 +22,7 @@ Running `light-check` first avoids starting expensive builds on a formatting or 
 1. **Verify the shared workflow.** Run the lint checks and fixtures in `weihyo/workflows/.github/workflows/test.yml`. Exercise the unchanged defaults and a caller with both new inputs. Verify installation on Linux only, rejection of invalid package names and the effective job timeout before advancing `@v1`.
 2. **Verify the scripts.** Run `bash -n scripts/ci.sh`, `hk check --all` and the [full local precheck](testing.md#precheck-and-ci). The [script tests](../scripts/tests/test_precheck.py) cover platform selection, failure propagation, the local phases and the missing-script case. They cannot validate a hosted runner.
 3. **Verify the caller on a PR.** Record the resolved SHA of the moving `@v1` tag. Check the [selected plan](testing.md#reproduce-a-ci-job) against the actual jobs. On a full run, inspect all three OSes for both Clippy passes, both all-target builds and the Linux checks. On an eligible documentation PR, verify the Linux checks still run and no macOS or Windows runner is requested. Confirm each ignored test actually ran. In separate temporary revisions, fail one platform and fail `light-check` so downstream builds skip. Both runs must fail the aggregate. Remove the injected failures and require both protected checks on the final PR head.
-4. **Verify release eligibility after merge.** Set `MERGED_SHA` to the resulting commit on `main`. Once its push run completes, run `python3 scripts/check/check_release_ci.py weihyo/ropy "$MERGED_SHA"`. The [release check](../scripts/check/check_release_ci.py) requires the latest `ci.yml` push run for that exact commit to succeed. A passing PR run does not qualify.
+4. **Verify release eligibility after merge.** Tag pushes run `weihyo/workflows/.github/workflows/release-verify.yml@v2`, which verifies that the release commit is an ancestor of `origin/main`, that the latest completed `main` CI run did not fail, and that a successful `ci.yml` run proved full 3-OS coverage for the exact Git tree SHA (either on `main` or on the rebase-merged PR head).
 
 Update the `project-manage` template in `wei-tools` only after the new workflow passes on `main`.
 
