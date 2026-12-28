@@ -181,12 +181,6 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-[package.metadata.release]
-tag-name = "v{{version}}"
-tag-message = "Release v{{version}}"
-pre-release-commit-message = "Release v{{version}}"
-pre-release-hook = ["bash", "scripts/release_prepare.sh"]
-
 # macOS specific settings
 [package.metadata.bundle]
 name = "Ropy"
@@ -209,10 +203,6 @@ long_description = "A clipboard manager built with Rust and GPUI."
 members = ["crates/ropy-core"]
 default-members = ["."]
 resolver = "3"
-
-# Keep per-package commit templates active so `{{version}}` expands in release commits.
-[workspace.metadata.release]
-consolidate-commits = false
 
 [workspace.package]
 rust-version = "1.101"

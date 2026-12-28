@@ -214,31 +214,53 @@ fi
             cwd=self.work, env=self.env, capture_output=True, text=True,
         )
 
-    def prepare_release_fixture(self, changelog_text, version="0.1.1"):
+    def prepare_release_fixture(self, changelog_text, initial_version="0.1.0", *, with_lockfile=True):
         scripts = self.work / "scripts"
         scripts.mkdir(exist_ok=True)
-        shutil.copyfile(ROOT / "scripts/release_prepare.sh", scripts / "release_prepare.sh")
         shutil.copyfile(ROOT / "scripts/release.py", scripts / "release.py")
         shutil.copyfile(ROOT / "release-targets.toml", self.work / "release-targets.toml")
         (self.work / "LICENSE").write_text("MIT\n")
         (self.work / "README.md").write_text("# Ropy\n")
         manifest = self.work / "Cargo.toml"
-        # cargo-release bumps [package].version before invoking pre-release-hook.
         original = (
-            f'[package]\nname = "ropy"\nversion = "{version}"\n'
-            '[package.metadata.bundle.bin.ropy]\nversion = "0.1.0"\n'
+            f'[package]\nname = "ropy"\nversion = "{initial_version}"\n'
+            f'[package.metadata.bundle.bin.ropy]\nversion = "{initial_version}"\n'
         )
         manifest.write_text(original)
         changelog = self.work / "CHANGELOG.md"
         changelog.write_text(changelog_text)
-        precheck = scripts / "precheck.sh"
-        precheck.write_text('#!/bin/sh\nprintf "%s\\n" preparation >> steps\n')
-        precheck.chmod(0o755)
-        (self.work / "steps").unlink(missing_ok=True)
-        env = dict(self.env, NEW_VERSION=version, DRY_RUN="false")
-        return scripts / "release_prepare.sh", manifest, original, changelog, env
+        lockfile = self.work / "Cargo.lock"
+        original_lock = f'version = 4\n\n[[package]]\nname = "ropy"\nversion = "{initial_version}"\n'
+        if with_lockfile:
+            lockfile.write_text(original_lock)
+        else:
+            lockfile.unlink(missing_ok=True)
+        (self.work / "cargo-commands").unlink(missing_ok=True)
+        return scripts / "release.py", manifest, original, changelog, lockfile, original_lock
 
-    def test_release_preparation_confirmation_controls_mutations_and_exit(self):
+    def run_prepare(self, script, version, *extra_args, env=None):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "prepare",
+                "--version",
+                version,
+                "--targets-config",
+                str(self.work / "release-targets.toml"),
+                "--cargo-toml",
+                str(self.work / "Cargo.toml"),
+                "--changelog",
+                str(self.work / "CHANGELOG.md"),
+                *extra_args,
+            ],
+            cwd=self.work,
+            env=self.env if env is None else env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_release_prepare_updates_manifest_lockfile_and_changelog(self):
         initial_changelog = (
             "# Changelog\n\n"
             "## Unreleased\n\n"
@@ -248,72 +270,128 @@ fi
             "### New features\n\n"
             "- Add clipboard history.\n"
         )
-        for answer in ("n", "N", "", "y", "\n"):
-            with self.subTest(answer=answer):
-                script, manifest, original, changelog, env = self.prepare_release_fixture(
-                    initial_changelog
-                )
-                result = subprocess.run(
-                    ["bash", str(script)], cwd=self.work,
-                    env=env, input=answer, capture_output=True, text=True,
-                )
-                if answer in ("y", "\n"):
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(
-                        tomllib.loads(manifest.read_text())["package"]["metadata"]["bundle"]["bin"]["ropy"]["version"],
-                        "0.1.1",
-                    )
-                    updated = changelog.read_text()
-                    self.assertIn("## Unreleased\n\n## [0.1.1] - ", updated)
-                    self.assertIn("- Tray menu now restores window focus.\n\n## [0.1.0] - 2026-01-01\n", updated)
-                    self.assertEqual((self.work / "steps").read_text().splitlines(), ["preparation"])
-                else:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(manifest.read_text(), original)
-                    self.assertEqual(changelog.read_text(), initial_changelog)
-                    self.assertFalse((self.work / "steps").exists())
+        script, manifest, _, changelog, lockfile, _ = self.prepare_release_fixture(initial_changelog)
+        self.command(
+            "cargo",
+            '''printf '%s\\n' "$*" >> cargo-commands
+[[ "$1" == update ]]
+python3 - <<'PY'
+from pathlib import Path
+Path("Cargo.lock").write_text('version = 4\\n\\n[[package]]\\nname = "ropy"\\nversion = "0.1.1-beta.1"\\n')
+PY
+''',
+        )
+        result = self.run_prepare(script, "0.1.1-beta.1")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_release_preparation_rejects_empty_unreleased_changelog(self):
+        parsed = tomllib.loads(manifest.read_text())
+        self.assertEqual(parsed["package"]["version"], "0.1.1-beta.1")
+        self.assertEqual(
+            parsed["package"]["metadata"]["bundle"]["bin"]["ropy"]["version"],
+            "0.1.1-beta.1",
+        )
+        updated_changelog = changelog.read_text()
+        self.assertIn("## Unreleased\n\n## [0.1.1-beta.1] - ", updated_changelog)
+        self.assertIn(
+            "- Tray menu now restores window focus.\n\n## [0.1.0] - 2026-01-01\n",
+            updated_changelog,
+        )
+        self.assertIn('version = "0.1.1-beta.1"', lockfile.read_text())
+        commands = (self.work / "cargo-commands").read_text().splitlines()
+        self.assertEqual(
+            commands,
+            [f"update --offline --package ropy --manifest-path {manifest}"],
+        )
+
+        plan = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "plan",
+                "--mode",
+                "pr",
+                "--targets-config",
+                str(self.work / "release-targets.toml"),
+                "--cargo-toml",
+                str(manifest),
+                "--changelog",
+                str(changelog),
+            ],
+            cwd=self.work,
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertEqual(json.loads(plan.stdout)["version"], "0.1.1-beta.1")
+
+    def test_release_prepare_rejects_invalid_inputs_without_mutating_files(self):
+        valid_changelog = (
+            "# Changelog\n\n"
+            "## Unreleased\n\n"
+            "### Bug fixes\n\n"
+            "- Fix startup focus.\n\n"
+            "## [0.1.0] - 2026-01-01\n"
+        )
         empty_changelog = "# Changelog\n\n## Unreleased\n\n## [0.1.0] - 2026-01-01\n"
-        script, manifest, original, changelog, env = self.prepare_release_fixture(empty_changelog)
-        result = subprocess.run(
-            ["bash", str(script)], cwd=self.work,
-            env=env, input="y", capture_output=True, text=True,
+        cases = (
+            ("v-prefixed version", "v0.1.1", valid_changelog, None, True, False, "bare SemVer"),
+            ("empty unreleased", "0.1.1", empty_changelog, None, True, False, "Unreleased"),
+            ("missing lockfile", "0.1.1", valid_changelog, None, False, False, "Cargo.lock"),
+            ("missing targets config", "0.1.1", valid_changelog, None, True, True, "release-targets.toml"),
+            (
+                "missing package version",
+                "0.1.1",
+                valid_changelog,
+                '[package]\nname = "ropy"\n\n[package.metadata.bundle.bin.ropy]\nversion = "0.1.0"\n',
+                True,
+                False,
+                "[package]",
+            ),
+            (
+                "missing bundle table",
+                "0.1.1",
+                valid_changelog,
+                '[package]\nname = "ropy"\nversion = "0.1.0"\n\n[workspace.dependencies]\nfoo = { version = "0.1.0" }\n',
+                True,
+                False,
+                "[package.metadata.bundle.bin.ropy]",
+            ),
+            (
+                "missing bundle version",
+                "0.1.1",
+                valid_changelog,
+                '[package]\nname = "ropy"\nversion = "0.1.0"\n\n[package.metadata.bundle.bin.ropy]\nname = "Ropy"\n\n'
+                '[workspace.dependencies]\nfoo = { version = "0.1.0" }\n',
+                True,
+                False,
+                "[package.metadata.bundle.bin.ropy]",
+            ),
         )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Unreleased", result.stderr)
-        self.assertEqual(manifest.read_text(), original)
-        self.assertEqual(changelog.read_text(), empty_changelog)
-        self.assertFalse((self.work / "steps").exists())
-
-    def test_release_preparation_missing_bundle_version_leaves_files_untouched(self):
-        initial_changelog = (
-            "# Changelog\n\n"
-            "## Unreleased\n\n"
-            "### Bug fixes\n\n"
-            "- Fix startup focus.\n\n"
-            "## [0.1.0] - 2026-01-01\n"
-        )
-        manifests = (
-            '[package]\nname = "ropy"\nversion = "0.1.1"\n\n[workspace.dependencies]\nfoo = { version = "0.1.0" }\n',
-            '[package]\nname = "ropy"\nversion = "0.1.1"\n\n[package.metadata.bundle.bin.ropy]\nname = "Ropy"\n\n'
-            '[workspace.dependencies]\nfoo = { version = "0.1.0" }\n',
-        )
-        for bad_manifest in manifests:
-            with self.subTest(manifest=bad_manifest):
-                script, manifest, _, changelog, env = self.prepare_release_fixture(initial_changelog)
-                manifest.write_text(bad_manifest)
-                result = subprocess.run(
-                    ["bash", str(script)], cwd=self.work,
-                    env=env, input="y", capture_output=True, text=True,
+        for label, version, changelog_text, bad_manifest, with_lockfile, remove_targets, expected_err in cases:
+            with self.subTest(case=label):
+                script, manifest, original, changelog, lockfile, original_lock = (
+                    self.prepare_release_fixture(changelog_text, with_lockfile=with_lockfile)
                 )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("[package.metadata.bundle.bin.ropy]", result.stderr)
-                self.assertEqual(manifest.read_text(), bad_manifest)
-                self.assertEqual(changelog.read_text(), initial_changelog)
-                self.assertFalse((self.work / "steps").exists())
+                if bad_manifest is not None:
+                    manifest.write_text(bad_manifest)
+                    expected_manifest = bad_manifest
+                else:
+                    expected_manifest = original
+                if remove_targets:
+                    (self.work / "release-targets.toml").unlink()
+                self.command("cargo", 'printf "%s\\n" "$*" >> cargo-commands\nexit 0\n')
 
-    def test_release_preparation_works_without_dist_and_rejects_missing_targets_config(self):
+                result = self.run_prepare(script, version)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected_err, result.stderr)
+                self.assertEqual(manifest.read_text(), expected_manifest)
+                self.assertEqual(changelog.read_text(), changelog_text)
+                if with_lockfile:
+                    self.assertEqual(lockfile.read_text(), original_lock)
+                self.assertFalse((self.work / "cargo-commands").exists())
+
+    def test_release_prepare_rolls_back_all_files_when_cargo_update_fails(self):
         initial_changelog = (
             "# Changelog\n\n"
             "## Unreleased\n\n"
@@ -321,68 +399,21 @@ fi
             "- Fix startup focus.\n\n"
             "## [0.1.0] - 2026-01-01\n"
         )
-        script, manifest, original, changelog, env = self.prepare_release_fixture(initial_changelog)
-        minimal_bin = self.work / "minimal-bin"
-        minimal_bin.mkdir(exist_ok=True)
-        for name in ("bash", "dirname"):
-            target = minimal_bin / name
-            if not target.exists():
-                target.symlink_to(shutil.which(name))
-        py_shim = minimal_bin / "python3"
-        py_shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
-        py_shim.chmod(0o755)
-        env = dict(env, PATH=str(minimal_bin))
-
-        # Succeeds with no `dist` on PATH.
-        ok = subprocess.run(
-            ["bash", str(script)], cwd=self.work,
-            env=env, input="y", capture_output=True, text=True,
+        script, manifest, original, changelog, lockfile, original_lock = (
+            self.prepare_release_fixture(initial_changelog)
         )
-        self.assertEqual(ok.returncode, 0, ok.stderr)
-
-        # Missing release-targets.toml aborts before mutating files.
-        script, manifest, original, changelog, _ = self.prepare_release_fixture(initial_changelog)
-        (self.work / "release-targets.toml").unlink()
-        missing = subprocess.run(
-            ["bash", str(script)], cwd=self.work,
-            env=env, input="y", capture_output=True, text=True,
+        self.command(
+            "cargo",
+            'printf "corrupted" > Cargo.lock\necho "offline lock error" >&2\nexit 1\n',
         )
-        self.assertNotEqual(missing.returncode, 0)
-        self.assertIn("release-targets.toml", missing.stderr)
+        result = self.run_prepare(script, "0.1.1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("offline lock error", result.stderr)
         self.assertEqual(manifest.read_text(), original)
         self.assertEqual(changelog.read_text(), initial_changelog)
-        self.assertFalse((self.work / "steps").exists())
+        self.assertEqual(lockfile.read_text(), original_lock)
 
-    def test_release_preparation_precheck_sees_promoted_changelog_and_manifest(self):
-        initial_changelog = (
-            "# Changelog\n\n"
-            "## Unreleased\n\n"
-            "### Bug fixes\n\n"
-            "- Fix startup focus.\n\n"
-            "## [0.1.0] - 2026-01-01\n"
-        )
-        script, _, _, _, env = self.prepare_release_fixture(initial_changelog)
-        precheck = self.work / "scripts/precheck.sh"
-        precheck.write_text(
-            '#!/bin/sh\n'
-            'cp CHANGELOG.md precheck-changelog.md\n'
-            'cp Cargo.toml precheck-cargo.toml\n'
-            'printf "%s\\n" preparation >> steps\n'
-        )
-        precheck.chmod(0o755)
-        result = subprocess.run(
-            ["bash", str(script)], cwd=self.work,
-            env=env, input="y", capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("## Unreleased\n\n## [0.1.1] - ", (self.work / "precheck-changelog.md").read_text())
-        self.assertEqual(
-            tomllib.loads((self.work / "precheck-cargo.toml").read_text())["package"]["metadata"]["bundle"]["bin"]["ropy"]["version"],
-            "0.1.1",
-        )
-        self.assertEqual((self.work / "steps").read_text().splitlines(), ["preparation"])
-
-    def test_release_preparation_preserves_existing_release_section(self):
+    def test_release_prepare_preserves_existing_release_section(self):
         precooked = (
             "# Changelog\n\n"
             "## Unreleased\n\n"
@@ -390,27 +421,16 @@ fi
             "### Bug fixes\n\n"
             "- Tray menu now restores window focus.\n"
         )
-        script, _, _, changelog, env = self.prepare_release_fixture(precooked)
-        result = subprocess.run(
-            ["bash", str(script)], cwd=self.work,
-            env=env, input="y", capture_output=True, text=True,
-        )
+        script, manifest, _, changelog, _, _ = self.prepare_release_fixture(precooked)
+        result = self.run_prepare(script, "0.1.1", "--skip-lockfile")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(changelog.read_text(), precooked)
-        self.assertEqual((self.work / "steps").read_text().splitlines(), ["preparation"])
-
-    def test_version_dry_run_selects_only_the_desktop_package(self):
-        self.command("cargo", "printf '%s\\n' \"$@\"\n")
-        result = subprocess.run(
-            ["bash", str(ROOT / "scripts/update_version.sh"), "patch"],
-            cwd=self.work, env=self.env, capture_output=True, text=True,
+        parsed = tomllib.loads(manifest.read_text())
+        self.assertEqual(parsed["package"]["version"], "0.1.1")
+        self.assertEqual(
+            parsed["package"]["metadata"]["bundle"]["bin"]["ropy"]["version"],
+            "0.1.1",
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        args = result.stdout.splitlines()
-        self.assertIn("--package", args)
-        self.assertEqual(args[args.index("--package") + 1], "ropy")
-        self.assertIn("--no-verify", args)
-        self.assertNotIn("--execute", args)
 
     def test_dmg_builds_locked_then_bundles_exact_prebuilt_binary(self):
         self.require_xz()

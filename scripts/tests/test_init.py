@@ -58,7 +58,7 @@ class SetupTests(unittest.TestCase):
             text=True,
         )
 
-    def test_setup_installs_configured_tools_without_cargo_dist(self):
+    def test_setup_installs_configured_tools_without_cargo_dist_or_release(self):
         for hk_version in ("9.9.9", "8.8.8"):
             with self.subTest(hk_version=hk_version):
                 result = self.run_setup(hk_version)
@@ -67,7 +67,7 @@ class SetupTests(unittest.TestCase):
                     self.log.read_text().splitlines(),
                     [
                         "install cargo-binstall",
-                        f"binstall hk@{hk_version} cargo-release cargo-outdated",
+                        f"binstall hk@{hk_version} cargo-outdated",
                         f"hooks in {self.repository}",
                     ],
                 )

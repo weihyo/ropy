@@ -59,7 +59,7 @@ Before publishing, smoke-test packaged upgrades on each platform, including a re
 
 ## Workspace package selection
 
-The root `ropy` package remains the sole release artifact. `ropy-core` is an internal path dependency with `publish = false` and cargo-release `release = false`; its version is independent of the application. `release-targets.toml`, `scripts/update_version.sh` and macOS bundling explicitly select `ropy`. Root application metadata, updater version lookup, resource paths and archive names remain unchanged.
+The root `ropy` package remains the sole release artifact. `ropy-core` is an internal path dependency with `publish = false`; its version is independent of the application. `release-targets.toml`, `scripts/release.py prepare` and macOS bundling explicitly select `ropy`. Root application metadata, updater version lookup, resource paths and archive names remain unchanged.
 
 Windows resource generation requires a Windows host. The build script rejects cross-OS combinations where only the host or only the target is Windows, rather than silently omitting resources or invoking the Windows resource compiler for another OS. Use a native Windows runner for Windows packages. This guard does not reject same-OS cross-architecture builds, which still require the matching target toolchain and system dependencies.
 
@@ -113,13 +113,15 @@ Read the protection endpoint back to confirm the result. It requires a PR withou
 
 ## Protected release sequence
 
-Prepare the version and changelog on a branch and merge them through a PR before pushing a version tag. Review `## Unreleased` in [CHANGELOG.md](../CHANGELOG.md) against the previous release tag so all user-visible changes are present and follow [the changelog rules](../.agents/skills/contribute/references/changelog.md). With cargo-release, use its preparation-only options:
+Prepare the version and changelog on a branch and merge them through a PR before pushing a version tag. Review `## Unreleased` in [CHANGELOG.md](../CHANGELOG.md) against the previous release tag so all user-visible changes are present and follow [the changelog rules](../.agents/skills/contribute/references/changelog.md). Prepare the release files and run verification:
 
 ```sh
-scripts/update_version.sh <version> --execute --no-tag --no-push
+python3 scripts/release.py prepare --version <version>
+./scripts/precheck.sh
+python3 scripts/release.py plan --mode pr
 ```
 
-Use `scripts/update_version.sh patch` for a dry-run patch bump. Explicit versions, including prereleases such as `0.6.0-beta`, are accepted; preparation updates the version, promotes `## Unreleased` into `## [<version>] - <date>` (keeping `## Unreleased` at the top), runs checks and creates a local commit. Review the generated diff and follow [contribute](../.agents/skills/contribute/SKILL.md) for the PR and explicit merge authorization.
+Pass an explicit bare SemVer version, including prereleases such as `0.6.0-beta`. `scripts/release.py prepare` updates `[package].version` and `[package.metadata.bundle.bin.ropy].version` in `Cargo.toml`, refreshes `Cargo.lock` offline for `ropy`, and promotes `## Unreleased` into `## [<version>] - <date>` (keeping `## Unreleased` at the top) without committing, tagging or pushing. Review `git diff`, commit with `Release v<version>`, and follow [contribute](../.agents/skills/contribute/SKILL.md) for the PR and explicit merge authorization.
 
 After the preparation PR merges, wait for main CI to succeed. Tag the merged commit (not the pre-rebase branch commit) with `v<version>`, for example `v1.2.3` or `v1.2.3-rc.1`. Keep the full tag in update manifests and download URLs. Use the bare version in Cargo, the macOS bundle and the changelog. `plan` checks `scripts/check/check_release_ci.py` before starting the five native builds, and `publish` re-verifies it before creating or publishing the draft release. The gate queries `ci.yml` push runs on `main` for that exact SHA and accepts only the latest run when completed successfully. Missing, running, cancelled, skipped or failed runs block publication. API errors also fail closed. Once CI succeeds, retry the failed Release jobs; do not move an existing published tag.
 

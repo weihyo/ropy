@@ -37,9 +37,6 @@ rstest.workspace = true
 [lints]
 workspace = true
 
-[package.metadata.release]
-release = false
-
 [[bench]]
 name = "repository"
 harness = false

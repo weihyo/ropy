@@ -14,7 +14,7 @@ Follow the repository [AGENTS.md](../AGENTS.md) and [contribute](../.agents/skil
 
 ## Generated files and frozen copies
 
-- Maintain `## Unreleased` in [CHANGELOG.md](../CHANGELOG.md) using the [changelog rules](../.agents/skills/contribute/references/changelog.md); `scripts/release_prepare.sh` converts it at release time.
+- Maintain `## Unreleased` in [CHANGELOG.md](../CHANGELOG.md) using the [changelog rules](../.agents/skills/contribute/references/changelog.md); `python3 scripts/release.py prepare --version <version>` converts it at release time.
 - `docs/benchmarks/` holds dated measurements recorded by `make bench-record`, and `docs/data/` holds legacy size records. Never hand-edit measured values, commits or environments, and never present historical runs as validation of the current checkout.
 - Do not modify or reformat the vendored upstream GPUI skill snapshots (`.agents/skills/gpui-kit/` and `.agents/skills/gpui-kit-design-guides/`); keep Ropy additions in [ropy-gpui](../.agents/skills/ropy-gpui/SKILL.md).
 
