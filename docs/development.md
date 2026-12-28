@@ -53,7 +53,7 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) before run
 make setup
 ```
 
-[scripts/init.sh](../scripts/init.sh) installs cargo-binstall, the hk version declared by `min_hk_version` in [hk.pkl](../hk.pkl), cargo-release and cargo-outdated. `hk.pkl` loads `hk:/Config.pkl` and `hk:/Builtins.pkl` directly from the `hk` binary pinned by `min_hk_version`. The script replaces the existing pre-commit hook; review it before running in a checkout with custom hooks.
+[scripts/init.sh](../scripts/init.sh) installs cargo-binstall, the hk version declared by `min_hk_version` in [hk.pkl](../hk.pkl) and cargo-outdated. `hk.pkl` loads `hk:/Config.pkl` and `hk:/Builtins.pkl` directly from the `hk` binary pinned by `min_hk_version`. The script replaces the existing pre-commit hook; review it before running in a checkout with custom hooks.
 
 YAML, TOML and JSON hooks use `uvx` with pinned parsers. Run `hk check --all` to check files or `hk fix --all` to fix them. Hooks leave fixes unstaged and fail the commit so you can review and stage them before retrying. The official GPUI skill snapshots are excluded from formatting fixes.
 

@@ -511,8 +511,8 @@ def promote_changelog_text(
     return updated
 
 
-def sync_cargo_bundle_version(cargo_path: Path, version: str, package_name: str = "ropy") -> str:
-    """Update `[package.metadata.bundle.bin.<package_name>].version` in Cargo.toml."""
+def sync_cargo_versions(cargo_path: Path, version: str, package_name: str = "ropy") -> str:
+    """Update `[package].version` and `[package.metadata.bundle.bin.<package_name>].version`."""
     if "\n" in version or "\r" in version:
         raise ValueError("Error: release version must not contain newlines.")
     if not cargo_path.is_file():
@@ -520,7 +520,8 @@ def sync_cargo_bundle_version(cargo_path: Path, version: str, package_name: str 
 
     text = cargo_path.read_text(encoding="utf-8")
     table_header = re.compile(r"^\s*\[")
-    target_header = re.compile(
+    package_header = re.compile(r"^\s*\[package\]\s*(?:#.*)?$")
+    bundle_header = re.compile(
         rf"^\s*\[package\.metadata\.bundle\.bin\.{re.escape(package_name)}\]\s*(?:#.*)?$"
     )
     version_line = re.compile(
@@ -528,30 +529,44 @@ def sync_cargo_bundle_version(cargo_path: Path, version: str, package_name: str 
     )
 
     lines = text.splitlines(keepends=True)
-    in_target = False
-    target_tables = 0
-    matches = 0
+    section: str | None = None
+    package_tables = 0
+    package_matches = 0
+    bundle_tables = 0
+    bundle_matches = 0
     replacement = json.dumps(version)
 
     for index, line in enumerate(lines):
-        if target_header.match(line):
-            target_tables += 1
-            in_target = True
+        if package_header.match(line):
+            package_tables += 1
+            section = "package"
+            continue
+        if bundle_header.match(line):
+            bundle_tables += 1
+            section = "bundle"
             continue
         if table_header.match(line):
-            in_target = False
+            section = None
             continue
-        if in_target:
+        if section is not None:
             match = version_line.match(line)
             if match:
                 lines[index] = f"{match.group(1)}{replacement}{match.group(2)}"
-                matches += 1
+                if section == "package":
+                    package_matches += 1
+                else:
+                    bundle_matches += 1
 
-    if target_tables != 1 or matches != 1:
+    if package_tables != 1 or package_matches != 1:
+        raise ValueError(
+            "Error: expected exactly one version entry in [package] in Cargo.toml "
+            f"(found {package_tables} table(s), {package_matches} version entry/entries)."
+        )
+    if bundle_tables != 1 or bundle_matches != 1:
         raise ValueError(
             "Error: expected exactly one version entry in "
             f"[package.metadata.bundle.bin.{package_name}] in Cargo.toml "
-            f"(found {target_tables} table(s), {matches} version entry/entries)."
+            f"(found {bundle_tables} table(s), {bundle_matches} version entry/entries)."
         )
 
     updated = "".join(lines)
@@ -560,20 +575,55 @@ def sync_cargo_bundle_version(cargo_path: Path, version: str, package_name: str 
     except tomllib.TOMLDecodeError as error:
         raise ValueError(f"Error: updated Cargo.toml is not valid TOML: {error}") from error
 
-    actual = (
-        parsed.get("package", {})
-        .get("metadata", {})
+    package = parsed.get("package", {})
+    actual_name = package.get("name")
+    if actual_name != package_name:
+        raise ValueError(
+            f"Error: Cargo.toml [package].name ({actual_name!r}) does not match "
+            f"release-targets.toml ({package_name!r})."
+        )
+    actual_package_version = package.get("version")
+    if actual_package_version != version:
+        raise ValueError("Error: failed to verify updated [package].version in Cargo.toml.")
+    actual_bundle_version = (
+        package.get("metadata", {})
         .get("bundle", {})
         .get("bin", {})
         .get(package_name, {})
         .get("version")
     )
-    if actual != version:
+    if actual_bundle_version != version:
         raise ValueError(
             f"Error: failed to verify updated [package.metadata.bundle.bin.{package_name}].version "
             "in Cargo.toml."
         )
     return updated
+
+
+def sync_cargo_lockfile(cargo_path: Path, package_name: str = "ropy") -> None:
+    """Refresh the package version entry in Cargo.lock without touching external dependencies."""
+    command = [
+        "cargo",
+        "update",
+        "--offline",
+        "--package",
+        package_name,
+        "--manifest-path",
+        str(cargo_path),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            cwd=cargo_path.parent,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as error:
+        raise RuntimeError(f"Error: failed to run cargo update: {error}") from error
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip() or f"exit status {result.returncode}"
+        raise RuntimeError(f"Error: cargo update failed while syncing Cargo.lock: {detail}")
 
 
 def sha256_file(path: Path) -> str:
@@ -2011,13 +2061,43 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     if parse_semver(args.version, allow_v_prefix=False) is None:
         raise ValueError(f"Error: release version must be valid bare SemVer: {args.version!r}")
     config = load_release_config(args.targets_config)
+    lockfile = args.cargo_toml.parent / "Cargo.lock"
+    if not args.skip_lockfile and not lockfile.is_file():
+        raise ValueError(f"Error: Cargo.lock not found: {lockfile}")
+
     updated_changelog = promote_changelog_text(args.changelog, args.version)
-    updated_cargo = sync_cargo_bundle_version(
+    updated_cargo = sync_cargo_versions(
         args.cargo_toml, args.version, package_name=config.package_name
     )
+
+    original_cargo = args.cargo_toml.read_text(encoding="utf-8")
+    original_changelog = (
+        args.changelog.read_text(encoding="utf-8") if updated_changelog is not None else None
+    )
+    original_lockfile = lockfile.read_bytes() if not args.skip_lockfile else None
+
+    try:
+        atomic_write_text(args.cargo_toml, updated_cargo)
+        if updated_changelog is not None:
+            atomic_write_text(args.changelog, updated_changelog)
+        if not args.skip_lockfile:
+            sync_cargo_lockfile(args.cargo_toml, package_name=config.package_name)
+        read_package_manifest(args.cargo_toml, expected_name=config.package_name)
+        extract_changelog_section(args.changelog, args.version)
+    except BaseException:
+        atomic_write_text(args.cargo_toml, original_cargo)
+        if original_changelog is not None:
+            atomic_write_text(args.changelog, original_changelog)
+        if original_lockfile is not None:
+            lockfile.write_bytes(original_lockfile)
+        raise
+
+    updated_files = ["Cargo.toml"]
+    if not args.skip_lockfile:
+        updated_files.append("Cargo.lock")
     if updated_changelog is not None:
-        args.changelog.write_text(updated_changelog, encoding="utf-8")
-    args.cargo_toml.write_text(updated_cargo, encoding="utf-8")
+        updated_files.append("CHANGELOG.md")
+    print(f"Prepared release {args.version}: {', '.join(updated_files)}")
     return 0
 
 
@@ -2098,9 +2178,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     plan_parser.add_argument("--github-output", type=Path)
 
     prepare_parser = subparsers.add_parser(
-        "prepare", help="Promote CHANGELOG.md and sync bundle version in Cargo.toml"
+        "prepare", help="Update Cargo.toml, Cargo.lock and CHANGELOG.md for a release version"
     )
     prepare_parser.add_argument("--version", required=True)
+    prepare_parser.add_argument(
+        "--skip-lockfile",
+        action="store_true",
+        help="Skip refreshing Cargo.lock via cargo update (for manifest-only fixtures)",
+    )
     prepare_parser.add_argument("--targets-config", type=Path, default=DEFAULT_TARGETS_CONFIG)
     prepare_parser.add_argument("--cargo-toml", type=Path, default=DEFAULT_CARGO_TOML)
     prepare_parser.add_argument("--changelog", type=Path, default=DEFAULT_CHANGELOG)

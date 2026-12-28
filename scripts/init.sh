@@ -26,7 +26,7 @@ fi
 cargo install cargo-binstall
 
 # Other dependencies
-cargo binstall "hk@$HK_VERSION" cargo-release cargo-outdated
+cargo binstall "hk@$HK_VERSION" cargo-outdated
 
 # For pre-commit hooks
 # Replace the previous hook script, including on Git with config-based hooks.

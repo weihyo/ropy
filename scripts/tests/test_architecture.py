@@ -53,7 +53,6 @@ class ArchitectureTests(unittest.TestCase):
         core = tomllib.loads((ROOT / "crates/ropy-core/Cargo.toml").read_text())
         self.assertTrue(core["lints"]["workspace"])
         self.assertFalse(core["package"]["publish"])
-        self.assertFalse(core["package"]["metadata"]["release"]["release"])
         release_targets = tomllib.loads((ROOT / "release-targets.toml").read_text())
         self.assertEqual(release_targets["package"]["name"], "ropy")
 
