@@ -1,37 +1,32 @@
 name: CI
 
 on:
+  workflow_call:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "47 18 * * 0"
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   scope:
-    uses: weihyo/workflows/.github/workflows/ci-scope.yml@v1
-    with:
-      docs-files: |
-        AGENTS.md
-        CONTRIBUTING.md
-        CONTRIBUTING.zh-CN.md
-        docs/README.md
-        docs/ci-unification.md
-        docs/development.md
-        docs/testing.md
-        docs/releasing.md
+    uses: weihyo/workflows/.github/workflows/ci-scope.yml@v2
 
   light-check:
     name: Lightweight checks (fmt + resources + scripts)
-    runs-on: ubuntu-latest
+    needs: scope
+    runs-on: ${{ needs.scope.outputs.linux-runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -46,8 +41,8 @@ jobs:
 
   core:
     name: Core (no desktop dependencies)
-    needs: light-check
-    runs-on: ubuntu-latest
+    needs: [scope, light-check]
+    runs-on: ${{ needs.scope.outputs.linux-runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -69,14 +64,13 @@ jobs:
 
   desktop:
     needs: [scope, light-check]
-    # Follow compatible v1 updates only for this read-only call without secrets.
-    uses: weihyo/workflows/.github/workflows/rust-ci.yml@v1
+    # Follow compatible v2 updates only for this read-only call without secrets.
+    uses: weihyo/workflows/.github/workflows/rust-ci.yml@v2
     with:
       lint-actions: true
-      os: >-
-        ${{ needs.scope.outputs.scope == 'docs'
-          && '["ubuntu-latest"]'
-          || '["ubuntu-latest", "macos-latest", "windows-latest"]' }}
+      plan: ${{ needs.scope.outputs.plan }}
+      linux-runner: ${{ needs.scope.outputs.linux-runner }}
+      cross-os: ${{ needs.scope.outputs.cross-os }}
       linux-apt-packages: dbus pkg-config libfontconfig-dev libxkbcommon-x11-dev xauth xvfb
       timeout-minutes: 45
 
@@ -91,13 +85,14 @@ jobs:
       - name: Require a valid plan and all checks to pass
         shell: bash
         env:
-          SCOPE: ${{ needs.scope.outputs.scope }}
-          CLASSIFY: ${{ needs.scope.result }}
+          PLAN: ${{ needs.scope.outputs.plan }}
+          REASON: ${{ needs.scope.outputs.reason }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
           LIGHT_RESULT: ${{ needs.light-check.result }}
           CORE_RESULT: ${{ needs.core.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
         run: |
           set -euo pipefail
-          [[ "$SCOPE" == full || ( "$GITHUB_EVENT_NAME" == pull_request && "$SCOPE" == docs ) ]]
-          [[ "$CLASSIFY" == success && "$LIGHT_RESULT" == success && "$CORE_RESULT" == success && "$DESKTOP_RESULT" == success ]]
-          echo "Passed the $SCOPE plan." >> "$GITHUB_STEP_SUMMARY"
+          [[ "$PLAN" == full || ( ( "$GITHUB_EVENT_NAME" == pull_request || ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ) ) && "$PLAN" == fast ) ]]
+          [[ "$SCOPE_RESULT" == success && "$LIGHT_RESULT" == success && "$CORE_RESULT" == success && "$DESKTOP_RESULT" == success ]]
+          echo "Passed $PLAN plan ($REASON)." >> "$GITHUB_STEP_SUMMARY"
