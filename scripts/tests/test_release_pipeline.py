@@ -183,7 +183,7 @@ class ReleasePipelineTests(unittest.TestCase):
         bad_dup = self.work / "dup.toml"
         bad_dup.write_text(
             (ROOT / "release-targets.toml").read_text(encoding="utf-8")
-            + '\n[[targets]]\ntriple = "x86_64-unknown-linux-gnu"\nrunner = "ubuntu-22.04"\n'
+            + '\n[[targets]]\ntriple = "x86_64-unknown-linux-gnu"\nrunner = "ubuntu-24.04"\n'
             'archive_format = "tar.xz"\narchive_layout = "nested"\nbinary = "ropy"\n',
             encoding="utf-8",
         )

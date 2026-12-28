@@ -15,7 +15,7 @@ Running `light-check` first avoids starting expensive builds on a formatting or 
 - The shared workflow accepts optional `linux-apt-packages` and `timeout-minutes` inputs. Existing callers still skip apt and get a 30-minute timeout. Ropy requests the Linux libraries and a 45-minute limit. It calls the matrix once, so it needs no cache key override.
 - Only Ropy sees the results of `scope`, `light-check`, `core` and `desktop` together. The caller keeps the [required aggregate check](releasing.md#main-branch-protection). This avoids changing branch protection when runner names change.
 - [Local precheck](../scripts/precheck.sh) still formats files and runs during [release preparation](releasing.md#protected-release-sequence). It shares individual checks with [`scripts/ci.sh`](../scripts/ci.sh). Keep Python test discovery out of individual targets such as `make fmt-check` and `make test`: [the Makefile tests](../scripts/tests/test_makefile.py) invoke those targets themselves.
-- Linux CI uses `ubuntu-latest` (matching `macos-latest` and `windows-latest`), which provides Python with `tomllib`. The [release runners](../release-targets.toml) still use Ubuntu 22.04 for the glibc 2.35 baseline. Packaging and publishing do not move to the shared Rust CI workflow.
+- Linux CI uses `ubuntu-latest` (matching `macos-latest` and `windows-latest`), which provides Python with `tomllib`. The [release runners](../release-targets.toml) use Ubuntu 24.04 for the glibc 2.39 baseline. Packaging and publishing do not move to the shared Rust CI workflow.
 
 ## Migration and acceptance
 

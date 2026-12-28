@@ -7,7 +7,7 @@ Use this guide to prepare a source checkout and run local commands. For patch su
 - Install Rust with rustup. The stable compiler, rustfmt and Clippy components are pinned in [rust-toolchain.toml](../rust-toolchain.toml); run `rustup show active-toolchain` in the checkout to install them.
 - Install Python 3.11+ for resource checks and script tests.
 - Make targets require GNU Make, Bash and `awk`. On Windows, use a compatible shell such as MSYS2; native Windows builds still require the Windows toolchain.
-- Install the native build dependencies for your platform. For Linux, start with `[dependencies.apt]` in [release-targets.toml](../release-targets.toml). On Ubuntu 24.04, also install `libfontconfig-dev` for `fontconfig.pc`. Linux precheck requires `dbus-run-session` (Ubuntu package `dbus`). To reproduce the [Linux desktop CI test stage](testing.md#reproduce-a-ci-job), install `xvfb`, `xauth` and `timeout` (from `coreutils`).
+- Install the native build dependencies for your platform. For Linux, start with `[dependencies.apt]` in [release-targets.toml](../release-targets.toml) (including `libfontconfig-dev` for `fontconfig.pc`). Linux precheck requires `dbus-run-session` (Ubuntu package `dbus`). To reproduce the [Linux desktop CI test stage](testing.md#reproduce-a-ci-job), install `xvfb`, `xauth` and `timeout` (from `coreutils`).
 - macOS bundling and promotional capture require Xcode command-line tools. Windows resource generation requires a Windows host; cross-OS builds with a Windows host or target are rejected.
 
 ## Build and run

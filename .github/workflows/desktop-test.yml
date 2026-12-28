@@ -24,7 +24,7 @@ permissions:
 jobs:
   plan:
     name: Resolve desktop test revision
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
       run:
@@ -86,7 +86,7 @@ jobs:
     name: Assemble full release rehearsal
     if: ${{ inputs.full_release_rehearsal }}
     needs: [plan, build]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
