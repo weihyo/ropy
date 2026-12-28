@@ -102,14 +102,23 @@ For packaging-only changes (such as `depends` or `ropy.desktop`), update `script
 
 ## Main branch protection
 
-Before merging, bring the PR up to date with `main` and require both the [`CI` aggregate check](testing.md#reproduce-a-ci-job) and the Release `plan` check to pass. Do not require individual matrix jobs: the selected plan determines which runners start. Changing the workflow does not update GitHub branch protection. Administrators can apply the [reviewed settings](../.github/main-branch-protection.json) with:
+`main` is protected by two active repository Rulesets targeting `~DEFAULT_BRANCH` with no bypass actors (so rules also apply to administrators), replacing legacy classic branch protection:
+
+- `Protect main` requires pull requests (zero approving reviews, rebase merge only), enforces linear history and disallows force pushes and branch deletion.
+- `Require CI` requires PR branches to be up to date with `main` (`strict_required_status_checks_policy: true`) and requires both the [`CI` aggregate check](testing.md#reproduce-a-ci-job) and the Release `plan` check from GitHub Actions (`integration_id: 15368`).
+
+Do not require individual matrix jobs: the selected plan determines which runners start. Changing the workflow does not update GitHub Rulesets. Administrators can create or update the `Require CI` Ruleset from the [reviewed payload](../.github/main-branch-protection.json) with:
 
 ```sh
-gh api --method PUT repos/weihyo/ropy/branches/main/protection \
+# Create the Require CI Ruleset:
+gh api --method POST repos/weihyo/ropy/rulesets \
+    --input .github/main-branch-protection.json
+# Update an existing Require CI Ruleset by ID:
+gh api --method PUT "repos/weihyo/ropy/rulesets/<ruleset-id>" \
     --input .github/main-branch-protection.json
 ```
 
-Read the protection endpoint back to confirm the result. It requires a PR without requiring another reviewer, binds checks to GitHub Actions, applies to admins and disallows force pushes and deletion. The manual desktop packaging plan has a distinct check name so it cannot satisfy the Release `plan` requirement.
+Read `gh api repos/weihyo/ropy/rulesets` and each ruleset ID back to confirm both `Protect main` and `Require CI` are active and no legacy classic branch protection remains enabled. The manual desktop packaging plan has a distinct check name so it cannot satisfy the Release `plan` requirement.
 
 ## Protected release sequence
 
