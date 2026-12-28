@@ -8,7 +8,7 @@ Use a disposable desktop matching the target architecture, with private applicat
 
 ## Select the artifact
 
-For branch testing, run **Desktop test artifacts** with a full commit SHA (use `-f macos_arm64=true` to include macOS ARM64, or `-f full_release_rehearsal=true` to package all five targets and assemble the full 21-asset release set); its artifacts include checksums and the resolved revision (see [Packaged desktop test builds](testing.md#packaged-desktop-test-builds)). A development build is useful for diagnosis but does not certify a distributed package. Download with `gh run download <run-id>`.
+For branch testing, run **Desktop test artifacts** with a full commit SHA (use `-f macos_arm64=true` to include macOS ARM64, or `-f full_release_rehearsal=true` to package all four targets and assemble the full 16-asset release set); its artifacts include checksums and the resolved revision (see [Packaged desktop test builds](testing.md#packaged-desktop-test-builds)). A development build is useful for diagnosis but does not certify a distributed package. Download with `gh run download <run-id>`.
 
 Verify archive checksums against their matching `.sha256` sidecars before launching. The Release macOS bundle job produces a sidecar for `ropy-<target>-app.tar.xz`, while its DMG has no sidecar (**Desktop test artifacts** also includes a combined `SHA256SUMS` for macOS ARM64). Calculate and record the DMG's own SHA-256, and compare it with a publisher-provided DMG digest if available.
 
@@ -36,7 +36,6 @@ Attach this record and evidence to the release preparation PR or release issue. 
 | Target | OS / desktop | Artifact SHA-256 | Smoke result | Evidence |
 | --- | --- | --- | --- | --- |
 | macOS ARM64 | | | Not tested | |
-| macOS x86-64 | | | Not tested | |
 | Linux x86-64, X11 | | | Not tested | |
 | Linux ARM64, X11 | | | Not tested | |
 | Windows x86-64 | | | Not tested | |

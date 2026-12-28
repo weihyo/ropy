@@ -162,17 +162,16 @@ class ReleasePipelineTests(unittest.TestCase):
         (repo / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
         return repo
 
-    def test_config_derives_exact_21_release_assets_and_rejects_invalid_tables(self):
+    def test_config_derives_exact_16_release_assets_and_rejects_invalid_tables(self):
         release_assets = self.config.expected_release_assets()
         updater_assets = self.config.expected_updater_assets()
-        self.assertEqual(len(release_assets), 21)
-        self.assertEqual(len(updater_assets), 14)
+        self.assertEqual(len(release_assets), 16)
+        self.assertEqual(len(updater_assets), 10)
         self.assertNotIn("dist-manifest.json", release_assets)
         self.assertEqual(
             self.config.expected_checksum_sum_members(),
             (
                 "ropy-aarch64-apple-darwin.tar.xz",
-                "ropy-x86_64-apple-darwin.tar.xz",
                 "ropy-aarch64-unknown-linux-gnu.tar.xz",
                 "ropy-x86_64-unknown-linux-gnu.tar.xz",
                 "ropy-x86_64-pc-windows-msvc.zip",
@@ -387,7 +386,7 @@ class ReleasePipelineTests(unittest.TestCase):
         repo = self.write_repo_fixture(version="0.8.1")
         out_dir = self.work / "archives"
 
-        # Valid synthetic headers pass for all five targets; swapped architectures fail.
+        # Valid synthetic headers pass for all four targets; swapped architectures fail.
         for target in self.config.targets:
             exe = self.work / f"bin-{target.triple}"
             exe.write_bytes(synthetic_binary(target.triple))
@@ -431,11 +430,11 @@ class ReleasePipelineTests(unittest.TestCase):
             )
             self.assertEqual(files["ropy-x86_64-unknown-linux-gnu/ropy"], 0o755)
 
-        # Reject wrong architecture header.
-        wrong_arch = self.work / "arm-bin"
-        wrong_arch.write_bytes(synthetic_binary("aarch64-apple-darwin"))
-        with self.assertRaisesRegex(ValueError, "Mach-O x86_64-apple-darwin"):
-            self.mod.verify_binary_architecture(wrong_arch, "x86_64-apple-darwin")
+        # Reject wrong architecture header (e.g. Intel Mach-O when ARM64 is expected).
+        wrong_arch = self.work / "x86-bin"
+        wrong_arch.write_bytes(synthetic_binary("x86_64-apple-darwin"))
+        with self.assertRaisesRegex(ValueError, "Mach-O aarch64-apple-darwin"):
+            self.mod.verify_binary_architecture(wrong_arch, "aarch64-apple-darwin")
 
         # Reject symlink inside tar.xz and nested Windows ZIP.
         bad_tar = self.work / "symlink.tar.xz"
@@ -479,7 +478,7 @@ class ReleasePipelineTests(unittest.TestCase):
                 self.config.docs,
             )
 
-    def _stage_all_five_targets(self, repo: Path, revision: str, *, dir_prefix: str = "release-target-") -> Path:
+    def _stage_all_targets(self, repo: Path, revision: str, *, dir_prefix: str = "release-target-") -> Path:
         staged_root = self.work / "staged"
         staged_root.mkdir(exist_ok=True)
         for target in self.config.targets:
@@ -523,10 +522,10 @@ class ReleasePipelineTests(unittest.TestCase):
             )
         return staged_root
 
-    def test_assemble_builds_complete_21_assets_and_rejects_tampering(self):
+    def test_assemble_builds_complete_16_assets_and_rejects_tampering(self):
         repo = self.write_repo_fixture(version="0.8.1-rc.1")
         revision = init_git_repo(repo, tag="v0.8.1-rc.1")
-        staged_root = self._stage_all_five_targets(repo, revision)
+        staged_root = self._stage_all_targets(repo, revision)
 
         out_dir = self.work / "assembled"
         meta_path = self.work / "release-metadata.json"
@@ -547,7 +546,7 @@ class ReleasePipelineTests(unittest.TestCase):
             notes_output=notes_path,
         )
 
-        self.assertEqual(len(metadata["assets"]), 21)
+        self.assertEqual(len(metadata["assets"]), 16)
         self.assertEqual(metadata["title"], "0.8.1-rc.1 - 2026-12-22")
         self.assertEqual(
             sorted(p.name for p in out_dir.iterdir()),
@@ -560,14 +559,14 @@ class ReleasePipelineTests(unittest.TestCase):
                 file_names and all(name.startswith("ropy-0.8.1-rc.1/") for name in file_names)
             )
             self.assertIn("ropy-0.8.1-rc.1/Cargo.toml", file_names)
-        # Verify sha256.sum covers the 5 standalone archives + source.tar.gz.
+        # Verify sha256.sum covers the 4 standalone archives + source.tar.gz.
         sum_lines = (out_dir / "sha256.sum").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(sum_lines), 6)
+        self.assertEqual(len(sum_lines), 5)
         self.assertEqual(
             [line.split("  ", 1)[1] for line in sum_lines],
             list(self.config.expected_checksum_sum_members()),
         )
-        # Verify latest.json has 14 updater assets, explicit draft/prerelease flags, and clean changelog body.
+        # Verify latest.json has 10 updater assets, explicit draft/prerelease flags, and clean changelog body.
         latest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
         self.assertEqual(latest["tag_name"], "v0.8.1-rc.1")
         for asset in latest["assets"]:
@@ -575,10 +574,10 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertFalse(latest["draft"])
         self.assertTrue(latest["prerelease"])
         self.assertNotIn("## Download ropy", latest["body"])
-        self.assertEqual(len(latest["assets"]), 14)
-        # Verify bench-sizes.json records all 9 platform packages (5 standalone + 2 app + 2 dmg).
+        self.assertEqual(len(latest["assets"]), 10)
+        # Verify bench-sizes.json records all 6 platform packages (4 standalone + 1 app + 1 dmg).
         sizes = json.loads((out_dir / "bench-sizes.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(sizes["artifacts"]), 9)
+        self.assertEqual(len(sizes["artifacts"]), 6)
 
         # Reject missing target directory.
         broken_staged = self.work / "staged-missing"
@@ -624,7 +623,7 @@ class ReleasePipelineTests(unittest.TestCase):
     def _prepare_assembled_for_publish(self):
         repo = self.write_repo_fixture(version="0.8.1-rc.1")
         revision = init_git_repo(repo, tag="v0.8.1-rc.1")
-        staged_root = self._stage_all_five_targets(repo, revision)
+        staged_root = self._stage_all_targets(repo, revision)
         assets_dir = self.work / "pub-assets"
         meta_path = self.work / "pub-meta.json"
         notes_path = self.work / "pub-notes.md"
@@ -658,7 +657,7 @@ class ReleasePipelineTests(unittest.TestCase):
                 "digest": digest_override or f"sha256:{info['sha256']}",
             }
 
-        # 1. Fresh draft creation uploads all 21 assets and publishes by numeric ID.
+        # 1. Fresh draft creation uploads all 16 assets and publishes by numeric ID.
         state = {"releases": [], "uploaded": [], "patched": []}
 
         def fresh_runner(cmd):
@@ -709,7 +708,7 @@ class ReleasePipelineTests(unittest.TestCase):
             runner=fresh_runner,
         )
         self.assertEqual(release_id, 901)
-        self.assertEqual(len(state["uploaded"]), 21)
+        self.assertEqual(len(state["uploaded"]), 16)
         self.assertEqual(len(state["patched"]), 1)
 
         # 2. Resume after interrupted upload only uploads missing files and never re-creates draft.
@@ -889,7 +888,7 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertEqual(state["creates"], 1)
         self.assertEqual(state["post_create_polls"], 3)
         self.assertEqual(sleeps, [0.5, 1.0])
-        self.assertEqual(len(state["uploaded"]), 21)
+        self.assertEqual(len(state["uploaded"]), 16)
         self.assertTrue(state["patched"])
 
         # 2. Exhausted retries fail closed without re-creating, uploading or publishing.

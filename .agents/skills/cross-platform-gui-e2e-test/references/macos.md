@@ -1,6 +1,6 @@
 # macOS Local Run
 
-Use the local Mac for macOS GUI validation. Inspect `uname -m` first and select the matching DMG; do not run an Intel artifact on Apple Silicon through Rosetta without explicitly labeling that separate compatibility run.
+Use a local Apple Silicon Mac (`uname -m` = `arm64`) for macOS GUI validation with `ropy-aarch64-apple-darwin.dmg`; prebuilt Intel macOS packages are no longer published.
 
 ## Isolate the test session before launch
 
@@ -35,8 +35,8 @@ but do not substitute for native clipboard/hotkey E2E evidence.
 Download the matching `.dmg` to a temporary directory and calculate its SHA-256. DMGs do not ship a `.dmg.sha256` sidecar file (only `ropy-<target>-app.tar.xz` has a `.sha256` sidecar), so compare the calculated digest against the GitHub Release asset digest or `SHA256SUMS` from a `desktop-test.yml` artifact before mounting:
 
 ```bash
-shasum -a 256 /path/to/ropy-apple-darwin.dmg
-hdiutil attach -nobrowse -readonly /path/to/ropy-apple-darwin.dmg
+shasum -a 256 /path/to/ropy-aarch64-apple-darwin.dmg
+hdiutil attach -nobrowse -readonly /path/to/ropy-aarch64-apple-darwin.dmg
 ```
 
 Locate `Ropy.app` on the mounted volume and launch that exact bundle with `open`. Record the mount point, bundle path, bundle version, and process identifier. Do not validate an already-installed copy by accident.

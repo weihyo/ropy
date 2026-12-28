@@ -1,6 +1,6 @@
 # macOS installation
 
-Use the [Homebrew commands](../README.md#macos) for the stable or prerelease channel, or download a macOS DMG for your processor from [Releases](https://github.com/weihyo/ropy/releases). Current releases are unsigned and not notarized.
+Prebuilt macOS releases target Apple Silicon (`arm64`); Intel Macs can [build from source](development.md). Use the [Homebrew commands](../README.md#macos) for the stable or prerelease channel, or download the Apple Silicon DMG (`ropy-aarch64-apple-darwin.dmg`) from [Releases](https://github.com/weihyo/ropy/releases). Current releases are unsigned and not notarized.
 
 ## Homebrew channels
 

@@ -30,7 +30,7 @@ Download pre-built binaries from [Releases](https://github.com/weihyo/ropy/relea
 
 ### macOS
 
-Choose one channel from the [Homebrew tap](https://github.com/weihyo/homebrew-tap):
+Prebuilt macOS packages and Homebrew Casks support Apple Silicon (`arm64`); Intel Macs can [build from source](docs/development.md). Choose one channel from the [Homebrew tap](https://github.com/weihyo/homebrew-tap):
 
 | Channel | Install | Upgrade |
 | --- | --- | --- |

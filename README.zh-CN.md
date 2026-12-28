@@ -30,7 +30,7 @@
 
 ### macOS
 
-从自建 [Homebrew tap](https://github.com/weihyo/homebrew-tap) 选择一个渠道：
+macOS 预编译包和 Homebrew Cask 仅支持 Apple Silicon（`arm64`）；Intel Mac 可[从源码构建](docs/development.md)。从自建 [Homebrew tap](https://github.com/weihyo/homebrew-tap) 选择一个渠道：
 
 | 渠道 | 安装 | 升级 |
 | --- | --- | --- |
