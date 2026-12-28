@@ -12,7 +12,6 @@ Validate release artifacts across supported operating systems or run focused reg
 | Target | Execution environment | Release artifact |
 | --- | --- | --- |
 | macOS Apple Silicon | Local matching Mac | `ropy-aarch64-apple-darwin.dmg` |
-| macOS Intel | Local matching Mac | `ropy-x86_64-apple-darwin.dmg` |
 | Windows x86-64 | Disposable Windows desktop | `ropy-x86_64-pc-windows-msvc.zip` |
 | Linux x86-64 | Local isolated X11 desktop or disposable Linux desktop | `ropy-x86_64-unknown-linux-gnu.tar.xz` |
 | Linux ARM64 | Matching local or disposable ARM64 X11 desktop | `ropy-aarch64-unknown-linux-gnu.tar.xz` |
@@ -32,7 +31,7 @@ Read only the reference for the platform being exercised:
 
 Read these repository procedures when the run scope requires them:
 
-- [Release package acceptance](../../../docs/release-acceptance.md) for release-candidate or release-artifact validation (mandatory multiline Unicode restart, shortcut and tray confirmation, tray language switching, upgrade/rollback checks, and the 6-row release matrix including native Wayland)
+- [Release package acceptance](../../../docs/release-acceptance.md) for release-candidate or release-artifact validation (mandatory multiline Unicode restart, shortcut and tray confirmation, tray language switching, upgrade/rollback checks, and the 5-row release matrix including native Wayland)
 - [Local Wayland regression](../../../docs/wayland-vm.md) for native Wayland validation (separate from X11/XWayland; required for the native Wayland release matrix row)
 - [Packaged desktop test builds](../../../docs/testing.md#packaged-desktop-test-builds) (`.github/workflows/desktop-test.yml`) for packaging and downloading untagged CI branch artifacts
 

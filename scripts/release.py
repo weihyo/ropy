@@ -1498,7 +1498,7 @@ def assemble_release(
     metadata_output: Path | None = None,
     notes_output: Path | None = None,
 ) -> dict[str, Any]:
-    """Verify separately staged target outputs and assemble all 21 release assets."""
+    """Verify separately staged target outputs and assemble all configured release assets."""
     if not targets_dir.is_dir():
         raise ValueError(f"Staged targets directory not found: {targets_dir}")
     if output_dir.exists() and any(output_dir.iterdir()):
@@ -1594,7 +1594,7 @@ def assemble_release(
         version, revision, output_dir, package_name=config.package_name, repo_root=repo_root
     )
 
-    # Generate unified sha256.sum covering the five standalone archives and source.tar.gz.
+    # Generate unified sha256.sum covering the standalone archives and source.tar.gz.
     sum_lines = [
         format_checksum_line(sha256_file(output_dir / name), name)
         for name in config.expected_checksum_sum_members()
@@ -1630,7 +1630,7 @@ def assemble_release(
         json.dumps(sizes_payload, indent=2) + "\n",
     )
 
-    # Final completeness assertion: exact 21 expected files, zero extras, all non-empty.
+    # Final completeness assertion: exact expected files from config, zero extras, all non-empty.
     expected_all = set(config.expected_release_assets())
     actual_all = {
         entry.name
@@ -2203,7 +2203,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     package_parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
 
     assemble_parser = subparsers.add_parser(
-        "assemble", help="Verify staged targets and assemble all 21 release assets"
+        "assemble", help="Verify staged targets and assemble all configured release assets"
     )
     assemble_parser.add_argument("--targets-dir", type=Path, required=True)
     assemble_parser.add_argument("--output-dir", type=Path, required=True)

@@ -60,10 +60,6 @@ class ChannelManifestTests(unittest.TestCase):
                 "ropy-aarch64-apple-darwin.tar.xz.sha256",
                 "ropy-aarch64-unknown-linux-gnu.tar.xz",
                 "ropy-aarch64-unknown-linux-gnu.tar.xz.sha256",
-                "ropy-x86_64-apple-darwin-app.tar.xz",
-                "ropy-x86_64-apple-darwin-app.tar.xz.sha256",
-                "ropy-x86_64-apple-darwin.tar.xz",
-                "ropy-x86_64-apple-darwin.tar.xz.sha256",
                 "ropy-x86_64-pc-windows-msvc.zip",
                 "ropy-x86_64-pc-windows-msvc.zip.sha256",
                 "ropy-x86_64-unknown-linux-gnu.tar.xz",
@@ -128,7 +124,40 @@ class ChannelManifestTests(unittest.TestCase):
                 ],
             ),
             make_release("0.7.4", self.expected),
-            make_release("0.7.5", self.expected, body="Stable 0.7.5\n第二行"),
+            make_release(
+                "0.7.5",
+                self.expected,
+                body="Stable 0.7.5\n第二行",
+                # Historical dual-arch macOS releases include extra Intel assets
+                # that must be ignored without disqualifying the release.
+                extra_assets=[
+                    {
+                        "name": "ropy-x86_64-apple-darwin-app.tar.xz",
+                        "browser_download_url": "https://github.com/weihyo/ropy/releases/download/0.7.5/ropy-x86_64-apple-darwin-app.tar.xz",
+                        "size": 4096,
+                    },
+                    {
+                        "name": "ropy-x86_64-apple-darwin-app.tar.xz.sha256",
+                        "browser_download_url": "https://github.com/weihyo/ropy/releases/download/0.7.5/ropy-x86_64-apple-darwin-app.tar.xz.sha256",
+                        "size": 64,
+                    },
+                    {
+                        "name": "ropy-x86_64-apple-darwin.tar.xz",
+                        "browser_download_url": "https://github.com/weihyo/ropy/releases/download/0.7.5/ropy-x86_64-apple-darwin.tar.xz",
+                        "size": 4096,
+                    },
+                    {
+                        "name": "ropy-x86_64-apple-darwin.tar.xz.sha256",
+                        "browser_download_url": "https://github.com/weihyo/ropy/releases/download/0.7.5/ropy-x86_64-apple-darwin.tar.xz.sha256",
+                        "size": 64,
+                    },
+                    {
+                        "name": "ropy-x86_64-apple-darwin.dmg",
+                        "browser_download_url": "https://github.com/weihyo/ropy/releases/download/0.7.5/ropy-x86_64-apple-darwin.dmg",
+                        "size": 9999,
+                    },
+                ],
+            ),
         ]
 
         stable, prerelease = self.module.select_channel_manifests(releases, self.expected)

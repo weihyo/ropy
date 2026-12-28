@@ -14,7 +14,7 @@ on:
         type: boolean
 
       full_release_rehearsal:
-        description: Build all five targets and assemble the full 21-asset release set without publishing
+        description: Build all four targets and assemble the full 16-asset release set without publishing
         default: false
         type: boolean
 
@@ -106,7 +106,7 @@ jobs:
           path: staged
           merge-multiple: false
 
-      - name: Assemble and verify 21-asset release rehearsal
+      - name: Assemble and verify 16-asset release rehearsal
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           TAG: ${{ needs.plan.outputs.tag }}

@@ -104,7 +104,7 @@ jobs:
           path: staged
           merge-multiple: false
 
-      - name: Assemble and verify all 21 release assets
+      - name: Assemble and verify all 16 release assets
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           TAG: ${{ needs.plan.outputs.tag }}

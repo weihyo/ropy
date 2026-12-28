@@ -27,14 +27,6 @@ binary = "ropy"
 macos_bundle = true
 
 [[targets]]
-triple = "x86_64-apple-darwin"
-runner = "macos-15-intel"
-archive_format = "tar.xz"
-archive_layout = "nested"
-binary = "ropy"
-macos_bundle = true
-
-[[targets]]
 triple = "aarch64-unknown-linux-gnu"
 runner = "ubuntu-22.04-arm"
 archive_format = "tar.xz"
