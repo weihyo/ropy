@@ -31,7 +31,7 @@ jobs:
 
   light-check:
     name: Lightweight checks (fmt + resources + scripts)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -47,7 +47,7 @@ jobs:
   core:
     name: Core (no desktop dependencies)
     needs: light-check
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -75,8 +75,8 @@ jobs:
       lint-actions: true
       os: >-
         ${{ needs.scope.outputs.scope == 'docs'
-          && '["ubuntu-24.04"]'
-          || '["ubuntu-24.04", "macos-latest", "windows-latest"]' }}
+          && '["ubuntu-latest"]'
+          || '["ubuntu-latest", "macos-latest", "windows-latest"]' }}
       linux-apt-packages: dbus pkg-config libfontconfig-dev libxkbcommon-x11-dev xauth xvfb
       timeout-minutes: 45
 
@@ -85,7 +85,7 @@ jobs:
     name: CI
     needs: [scope, light-check, core, desktop]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - name: Require a valid plan and all checks to pass
