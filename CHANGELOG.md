@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Breaking changes
 
 - Remove prebuilt Intel macOS (`x86_64-apple-darwin`) release packages and auto-updates. Apple Silicon (`arm64`) remains supported; Intel Mac users can still build from source.
+- Prebuilt Linux release packages now require glibc 2.39 or later (Ubuntu 24.04, Debian 13, Arch Linux, Fedora 40, or newer); users on older Linux distributions can still build from source.
 
 ## [0.9.0-alpha] - 2026-12-28
 

@@ -8,6 +8,7 @@ docs = ["LICENSE", "README.md", "CHANGELOG.md"]
 [dependencies.apt]
 packages = [
   "pkg-config",
+  "libfontconfig-dev",
   "libxkbcommon-x11-dev",
 ]
 
@@ -28,21 +29,21 @@ macos_bundle = true
 
 [[targets]]
 triple = "aarch64-unknown-linux-gnu"
-runner = "ubuntu-22.04-arm"
+runner = "ubuntu-24.04-arm"
 archive_format = "tar.xz"
 archive_layout = "nested"
 binary = "ropy"
 
 [[targets]]
 triple = "x86_64-unknown-linux-gnu"
-runner = "ubuntu-22.04"
+runner = "ubuntu-24.04"
 archive_format = "tar.xz"
 archive_layout = "nested"
 binary = "ropy"
 
 [[targets]]
 triple = "x86_64-pc-windows-msvc"
-runner = "windows-2022"
+runner = "windows-latest"
 archive_format = "zip"
 archive_layout = "flat"
 binary = "ropy.exe"

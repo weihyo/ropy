@@ -50,9 +50,9 @@ class ReleaseTests(unittest.TestCase):
             {triple: spec.runner for triple, spec in by_triple.items()},
             {
                 "aarch64-apple-darwin": "macos-latest",
-                "aarch64-unknown-linux-gnu": "ubuntu-22.04-arm",
-                "x86_64-unknown-linux-gnu": "ubuntu-22.04",
-                "x86_64-pc-windows-msvc": "windows-2022",
+                "aarch64-unknown-linux-gnu": "ubuntu-24.04-arm",
+                "x86_64-unknown-linux-gnu": "ubuntu-24.04",
+                "x86_64-pc-windows-msvc": "windows-latest",
             },
         )
         self.assertEqual(by_triple["x86_64-pc-windows-msvc"].archive_layout, "flat")
