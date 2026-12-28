@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.9.0-alpha] - 2026-12-28
+
 ### Breaking changes
 
 - Building Ropy from source now requires Rust 1.101 or later.
