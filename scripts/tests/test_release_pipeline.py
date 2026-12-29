@@ -17,6 +17,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -961,6 +962,44 @@ class ReleasePipelineTests(unittest.TestCase):
                     )
                 self.assertEqual(conflict_state["creates"], 1)
                 self.assertEqual(conflict_sleeps, [])
+
+    def test_linux_relr_package_rejects_ignored_linker_flag_or_missing_glibc_marker(self):
+        repo = self.write_repo_fixture()
+        binary = self.work / "ropy"
+        output = self.work / "out"
+        dynamic = " (RELR) 0x1000\n (RELRSZ) 8 (bytes)\n (RELRENT) 8 (bytes)\n"
+        version = " Name: GLIBC_ABI_DT_RELR Flags: none Version: 4\n"
+
+        for triple in ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"):
+            target = self.config.target_by_triple(triple)
+            self.assertIn("link-arg=-Wl,-z,pack-relative-relocs", target.rustflags)
+            binary.write_bytes(synthetic_binary(triple))
+            for readelf_output, expected_error in (
+                (" (RELA) 0x1000\n", "missing DT_RELR"),
+                (dynamic, "missing GLIBC_ABI_DT_RELR"),
+            ):
+                with (
+                    self.subTest(triple=triple, expected_error=expected_error),
+                    patch.object(self.mod, "git_rev_parse", return_value="a" * 40),
+                    patch.object(self.mod.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        ["readelf"], 0, readelf_output, ""
+                    )),
+                ):
+                    with self.assertRaisesRegex(ValueError, expected_error):
+                        self.mod.package_target(
+                            self.config, target.triple, output, repo_root=repo, prebuilt_binary=binary
+                        )
+                    self.assertFalse(output.exists())
+
+            with patch.object(self.mod.subprocess, "run", return_value=subprocess.CompletedProcess(
+                ["readelf"], 0, dynamic + version, ""
+            )):
+                self.mod.verify_packed_relative_relocations(binary, target)
+
+        arm = self.config.target_by_triple("aarch64-unknown-linux-gnu")
+        self.assertIn("link-arg=-fuse-ld=lld", arm.rustflags)
+        matrix = self.config.build_matrix([arm.triple])
+        self.assertIn("lld", matrix["include"][0]["apt_packages"].split())
 
     def test_windows_static_msvc_crt_config_env_and_pe_import_guard(self):
         win = self.config.target_by_triple("x86_64-pc-windows-msvc")
