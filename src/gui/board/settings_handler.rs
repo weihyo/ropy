@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use gpui_kit::{
     Context, Window,
@@ -20,6 +20,10 @@ pub(super) mod storage;
 mod theme;
 mod update;
 mod user_themes;
+
+struct SettingsSavedNotification;
+
+const SETTINGS_SAVED_NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl RopyBoard {
     fn push_settings_notification(
@@ -43,7 +47,13 @@ impl RopyBoard {
         cx: &mut Context<'_, Self>,
         message: impl Into<gpui_kit::SharedString>,
     ) {
-        Self::push_settings_notification(window, Notification::success(message.into()), cx);
+        Self::push_settings_notification(
+            window,
+            Notification::success(message.into())
+                .id::<SettingsSavedNotification>()
+                .timeout(Some(SETTINGS_SAVED_NOTIFICATION_TIMEOUT)),
+            cx,
+        );
     }
 
     fn notify_settings_save_failed(

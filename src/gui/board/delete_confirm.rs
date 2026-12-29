@@ -1,12 +1,16 @@
 use gpui_kit::{
     Context, Window,
-    component::{WindowExt, button::ButtonVariant, dialog::DialogButtonProps},
+    component::{
+        WindowExt,
+        button::ButtonVariant,
+        dialog::{DialogButtonProps, DialogId},
+    },
 };
 use rust_i18n::t;
 
 use super::RopyBoard;
 
-pub(super) fn open(window: &mut Window, cx: &mut Context<'_, RopyBoard>) {
+pub(super) fn open(window: &mut Window, cx: &mut Context<'_, RopyBoard>) -> DialogId {
     let owner = cx.weak_entity();
     window.open_alert_dialog(cx, move |dialog, _, _cx| {
         let confirm_owner = owner.clone();
@@ -28,5 +32,5 @@ pub(super) fn open(window: &mut Window, cx: &mut Context<'_, RopyBoard>) {
             .on_close(move |_, _, cx| {
                 let _ = close_owner.update(cx, RopyBoard::cancel_pending_delete);
             })
-    });
+    })
 }

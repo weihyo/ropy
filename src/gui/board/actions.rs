@@ -403,19 +403,15 @@ impl RopyBoard {
             return;
         }
 
-        if self.ui_state.delete_confirm_visible() {
-            if window.has_active_dialog(cx) {
-                window.close_dialog(cx);
-            }
+        if let super::DeleteConfirmState::Visible(dialog_id) = self.ui_state.delete_confirm {
+            window.close_dialog_by_id(dialog_id, cx);
             self.cancel_pending_delete(cx);
             return;
         }
 
-        if self.ui_state.clear_confirm_visible() {
-            if window.has_active_dialog(cx) {
-                window.close_dialog(cx);
-            }
-            self.ui_state.clear_confirm = crate::gui::board::ClearConfirmState::Hidden;
+        if let super::ClearConfirmState::Visible(dialog_id) = self.ui_state.clear_confirm {
+            window.close_dialog_by_id(dialog_id, cx);
+            self.ui_state.clear_confirm = super::ClearConfirmState::Hidden;
             cx.notify();
             return;
         }

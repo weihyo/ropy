@@ -41,6 +41,7 @@ use gpui_kit::{
     Pixels, Point, ReadGlobal, ScrollHandle, Subscription, Window,
     component::{
         WindowExt,
+        dialog::DialogId,
         input::{InputEvent, InputState},
     },
 };
@@ -101,14 +102,14 @@ pub(crate) struct FilterState {
 pub(crate) enum ClearConfirmState {
     #[default]
     Hidden,
-    Visible,
+    Visible(DialogId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum DeleteConfirmState {
     #[default]
     Hidden,
-    Visible,
+    Visible(DialogId),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -119,11 +120,11 @@ pub(crate) struct UiState {
 
 impl UiState {
     pub(crate) const fn clear_confirm_visible(self) -> bool {
-        matches!(self.clear_confirm, ClearConfirmState::Visible)
+        matches!(self.clear_confirm, ClearConfirmState::Visible(_))
     }
 
     pub(crate) const fn delete_confirm_visible(self) -> bool {
-        matches!(self.delete_confirm, DeleteConfirmState::Visible)
+        matches!(self.delete_confirm, DeleteConfirmState::Visible(_))
     }
 
     pub(crate) const fn any_overlay_visible(self) -> bool {

@@ -1,6 +1,10 @@
 use gpui_kit::{
     Context, Window,
-    component::{WindowExt, button::ButtonVariant, dialog::DialogButtonProps},
+    component::{
+        WindowExt,
+        button::ButtonVariant,
+        dialog::{DialogButtonProps, DialogId},
+    },
 };
 use rust_i18n::t;
 
@@ -10,7 +14,7 @@ pub(super) fn open(
     action: ClearConfirmAction,
     window: &mut Window,
     cx: &mut Context<'_, RopyBoard>,
-) {
+) -> DialogId {
     let owner = cx.weak_entity();
     window.open_alert_dialog(cx, move |dialog, _, _cx| {
         let (title, message) = match action {
@@ -44,5 +48,5 @@ pub(super) fn open(
                     cx.notify();
                 });
             })
-    });
+    })
 }

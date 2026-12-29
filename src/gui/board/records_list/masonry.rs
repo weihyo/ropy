@@ -6,7 +6,7 @@ use std::{
 use gpui_kit::{
     App, Bounds, IntoElement, Pixels, RenderOnce, ScrollHandle, Window,
     base::TestSupportExt,
-    component::scroll::{Scrollbar, ScrollbarMode},
+    component::scroll::Scrollbar,
     div, point,
     prelude::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled},
     px, rems, size,
@@ -336,9 +336,9 @@ impl RenderOnce for GridMasonry {
                             .children(children),
                     ),
             )
-            .child(render_records_scrollbar(
-                Scrollbar::vertical(&self.scroll_handle).mode(ScrollbarMode::Scrolling),
-            ))
+            .child(render_records_scrollbar(Scrollbar::vertical(
+                &self.scroll_handle,
+            )))
     }
 }
 
