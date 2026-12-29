@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.9.0-alpha.1] - 2026-12-29
+
 ### Breaking changes
 
 - Remove prebuilt Intel macOS (`x86_64-apple-darwin`) release packages and auto-updates. Apple Silicon (`arm64`) remains supported; Intel Mac users can still build from source.
