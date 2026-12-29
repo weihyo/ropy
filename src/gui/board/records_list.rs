@@ -5,7 +5,7 @@ mod row;
 use gpui_kit::{
     AnyElement, Bounds, Context, Div, ListOffset, ListState, Pixels, Point, Size, Window,
     base::TestSupportExt,
-    component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode},
+    component::scroll::{Scrollbar, ScrollbarHandle},
     div, list, point,
     prelude::{InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled},
     px, size,
@@ -202,9 +202,9 @@ impl RopyBoard {
                 })
                 .size_full(),
             )
-            .child(render_records_scrollbar(
-                Scrollbar::vertical(&scrollbar_state).mode(ScrollbarMode::Scrolling),
-            ))
+            .child(render_records_scrollbar(Scrollbar::vertical(
+                &scrollbar_state,
+            )))
             .into_any_element()
     }
 }

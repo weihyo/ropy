@@ -444,6 +444,10 @@ fn test_theme_workspace_dirty_draft_discard_dialog_preserves_or_discards_edits(
         );
         window.click("themes-back", cx);
         assert!(window.has_active_dialog(cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
         window.click("ok", cx);
     })
     .unwrap();

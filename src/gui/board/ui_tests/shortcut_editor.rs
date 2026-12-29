@@ -289,6 +289,9 @@ fn test_shortcuts_failed_save_keeps_live_bindings_and_draft(cx: &mut TestAppCont
         window.click("cancel", cx);
         assert!(board.read(cx).shortcut_editor.as_ref().unwrap().is_dirty());
         window.press("escape", cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
         window.click("ok", cx);
         window.press("escape", cx);
         window.press("d", cx);

@@ -359,8 +359,8 @@ impl RopyBoard {
         }
         self.dismiss_preview(cx);
         self.clear_confirm_action = action;
-        self.ui_state.clear_confirm = crate::gui::board::ClearConfirmState::Visible;
-        super::clear_confirm::open(action, window, cx);
+        let dialog_id = super::clear_confirm::open(action, window, cx);
+        self.ui_state.clear_confirm = crate::gui::board::ClearConfirmState::Visible(dialog_id);
         cx.notify();
     }
 
@@ -407,8 +407,9 @@ impl RopyBoard {
         if self.is_record_special(id) {
             self.dismiss_preview(cx);
             self.pending_delete_id = Some(id);
-            self.ui_state.delete_confirm = crate::gui::board::DeleteConfirmState::Visible;
-            super::delete_confirm::open(window, cx);
+            let dialog_id = super::delete_confirm::open(window, cx);
+            self.ui_state.delete_confirm =
+                crate::gui::board::DeleteConfirmState::Visible(dialog_id);
             cx.notify();
             true
         } else {

@@ -314,6 +314,9 @@ fn test_history_clear_confirmation_reports_failure_and_retry_clears(cx: &mut Tes
             board.open_clear_confirm(ClearConfirmAction::AllHistory, window, cx);
         });
         window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
         window.click("ok", cx);
     })
     .unwrap();
@@ -327,6 +330,9 @@ fn test_history_clear_confirmation_reports_failure_and_retry_clears(cx: &mut Tes
             board.open_clear_confirm(ClearConfirmAction::AllHistory, window, cx);
         });
         window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
         window.click("ok", cx);
         assert_eq!(
             repo.count().unwrap(),
@@ -1643,7 +1649,11 @@ fn test_settings_capture_changes_reach_watcher_only_after_save(cx: &mut TestAppC
                 "{label}"
             );
         }
-        focus_control(window, cx, "capture-image-toggle");
+        // ToggleGroup is a single tab stop; arrow keys move between capture formats.
+        focus_control(window, cx, "capture-text-toggle");
+        window.press("right", cx);
+        window.press("right", cx);
+        assert_eq!(window.find("capture-image-toggle").focused(), Some(true));
         window.press("space", cx);
         assert_eq!(window.notifications(cx).len(), 1);
         assert_eq!(window.find("capture-image-toggle").checked(), Some(true));
@@ -2678,6 +2688,20 @@ fn test_delete_dialog_confirm_button_deletes_only_target(cx: &mut TestAppContext
             board.request_delete_record(target.id, window, cx);
         });
         window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        // Destructive confirm dialogs keep Cancel focused so Enter backs out safely.
+        window.press("enter", cx);
+        assert!(!window.has_active_dialog(cx));
+        assert!(!board.read(cx).ui_state.delete_confirm_visible());
+        board.update(cx, |board, cx| {
+            board.request_delete_record(target.id, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
         for _ in 0..4 {
             window.press("tab", cx);
             assert!(
@@ -3160,4 +3184,91 @@ fn test_copy_invalidated_during_preparation_never_reaches_writer(cx: &mut TestAp
         "cancelled preparation reached the writer"
     );
     assert!(matches!(&requests[0], CopyRequest::Text { text, .. } if text == "new selection"));
+}
+
+#[gpui_kit::test]
+fn test_settings_success_notifications_coalesce_and_expire_before_default_timeout(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, _, _) = open_board(cx, vec![]);
+    cx.update(|cx| {
+        cx.set_global(GlobalSettings::at_path(
+            Settings::default(),
+            Some(dir.path().join("config.toml")),
+        ));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("settings-button", cx);
+        window.click("hover-preview-toggle", cx);
+        window.click("space-preview-toggle", cx);
+        assert_eq!(
+            window.notifications(cx).len(),
+            1,
+            "repeated settings save confirmations must replace instead of stacking"
+        );
+    })
+    .unwrap();
+    for step in [
+        Duration::from_millis(400),
+        Duration::from_secs(2),
+        Duration::from_millis(200),
+    ] {
+        cx.executor().advance_clock(step);
+        cx.run_until_parked();
+    }
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.notifications(cx).is_empty(),
+            "routine settings confirmation must expire before the 5-second default"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_history_scrollbar_follows_theme_scrollbar_mode(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        component::{ActiveTheme, scroll::ScrollbarMode, theme::Theme},
+        px, size,
+    };
+
+    let records = (1..=30).map(record).collect();
+    let (handle, board, _) = open_board(cx, records);
+    cx.simulate_window_resize(handle, size(px(400.), px(400.)));
+
+    for layout in crate::config::LayoutMode::all() {
+        cx.update_window(handle, |_, window, cx| {
+            board.update(cx, |board, cx| {
+                board.layout_mode = layout;
+                cx.notify();
+            });
+            Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+            window.render_frame(cx);
+
+            let scale = window.scale_factor();
+            let gutter_left = f32::from(window.viewport_size().width - window.rem_size()) * scale;
+            let thumb = cx.theme().scrollbar_thumb;
+            let has_thumb = |window: &gpui_kit::Window| {
+                window.painted_quads().into_iter().any(|quad| {
+                    quad.bounds.left().as_f32() >= gutter_left - 1.0
+                        && quad.background.as_solid() == Some(thumb)
+                })
+            };
+            assert!(
+                has_thumb(window),
+                "{layout:?} history must paint its scrollbar thumb when Always is active"
+            );
+
+            Theme::set_scrollbar_mode(ScrollbarMode::Scrolling, cx);
+            window.render_frame(cx);
+            assert!(
+                !has_thumb(window),
+                "{layout:?} history must hide its idle scrollbar thumb in Scrolling mode"
+            );
+        })
+        .unwrap();
+    }
 }

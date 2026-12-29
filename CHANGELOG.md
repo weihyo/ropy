@@ -9,6 +9,13 @@ All notable changes to this project will be documented in this file.
 - Remove prebuilt Intel macOS (`x86_64-apple-darwin`) release packages and auto-updates. Apple Silicon (`arm64`) remains supported; Intel Mac users can still build from source.
 - Prebuilt Linux release packages now require glibc 2.39 or later (Ubuntu 24.04, Debian 13, Arch Linux, Fedora 40, or newer); users on older Linux distributions can still build from source.
 
+### Improvements
+
+- Support Ctrl+Shift+Z to redo on Windows and Linux, Ctrl+N, Ctrl+P and Ctrl+D in text inputs on macOS, and Shift+F10 to open the input context menu at the caret.
+- Add type-ahead selection, Home/End navigation and Tab dismissal to dropdown selects and menus, roving arrow-key navigation with a single tab stop to the capture-format toggle group in Settings, and Escape dismissal for tooltips.
+- Follow the OS scrollbar preference (including macOS "Show scroll bars: Always") across history, panels and previews without flashing scrollbars on programmatic scrolls, scale switches with the interface font size, and let clicks on client-side window shadows pass through on Linux.
+- Replace repeated "Settings saved" notifications instead of stacking them and auto-dismiss them after two seconds.
+
 ## [0.9.0-alpha] - 2026-12-28
 
 ### Breaking changes

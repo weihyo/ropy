@@ -14,15 +14,13 @@ use gpui_kit::{
 };
 
 /// Direction keys read as arrows on every platform, not only macOS.
-/// On macOS, forward delete uses `⌦` so it stays distinct from backspace (`⌫`).
+/// Forward delete (`⌦`) and backspace (`⌫`) come from `Kbd` natively on Apple platforms.
 fn display_key_glyph(key: &str) -> Option<&'static str> {
     match key {
         "up" => Some("\u{2191}"),
         "down" => Some("\u{2193}"),
         "left" => Some("\u{2190}"),
         "right" => Some("\u{2192}"),
-        #[cfg(target_os = "macos")]
-        "delete" => Some("\u{2326}"),
         _ => None,
     }
 }

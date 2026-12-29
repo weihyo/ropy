@@ -1,6 +1,6 @@
 # Interactive demo and GPUI Kit Driver
 
-Use the interactive demo to exercise the production history popup, settings and preview with synthetic data. For manual use, build with `demo`. For automation, the opt-in [`driver` feature](../Cargo.toml) enables both the demo and [GPUI Kit Driver 1.1.0](https://github.com/longbridge/gpui-kit/blob/v1.1.0/website/docs/driver.md). Ropy requires debug assertions for both modes and does not enable Kit's `driver-in-release` feature.
+Use the interactive demo to exercise the production history popup, settings and preview with synthetic data. For manual use, build with `demo`. For automation, the opt-in [`driver` feature](../Cargo.toml) enables both the demo and [GPUI Kit Driver 1.2.0](https://github.com/longbridge/gpui-kit/blob/v1.2.0/website/docs/driver.md). Ropy requires debug assertions for both modes and does not enable Kit's `driver-in-release` feature.
 
 **Do not pass `--demo` to an older binary.** [Ropy 0.7.5](https://github.com/weihyo/ropy/blob/40aac08bff4e65b8ce0883b50e68bc4bd8100fbf/src/main.rs) can ignore it and start normally with the user's real history. Use the Cargo commands below from this checkout. Keep `GPUI_KIT_DRIVER` unset in your shell. The native test sets it only for the isolated child.
 
@@ -123,7 +123,7 @@ On the same isolated desktop, start a session from this checkout. Set the transp
 GPUI_KIT_DRIVER=stdin cargo run --locked -p ropy --bin ropy --features driver -- --demo --reduce-motion
 ```
 
-Use the [locked protocol](https://github.com/longbridge/gpui-kit/blob/v1.1.0/website/docs/driver.md). Send one line at a time and require a JSON reply with `ok: true` before sending the next command. Check `count`, `visible` and the resulting state, not just the input acknowledgement. Bound all waits.
+Use the [locked protocol](https://github.com/longbridge/gpui-kit/blob/v1.2.0/website/docs/driver.md). Send one line at a time and require a JSON reply with `ok: true` before sending the next command. Check `count`, `visible` and the resulting state, not just the input acknowledgement. Bound all waits.
 
 - Use `windows` and `target <id>` rather than window titles. For the demo, wait for `find id:demo-ready` before clicking controls.
 - Use `find id:theme-select` and `find id:layout-select` to check the current choices. Scroll `id:settings-content` to reach `max-storage-input`. Check `disabled` on `max-storage-save-button`. After a successful save, the edit buffer is empty and the saved value becomes the placeholder. Driver does not return placeholders. Verify the saved setting in the [headless fixture](../src/demo/runtime/tests.rs).

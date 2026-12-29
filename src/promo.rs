@@ -345,6 +345,10 @@ fn open_promo_window(records: Vec<ClipboardRecord>, fixture: &Path, cx: &mut App
             window.set_window_title(crate::gui::app::MAIN_WINDOW_TITLE);
             let theme = GlobalSettings::read(cx, |s| s.theme.clone());
             set_app_theme(window, cx, &theme, 100);
+            gpui_kit::component::theme::Theme::set_scrollbar_mode(
+                gpui_kit::component::scroll::ScrollbarMode::Scrolling,
+                cx,
+            );
             let (tx, rx) = async_channel::bounded(1);
             drop(rx);
             let board = cx.new(|cx| {
