@@ -200,6 +200,7 @@ impl RopyBoard {
         };
         workspace.draft = Some(ThemeDraft::new(&theme, source, copy, window, cx));
         workspace.error = None;
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 

@@ -157,6 +157,7 @@ pub(crate) struct RopyBoard {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) window_activation_subscription: Subscription,
     window_appearance_subscription: Subscription,
+    focus_lost_subscription: Subscription,
     theme_catalog_subscription: Subscription,
     pub(crate) search_input_subscriptions: [Subscription; 2],
     pub(crate) search_input: Entity<InputState>,
@@ -280,7 +281,11 @@ impl RopyBoard {
                     .update(cx, |input, cx| input.unmark_text(window, cx));
             }
         }
+        let changed = self.active_panel != panel;
         self.active_panel = panel;
+        if changed && !window.has_active_dialog(cx) {
+            window.focus(&self.focus_handle, cx);
+        }
     }
 
     pub(crate) fn open_settings_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -590,6 +595,7 @@ impl RopyBoard {
             .then(|| self.resolve_activation_key_input(cx));
         self.window_activation_subscription = Self::observe_activation(window, cx);
         self.window_appearance_subscription = Self::observe_appearance(window, cx);
+        self.focus_lost_subscription = Self::observe_focus_lost(window, cx);
         self.theme_catalog_subscription = Self::observe_themes(window, cx);
         self.search_input = cx.new(|cx| InputState::new(window, cx));
         self.search_input_subscriptions = Self::observe_search(&self.search_input, cx);
@@ -707,6 +713,28 @@ impl RopyBoard {
         cx.observe_window_appearance(window, Self::refresh_system_appearance)
     }
 
+    fn observe_focus_lost(window: &mut Window, cx: &mut Context<'_, Self>) -> Subscription {
+        cx.on_focus_lost(window, Self::restore_board_focus)
+    }
+
+    /// Keep focus inside the active board when a focused child control leaves
+    /// the tree (such as a deleted row, removed shortcut pill, or transient
+    /// action button), mirroring `Root::restore_modal_focus` for non-modal panels.
+    fn restore_board_focus(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.activated || window.has_active_dialog(cx) {
+            return;
+        }
+        let Some(target) = window
+            .focus_lost_restore_target(cx)
+            .filter(|target| self.focus_handle.contains(target, window))
+        else {
+            return;
+        };
+        window.focus(&target, cx);
+        // GPUI does not redraw for focus moved by a focus-lost listener.
+        window.defer(cx, |window, _| window.refresh());
+    }
+
     fn observe_search(
         search_input: &Entity<InputState>,
         cx: &mut Context<'_, Self>,
@@ -749,6 +777,7 @@ impl RopyBoard {
 
         let window_activation_subscription = Self::observe_activation(window, cx);
         let window_appearance_subscription = Self::observe_appearance(window, cx);
+        let focus_lost_subscription = Self::observe_focus_lost(window, cx);
         let theme_catalog_subscription = Self::observe_themes(window, cx);
 
         let settings = GlobalSettings::read(cx, Clone::clone);
@@ -785,6 +814,7 @@ impl RopyBoard {
             focus_handle,
             window_activation_subscription,
             window_appearance_subscription,
+            focus_lost_subscription,
             theme_catalog_subscription,
             search_input_subscriptions,
             search_input,

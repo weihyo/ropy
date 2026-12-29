@@ -3272,3 +3272,251 @@ fn test_history_scrollbar_follows_theme_scrollbar_mode(cx: &mut TestAppContext) 
         .unwrap();
     }
 }
+
+#[gpui_kit::test]
+fn test_settings_escape_closes_select_then_leaves_settings(cx: &mut TestAppContext) {
+    let (handle, board, _) = open_board(cx, vec![]);
+    cx.update_window(handle, |_, window, cx| {
+        board.update(cx, |board, cx| board.open_settings_panel(window, cx));
+        window.render_frame(cx);
+
+        // First Escape dismisses the open Select menu and keeps Settings open with trigger focus.
+        window.click("theme-select", cx);
+        assert_eq!(window.find("theme-select").expanded(), Some(true));
+        window.press("escape", cx);
+        assert_eq!(window.find("theme-select").expanded(), Some(false));
+        assert_eq!(window.find("theme-select").focused(), Some(true));
+        assert_eq!(board.read(cx).active_panel, ActivePanel::Settings);
+
+        // Second Escape propagates out of the closed Select and leaves Settings.
+        window.press("escape", cx);
+        assert_eq!(board.read(cx).active_panel, ActivePanel::ClipboardList);
+
+        // Selecting an option via keyboard also returns focus to the closed Select; Escape still leaves Settings.
+        board.update(cx, |board, cx| board.open_settings_panel(window, cx));
+        window.render_frame(cx);
+        window.click("layout-select", cx);
+        assert_eq!(window.find("layout-select").expanded(), Some(true));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("layout-select").expanded(), Some(false));
+        assert_eq!(window.find("layout-select").focused(), Some(true));
+        window.press("escape", cx);
+        assert_eq!(board.read(cx).active_panel, ActivePanel::ClipboardList);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_panel_and_draft_transitions_preserve_keyboard_focus(cx: &mut TestAppContext) {
+    let (handle, board, _) = open_board(cx, vec![record(1), record(2)]);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+
+        for (button, panel) in [
+            ("help-button", ActivePanel::Help),
+            ("about-button", ActivePanel::About),
+        ] {
+            window.focus(&board.read(cx).search_input.focus_handle(cx), cx);
+            window.render_frame(cx);
+            window.click(button, cx);
+            window.render_frame(cx);
+            assert_eq!(board.read(cx).active_panel, panel);
+            window.press("escape", cx);
+            assert_eq!(
+                board.read(cx).active_panel,
+                ActivePanel::ClipboardList,
+                "Escape must leave {panel:?} opened while search had focus"
+            );
+        }
+
+        for (button, control) in [
+            ("help-button", "customize-shortcuts"),
+            ("about-button", "license-button"),
+        ] {
+            board.update(cx, |board, cx| {
+                board.selected_index = 0;
+                cx.notify();
+            });
+            window.click(button, cx);
+            window.render_frame(cx);
+            focus_control(window, cx, control);
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert_eq!(board.read(cx).active_panel, ActivePanel::ClipboardList);
+            window.press("down", cx);
+            assert_eq!(
+                board.read(cx).selected_index,
+                1,
+                "history shortcuts must stay active after leaving via Escape from {control}"
+            );
+        }
+
+        board.update(cx, |board, cx| board.open_themes(window, cx));
+        window.render_frame(cx);
+        focus_control(window, cx, "theme-new");
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(
+            board
+                .read(cx)
+                .theme_workspace
+                .as_ref()
+                .unwrap()
+                .draft
+                .is_some()
+        );
+        window.press("escape", cx);
+        assert!(
+            board
+                .read(cx)
+                .theme_workspace
+                .as_ref()
+                .unwrap()
+                .draft
+                .is_none()
+        );
+        window.press("escape", cx);
+        assert_eq!(board.read(cx).active_panel, ActivePanel::Settings);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_unmounting_focused_control_recovers_board_focus(cx: &mut TestAppContext) {
+    use crate::updater::models::UpdateStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Arc::new(
+        ClipboardRepository::open(&dir.path().join("db.redb"), dir.path().join("images")).unwrap(),
+    );
+    let first = repo.save_text("first".into()).unwrap();
+    let _second = repo.save_text("second".into()).unwrap();
+    let _third = repo.save_text("third".into()).unwrap();
+    let (handle, board, _) = open_board(cx, repo.get_display_records(100).unwrap());
+    cx.update(|cx| cx.set_global(GlobalRepository::new(Some(repo.clone()))));
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        focus_control(window, cx, ("delete-btn", first.id));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(board.read(cx).filtered_record_len(), 2);
+        window.press("down", cx);
+        assert_eq!(board.read(cx).selected_index, 1);
+
+        board.update(cx, |board, cx| board.open_shortcuts(window, cx));
+        window.render_frame(cx);
+        focus_control(window, cx, "shortcuts-remove-focus_search-/");
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("shortcuts-remove-focus_search-/").is_none());
+        window.press("escape", cx);
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        // Re-attaching the board to a fresh window must keep focus recovery active.
+        board.update(cx, |board, cx| board.attach_window(window, cx));
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("about-button", cx);
+        window.render_frame(cx);
+        focus_control(window, cx, "update-check-button");
+        board.update(cx, |board, cx| {
+            board.update_manager.status = UpdateStatus::Checking;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("update-check-button").is_none());
+        window.press("escape", cx);
+        assert_eq!(board.read(cx).active_panel, ActivePanel::ClipboardList);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_keyboard_delete_dialog_confirm_and_cancel_preserve_focus_with_motion(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Arc::new(
+        ClipboardRepository::open(&dir.path().join("db.redb"), dir.path().join("images")).unwrap(),
+    );
+    let pinned = repo.save_text("pinned".into()).unwrap();
+    repo.toggle_pin(pinned.id).unwrap();
+    let _keep = repo.save_text("keep".into()).unwrap();
+    let (handle, board, _) = open_board(cx, repo.get_display_records(100).unwrap());
+    cx.update(|cx| {
+        // Exercise real dialog exit transitions and deferred focus restoration.
+        cx.set_reduce_motion(false);
+        cx.set_global(GlobalRepository::new(Some(repo.clone())));
+    });
+
+    // Cancelling the delete dialog must still return focus to search_input.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        board.update(cx, |board, cx| {
+            window.focus(&board.search_input.focus_handle(cx), cx);
+            board.request_delete_record(pinned.id, window, cx);
+        });
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
+        assert!(
+            board
+                .read(cx)
+                .search_input
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+
+        // Confirming deletion opened from the row's focused delete button must
+        // keep focus on the board once the deleted row and dialog exit settle.
+        focus_control(window, cx, ("delete-btn", pinned.id));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
+        assert_eq!(board.read(cx).filtered_record_len(), 1);
+        assert!(board.read(cx).pinned);
+        window.press("escape", cx);
+        assert!(!board.read(cx).pinned);
+        window.press("escape", cx);
+        assert!(!board.read(cx).activated);
+    })
+    .unwrap();
+}

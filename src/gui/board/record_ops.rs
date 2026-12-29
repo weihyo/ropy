@@ -419,12 +419,19 @@ impl RopyBoard {
     }
 
     /// Confirms and executes the pending single-record deletion.
-    pub(crate) fn confirm_pending_delete(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn confirm_pending_delete(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if let Some(id) = self.pending_delete_id.take() {
             self.delete_record(id, cx);
             self.reveal_selected_record();
         }
         self.ui_state.delete_confirm = crate::gui::board::DeleteConfirmState::Hidden;
+        // Return focus before the dialog exit transition blurs: if opened from
+        // the deleted row's button, that handle is about to leave the tree.
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 

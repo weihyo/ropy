@@ -25,8 +25,9 @@ pub(super) fn open(window: &mut Window, cx: &mut Context<'_, RopyBoard>) -> Dial
                     .ok_text(t!("delete_confirm_button"))
                     .cancel_text(t!("delete_confirm_cancel")),
             )
-            .on_ok(move |_, _, cx| {
-                let _ = confirm_owner.update(cx, RopyBoard::confirm_pending_delete);
+            .on_ok(move |_, window, cx| {
+                let _ =
+                    confirm_owner.update(cx, |board, cx| board.confirm_pending_delete(window, cx));
                 true
             })
             .on_close(move |_, _, cx| {

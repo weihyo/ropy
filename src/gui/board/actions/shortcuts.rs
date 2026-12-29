@@ -15,7 +15,9 @@ use crate::{
     gui::settings::GlobalSettings,
 };
 
-const BOARD: Option<&str> = Some("Ropy && !Select && !List");
+// Open popups/selects bind `escape` in deeper contexts and stop propagation;
+// once closed, they propagate so `Hide` can still leave the active panel.
+const BOARD: Option<&str> = Some("Ropy");
 // Component Buttons do not supply a key context. Their containing command
 // regions opt out so history bindings cannot steal Enter/Space activation.
 const HISTORY: Option<&str> = Some("RopyHistory && !RopyCommand && !Input && !Select && !List");
