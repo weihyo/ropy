@@ -799,6 +799,23 @@ def inspect_dynamic_linkage(binary_path: Path, target: TargetSpec) -> str:
     return ""
 
 
+def verify_packed_relative_relocations(binary_path: Path, target: TargetSpec) -> None:
+    """Reject Linux packages if a requested RELR linker flag was ignored."""
+    if "link-arg=-Wl,-z,pack-relative-relocs" not in target.rustflags:
+        return
+    result = subprocess.run(
+        ["readelf", "-dW", "-VW", str(binary_path)],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "LC_ALL": "C"},
+        check=True,
+    )
+    if not all(f"({tag})" in result.stdout for tag in ("RELR", "RELRSZ", "RELRENT")):
+        raise ValueError(f"Linux binary {binary_path.name} is missing DT_RELR relocations")
+    if "Name: GLIBC_ABI_DT_RELR" not in result.stdout:
+        raise ValueError(f"Linux binary {binary_path.name} is missing GLIBC_ABI_DT_RELR")
+
+
 def read_pe_imported_dlls(binary_path: Path) -> tuple[str, ...]:
     """Return DLL names from a Windows PE32/PE32+ import directory."""
     data = binary_path.read_bytes()
@@ -1286,6 +1303,7 @@ def package_target(
     )
     verify_binary_architecture(binary_path, target.triple)
     verify_static_msvc_crt(binary_path, target)
+    verify_packed_relative_relocations(binary_path, target)
     binary_sha = sha256_file(binary_path)
     linkage = inspect_dynamic_linkage(binary_path, target)
     if linkage:
