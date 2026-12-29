@@ -431,7 +431,7 @@ impl RopyBoard {
                 return;
             }
             ActivePanel::About | ActivePanel::Help => {
-                self.active_panel = ActivePanel::ClipboardList;
+                self.set_active_panel(ActivePanel::ClipboardList, window, cx);
                 cx.notify();
                 return;
             }

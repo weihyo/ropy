@@ -16,6 +16,11 @@ All notable changes to this project will be documented in this file.
 - Follow the OS scrollbar preference (including macOS "Show scroll bars: Always") across history, panels and previews without flashing scrollbars on programmatic scrolls, scale switches with the interface font size, and let clicks on client-side window shadows pass through on Linux.
 - Replace repeated "Settings saved" notifications instead of stacking them and auto-dismiss them after two seconds.
 
+### Bug fixes
+
+- Pressing Escape in Settings now leaves Settings after closing or confirming a dropdown select instead of getting stuck on the focused selector.
+- Switching panels (such as Help, About, or the theme editor) and removing a focused row, shortcut key, or temporary action button no longer drop keyboard focus and break Escape or list shortcuts.
+
 ## [0.9.0-alpha] - 2026-12-28
 
 ### Breaking changes
