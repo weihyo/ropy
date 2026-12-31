@@ -10,7 +10,7 @@
 
 <p align="center">使用 Rust 和 GPUI 编写的跨平台原生剪贴板管理器。</p>
 
-<p align="center"><a href="README.md">English</a> | 简体中文</p>
+<p align="center"><a href="https://ropy.weihyo.dev/">官网</a> | <a href="README.md">English</a> | 简体中文</p>
 
 <p align="center">
 <img src="https://raw.githubusercontent.com/weihyo/images/main/ropy/hero.png" alt="Ropy 剪贴板历史的浅色列表和深色网格视图" width="80%">
