@@ -10,7 +10,7 @@
 
 <p align="center">Cross-platform native clipboard manager written in Rust and GPUI.</p>
 
-<p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center"><a href="https://ropy.weihyo.dev/">Website</a> | English | <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
 <img src="https://raw.githubusercontent.com/weihyo/images/main/ropy/hero.png" alt="Ropy clipboard history in a light list and a dark grid" width="80%">
