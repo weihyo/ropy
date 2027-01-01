@@ -6,14 +6,48 @@ use gpui_kit::{
         h_flex,
         spinner::Spinner,
     },
-    prelude::{FluentBuilder, InteractiveElement, IntoElement, ParentElement, Styled},
+    prelude::{
+        FluentBuilder, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+        Styled,
+    },
 };
 use rust_i18n::t;
 
 use super::{ActivePanel, RopyBoard};
-use crate::{constants::APP_NAME, gui::icons::ExtraIcon};
+use crate::{config::ConfirmMode, constants::APP_NAME, gui::icons::ExtraIcon};
 
-pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+fn batch_actions(board: &RopyBoard, count: usize, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+    let action = match (board.confirm_mode, count > 1) {
+        (ConfirmMode::CopyToClipboard, false) => t!("batch_copy"),
+        (ConfirmMode::CopyToClipboard, true) => t!("batch_copy_text"),
+        (ConfirmMode::PasteImmediately, false) => t!("batch_paste"),
+        (ConfirmMode::PasteImmediately, true) => t!("batch_paste_text"),
+    };
+    h_flex()
+        .key_context("RopyCommand")
+        .gap_2()
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            Button::new("batch-cancel")
+                .ghost()
+                .label(t!("batch_cancel"))
+                .on_click(cx.listener(|board, _, window, cx| board.cancel_batch(window, cx))),
+        )
+        .child(
+            Button::new("batch-confirm")
+                .primary()
+                .label(action)
+                .loading(board.copy_in_progress)
+                .disabled(count == 0 || board.copy_in_progress)
+                .on_click(cx.listener(|board, _, window, cx| {
+                    board.confirm_record(window, cx, board.selected_index);
+                })),
+        )
+}
+
+fn pin_button(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> Button {
     let is_pinned = board.pinned;
     let can_toggle_window_pin = board.can_toggle_window_pin();
     let pin_tooltip = if !can_toggle_window_pin {
@@ -23,12 +57,47 @@ pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
     } else {
         t!("pin")
     };
+    if is_pinned {
+        Button::new("pin-button").primary()
+    } else {
+        Button::new("pin-button").ghost()
+    }
+    .toggled(is_pinned)
+    .disabled(!can_toggle_window_pin)
+    .icon(ExtraIcon::WindowPin)
+    .accessibility_label(pin_tooltip.clone())
+    .tooltip(pin_tooltip)
+    .on_click(cx.listener(|this, _event, window, cx| {
+        this.toggle_window_pin(window);
+        cx.notify();
+    }))
+    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+        cx.stop_propagation();
+    })
+}
+
+pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let header = h_flex().justify_between().items_center().mb_4().pt_4();
 
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let header = header.on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _cx| {
         crate::gui::utils::start_window_drag(window);
     });
+
+    if let Some(ids) = &board.batch {
+        let count = ids.len();
+        let status = t!("batch_selected", count = count);
+        return header
+            .child(
+                gpui_kit::div()
+                    .id("batch-count")
+                    .text_sm()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(status.clone())
+                    .child(status),
+            )
+            .child(batch_actions(board, count, cx));
+    }
 
     header
         .child(
@@ -49,24 +118,18 @@ pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                     this.child(Spinner::new().small())
                 })
                 .child(
-                    if is_pinned {
-                        Button::new("pin-button").primary()
-                    } else {
-                        Button::new("pin-button").ghost()
-                    }
-                    .toggled(is_pinned)
-                    .disabled(!can_toggle_window_pin)
-                    .icon(ExtraIcon::WindowPin)
-                    .accessibility_label(pin_tooltip.clone())
-                    .tooltip(pin_tooltip)
-                    .on_click(cx.listener(|this, _event, window, cx| {
-                        this.toggle_window_pin(window);
-                        cx.notify();
-                    }))
-                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    }),
+                    Button::new("batch-select")
+                        .ghost()
+                        .icon(ExtraIcon::SelectMultiple)
+                        .disabled(board.copy_in_progress)
+                        .accessibility_label(t!("batch_select"))
+                        .tooltip(t!("batch_select"))
+                        .on_click(cx.listener(|board, _, window, cx| board.start_batch(window, cx)))
+                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        }),
                 )
+                .child(pin_button(board, cx))
                 .child(
                     Button::new("help-button")
                         .ghost()

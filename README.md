@@ -63,6 +63,8 @@ Ropy starts hidden in the system tray. Open it with your global hotkey, the tray
 2. Press `Enter` to leave the search field, then `Up`/`Down` or `J`/`K` to select a record. Hold `Space` to preview it.
 3. Press `Enter` to copy or paste immediately, depending on your confirmation mode.
 
+To combine several text items, Ctrl-click the first one (Command-click on macOS), then click the others in the order you want. You can also press `M` on each item. Press `Enter` to copy or paste the selection as plain text with a line break between items.
+
 <p align="center">
 <img src="https://raw.githubusercontent.com/weihyo/images/main/ropy/search-preview.png" alt="Search results for “review” with the full meeting agenda open beside the selected note" width="80%">
 </p>

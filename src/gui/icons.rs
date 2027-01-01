@@ -19,6 +19,7 @@ icon_assets!(
         CircleQuestionMark,
         Files,
         Image,
+        ListChecks,
         Pin,
         TextAlignStart,
         Trash,
@@ -68,6 +69,7 @@ impl IconNamed for CustomIcon {
 /// Extra Lucide icons statically bundled via [`ExtraLucideAssets`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExtraIcon {
+    SelectMultiple,
     WindowPin,
     Help,
     FilterText,
@@ -81,6 +83,7 @@ pub(crate) enum ExtraIcon {
 impl ExtraIcon {
     #[cfg(test)]
     pub(crate) const ALL: &'static [Self] = &[
+        Self::SelectMultiple,
         Self::WindowPin,
         Self::Help,
         Self::FilterText,
@@ -93,6 +96,7 @@ impl ExtraIcon {
 
     const fn lucide(self) -> LucideIcon {
         match self {
+            Self::SelectMultiple => LucideIcon::ListChecks,
             Self::WindowPin => LucideIcon::ArrowUpToLine,
             Self::Help => LucideIcon::CircleQuestionMark,
             Self::FilterText => LucideIcon::TextAlignStart,

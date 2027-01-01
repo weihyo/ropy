@@ -24,7 +24,8 @@ use crate::{
                 ConfirmRecord, ConfirmSelection, ConfirmSelectionPlainText, CycleFilterNext,
                 CycleFilterPrev, DeleteRecord, FocusList, FocusSearch, Hide, PreviewSelection,
                 QUICK_SELECT_COUNT, SelectLeft, SelectNext, SelectPrev, SelectRight,
-                ToggleFavorite, ToggleFavoritesFilter, ToggleWindowPin, binding_applies_to_history,
+                ToggleBatchRecord, ToggleFavorite, ToggleFavoritesFilter, ToggleWindowPin,
+                binding_applies_to_history,
             },
         },
         panel::common::{display_keystroke, panel_back_button, panel_header_with_back_and_action},
@@ -215,6 +216,7 @@ fn shortcut_rows(board: &RopyBoard, cx: &App) -> Vec<ShortcutRow> {
     rows.extend([
         quick_select,
         ShortcutRow::new(t!("help_toggle_preview"), &PreviewSelection, cx),
+        ShortcutRow::new(t!("help_toggle_batch_record"), &ToggleBatchRecord, cx),
         ShortcutRow::new(t!("help_confirm"), &ConfirmSelection, cx),
         ShortcutRow::new(
             t!("help_confirm_plain_text"),

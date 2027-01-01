@@ -8,6 +8,7 @@ pub(super) mod filtering;
 mod header;
 mod history;
 mod hotkey_record_handler;
+mod multi_selection;
 mod preview_window;
 mod record_ops;
 mod records_list;
@@ -175,6 +176,8 @@ pub(crate) struct RopyBoard {
     hold_preview_load: Option<gpui_kit::Task<()>>,
     preview_open_request: Option<std::rc::Rc<()>>,
     pub(crate) selected_index: usize,
+    // None is normal mode. An empty batch still intercepts clicks and Enter.
+    batch: Option<Arc<Vec<u64>>>,
     pub(super) copy_in_progress: bool,
     pub(super) copy_generation: u64,
     pending_write: Option<async_channel::WeakReceiver<crate::clipboard::ClipboardWriteResult>>,
@@ -274,6 +277,8 @@ impl RopyBoard {
         cx: &mut Context<'_, Self>,
     ) {
         if self.active_panel == ActivePanel::ClipboardList && panel != ActivePanel::ClipboardList {
+            self.batch = None;
+            self.invalidate_copy_confirmation();
             self.dismiss_preview(cx);
             // An inactive window can drop the field from the tree without a blur event.
             if self.search_input.read(cx).is_composing() {
@@ -478,6 +483,7 @@ impl RopyBoard {
         self.search_reset = SearchReset::Pending;
         self.transient_render = TransientRenderState::DeferInitialDraw;
         self.selected_index = 0;
+        self.batch = None;
         self.preview_key = preview_window::PreviewKeyState::Released;
         self.dismiss_preview(cx);
         self.cancel_shortcut_recording(cx);
@@ -830,6 +836,7 @@ impl RopyBoard {
             hold_preview_load: None,
             preview_open_request: None,
             selected_index: 0,
+            batch: None,
             last_copy,
             list_state,
             supplied_indices: Arc::new(supplied_indices),

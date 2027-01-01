@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod history;
+mod multi_selection;
 mod preview;
 mod shortcut_editor;
 mod user_themes;

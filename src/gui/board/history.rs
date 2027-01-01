@@ -803,6 +803,7 @@ impl RopyBoard {
     }
 
     pub(in crate::gui) fn suspend_history(&mut self) {
+        self.batch = None;
         self.activated = false;
         self.search_reset = super::SearchReset::Idle;
         self.transient_render = super::TransientRenderState::Ready;

@@ -8,7 +8,7 @@ use super::{
     ActivePanel, ConfirmRecord, ConfirmSelection, ConfirmSelectionPlainText, CycleFilterNext,
     CycleFilterPrev, DeleteRecord, FocusList, FocusSearch, Hide, PreviewSelection,
     QUICK_SELECT_COUNT, Quit, RopyBoard, SelectLeft, SelectNext, SelectPrev, SelectRight,
-    ToggleFavorite, ToggleFavoritesFilter, ToggleWindowPin,
+    ToggleBatchRecord, ToggleFavorite, ToggleFavoritesFilter, ToggleWindowPin,
 };
 use crate::{
     config::{KeybindingSettings, Settings},
@@ -22,6 +22,7 @@ const BOARD: Option<&str> = Some("Ropy");
 // regions opt out so history bindings cannot steal Enter/Space activation.
 const HISTORY: Option<&str> = Some("RopyHistory && !RopyCommand && !Input && !Select && !List");
 const SEARCH: Option<&str> = Some("RopyHistory > Input && !Select && !List");
+const BATCH_KEY: &str = "m";
 const DEFAULT_DELETE_KEY: &str = cfg_select! {
     target_os = "macos" => "backspace",
     _ => "delete",
@@ -63,6 +64,17 @@ impl HistoryShortcut {
             primary: KeyBinding::new(primary, action, HISTORY),
             aliases,
         }
+    }
+
+    // Existing configurations may already use M. Adding a default must not
+    // disable every history shortcut for those users.
+    pub(crate) fn default_is_taken(&self, settings: &KeybindingSettings) -> bool {
+        self.primary.action().as_any().is::<ToggleBatchRecord>()
+            && settings
+                .history
+                .values()
+                .flatten()
+                .any(|key| key == BATCH_KEY)
     }
 
     pub(crate) fn default_keys(&self, os: OperatingSystem) -> Vec<String> {
@@ -153,6 +165,14 @@ pub(crate) fn history_shortcuts() -> Vec<HistoryShortcut> {
             DeleteRecord,
             DEFAULT_DELETE_KEY,
             &["d"],
+        ),
+        HistoryShortcut::new(
+            "toggle_batch_record",
+            t!("help_toggle_batch_record"),
+            Common,
+            ToggleBatchRecord,
+            BATCH_KEY,
+            &[],
         ),
         HistoryShortcut::new(
             "confirm_selection",
@@ -326,6 +346,8 @@ pub(crate) fn compile_history_bindings(
             keys.iter()
                 .map(|key| parse_history_binding(&shortcut, key, &reserved, cx))
                 .collect::<Result<Vec<_>, _>>()?
+        } else if shortcut.default_is_taken(settings) {
+            continue;
         } else {
             std::iter::once(shortcut.primary)
                 .chain(shortcut.aliases)

@@ -182,11 +182,17 @@ impl RopyBoard {
         cx: &mut Context<'_, Self>,
         reveal_selection: bool,
     ) {
+        if let Some(ids) = &mut self.batch {
+            *ids = Arc::default();
+        }
         if GlobalRepository::global(cx).get().is_some() {
             self.change_history_query(cx);
             return;
         }
         // Injected, non-repository boards already contain their complete data set.
+        if self.batch.is_some() {
+            self.invalidate_copy_confirmation();
+        }
         let query = self.search_input.read(cx).value().to_string();
         let next_indices = self.get_supplied_indices(&query);
         let plan = plan_filtered_records_sync(
