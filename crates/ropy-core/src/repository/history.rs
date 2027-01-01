@@ -240,7 +240,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
             };
             if position.tie_position < position.tied.len() {
                 let ids = position.take_tied(capacity);
-                for record in self.read_batch(version, ids.into_iter())? {
+                for record in self.read_batch(Some(version), ids.into_iter())? {
                     push(record);
                 }
                 continue;
@@ -267,7 +267,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
                     }
                     let ids = chunk.iter().filter(eligible).map(|entry| entry.id);
                     timed.extend(
-                        self.read_batch(version, ids)?
+                        self.read_batch(Some(version), ids)?
                             .into_iter()
                             .filter(|record| matcher.matches(record))
                             .map(|record| (record.created_at, record.id)),
@@ -281,7 +281,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
                     .iter()
                     .filter(eligible)
                     .map(|entry| entry.id);
-                let mut batch = self.read_batch(version, ids)?;
+                let mut batch = self.read_batch(Some(version), ids)?;
                 batch.retain(|record| matcher.matches(record));
                 sort_for_display(&mut batch);
                 for record in batch {
@@ -388,6 +388,31 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         }))
     }
 
+    /// Load records in request order by their stable IDs without binding to a
+    /// history snapshot version. A missing or unreadable record, or
+    /// cancellation, returns `Ok(None)` instead of a partial batch.
+    ///
+    /// # Errors
+    /// Propagates a storage failure without publishing partial records.
+    pub fn get_records_by_id(
+        &self,
+        ids: &[u64],
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Vec<ClipboardRecord>>, RepositoryError> {
+        let mut rows = Vec::with_capacity(ids.len());
+        for ids in ids.chunks(READ_BATCH) {
+            if cancelled() {
+                return Ok(None);
+            }
+            let batch = self.read_batch(None, ids.iter().copied())?;
+            if !batch.iter().map(|r| r.id).eq(ids.iter().copied()) {
+                return Ok(None);
+            }
+            rows.extend(batch);
+        }
+        Ok((!cancelled()).then_some(rows))
+    }
+
     /// Reload already ordered rows by ID, without repeating a search. A missing
     /// row, version change or cancellation rejects the whole window.
     ///
@@ -406,7 +431,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
             if stale() {
                 return Ok(None);
             }
-            let batch = self.read_batch(version, ids.iter().copied())?;
+            let batch = self.read_batch(Some(version), ids.iter().copied())?;
             if !batch.iter().map(|r| r.id).eq(ids.iter().copied()) {
                 return Ok(None);
             }
@@ -417,7 +442,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
 
     fn read_batch(
         &self,
-        version: u64,
+        version: Option<u64>,
         ids: impl Iterator<Item = u64>,
     ) -> Result<Vec<ClipboardRecord>, RepositoryError> {
         let keys: Vec<_> = ids.map(u64::to_be_bytes).collect();
@@ -427,7 +452,7 @@ impl<B: StorageBackend> ClipboardRepository<B> {
         let refs: Vec<&[u8]> = keys.iter().map(<[_; 8]>::as_slice).collect();
         let mut records = Vec::with_capacity(keys.len());
         let _operation = self.lock_operation();
-        if self.history_version() != version {
+        if version.is_some_and(|version| self.history_version() != version) {
             return Ok(records);
         }
         #[cfg(any(test, feature = "test"))]
