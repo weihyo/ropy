@@ -11,7 +11,7 @@ fn test_batch_paste_clicks_keep_selection_order_in_both_layouts(cx: &mut TestApp
         let mut rich = record(3);
         rich.content_type = ContentType::RichText;
         rich.content = "  C\nline two ".into();
-        let (handle, _, copies) =
+        let (handle, board, copies) =
             open_board_with_settings(cx, vec![record(1), record(2), rich], settings);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -22,9 +22,10 @@ fn test_batch_paste_clicks_keep_selection_order_in_both_layouts(cx: &mut TestApp
             assert_eq!(window.find(("record", 1_u64)).selected(), Some(true));
             assert_eq!(window.find(("record", 2_u64)).selected(), Some(false));
             assert!(window.try_find(("delete-btn", 2_u64)).is_none());
-            for key in ["1", "d", "f"] {
+            for key in ["1", "d", "f", "p"] {
                 window.press(key, cx);
             }
+            assert!(board.read(cx).pinned);
             assert!(copies.is_empty());
             window.press("enter", cx);
             window.press("enter", cx);
@@ -121,6 +122,8 @@ fn test_batch_paste_empty_selection_never_confirms_the_highlight(cx: &mut TestAp
         window.render_frame(cx);
         window.click("batch-select", cx);
         window.click(("record", 2_u64), cx);
+        window.click(("record", 2_u64), cx);
+        assert_eq!(window.notifications(cx).len(), 1);
         assert_eq!(window.find("batch-confirm").disabled(), Some(true));
         window.click(("record", 1_u64), cx);
         window.click(("record", 1_u64), cx);
@@ -310,4 +313,32 @@ fn test_batch_paste_existing_m_binding_keeps_history_shortcuts_active(cx: &mut T
         unreachable!();
     };
     assert_eq!(text, "record 1");
+}
+
+#[gpui_kit::test]
+fn test_batch_paste_header_fits_narrow_window_without_overlap(cx: &mut TestAppContext) {
+    let mut settings = Settings::default();
+    settings.confirm.mode = ConfirmMode::PasteImmediately;
+    let records: Vec<_> = (1..=12).map(record).collect();
+    let (handle, _, _) = open_board_with_settings(cx, records, settings);
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(550.)),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for _ in 0..12 {
+            window.press("m", cx);
+            window.press("j", cx);
+        }
+        window.render_frame(cx);
+        let count = window.find("batch-count").bounds();
+        let cancel = window.find("batch-cancel").bounds();
+        let confirm = window.find("batch-confirm").bounds();
+        assert!(count.left() >= gpui_kit::px(0.));
+        assert!(count.right() <= cancel.left());
+        assert!(cancel.right() <= confirm.left());
+        assert!(confirm.right() <= gpui_kit::px(400.));
+    })
+    .unwrap();
 }

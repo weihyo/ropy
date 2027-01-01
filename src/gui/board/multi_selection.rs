@@ -13,6 +13,8 @@ use crate::{
     utils::read_or_recover,
 };
 
+struct BatchTextOnlyNotification;
+
 pub(super) const fn is_text(record: &ClipboardRecord) -> bool {
     matches!(
         record.content_type,
@@ -52,14 +54,19 @@ impl RopyBoard {
             return;
         };
         let eligible = if self.history.stored() {
-            self.history.rows[index].is_text
+            self.history.rows.get(index).is_some_and(|row| row.is_text)
         } else {
-            read_or_recover(&self.records)
-                .get(self.supplied_indices[index])
-                .is_some_and(is_text)
+            self.supplied_indices.get(index).is_some_and(|&record_ix| {
+                read_or_recover(&self.records)
+                    .get(record_ix)
+                    .is_some_and(is_text)
+            })
         };
         if !eligible {
-            window.push_notification(Notification::info(t!("batch_text_only")), cx);
+            window.push_notification(
+                Notification::info(t!("batch_text_only")).id::<BatchTextOnlyNotification>(),
+                cx,
+            );
             return;
         }
         self.history.cancel_advance();

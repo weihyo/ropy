@@ -38,7 +38,7 @@ In list or grid view, click **Select multiple text items** in the header, Ctrl-c
 
 Press `Enter` to [copy or paste](configuration.md#common-changes) the selected items. Ropy joins two or more items as plain text with one line break between them. It preserves whitespace inside each item. A single rich text item keeps its formatting unless you press `Shift+Enter`. Images and files are unavailable in multi-selection. If the combined text exceeds 64 MiB, select fewer items and try again.
 
-Changing the search or filters clears the selection. With the history list focused, press `Escape` to exit multi-selection. Quick selection, delete and favorite shortcuts are suspended while selecting multiple items. If another action already uses `M`, its binding takes precedence over the new default. You can assign another key in the shortcut editor.
+Changing the search or filters clears the selection. With the history list focused, press `Escape` (or the hide shortcut) to exit multi-selection. Quick selection, delete, favorite and window-pin shortcuts are suspended while selecting multiple items. If another action already uses `M`, its binding takes precedence over the new default. You can assign another key in the shortcut editor.
 
 To disable multi-selection, turn off **Select multiple text items** in [Settings → Behavior](configuration.md#common-changes). Ropy hides the header button and the Help entry, ignores Ctrl-click (Command-click on macOS) and suspends the shortcut. A regular click or `Enter` still confirms one item. You can edit the shortcut while the feature is off. It takes effect when you turn multi-selection back on.
 

@@ -279,7 +279,7 @@ pub struct ConfirmSettings {
 }
 
 /// Preferences for selecting multiple text entries.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct MultiSelectionSettings {

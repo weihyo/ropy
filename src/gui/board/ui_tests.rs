@@ -1315,6 +1315,7 @@ fn test_board_controls_expose_localized_accessible_names(cx: &mut TestAppContext
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         for (id, label) in [
+            ("batch-select", t!("batch_select", locale = "en")),
             ("pin-button", t!("unpin", locale = "en")),
             ("help-button", t!("help_title", locale = "en")),
             ("about-button", t!("about_title", locale = "en")),
