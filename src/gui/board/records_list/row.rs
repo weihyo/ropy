@@ -5,7 +5,7 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, Context, Pixels, SharedString, StyledImage,
+    AnyElement, App, ClickEvent, Context, Pixels, SharedString, StyledImage,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable,
@@ -607,12 +607,16 @@ fn decorate_record_card(card: gpui_kit::Div, ctx: &RenderContext<'_>, cx: &App) 
             if overlay_visible {
                 return;
             }
+            // GPUI reports modifiers at mouse-up. Releasing Ctrl/Command first
+            // must not turn a selection gesture into an immediate paste.
             let modifiers = event.modifiers();
+            let batch_click = modifiers.secondary(cx)
+                || matches!(event, ClickEvent::Mouse(mouse) if mouse.down.modifiers.secondary(cx));
             let _ = view_click.update(cx, |this, cx| {
                 if this.filtered_record_id_at(index) != Some(record_id) {
                     return;
                 }
-                if this.batch.is_some() || modifiers.secondary(cx) {
+                if this.batch.is_some() || batch_click {
                     this.toggle_batch_record(index, window, cx);
                 } else if modifiers.shift {
                     this.confirm_record_as_plain_text(window, cx, index);

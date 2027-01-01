@@ -1,4 +1,4 @@
-use gpui_kit::Modifiers;
+use gpui_kit::{Modifiers, MouseButton, test::TestEventExt};
 
 use super::*;
 use crate::{config::LayoutMode, repository::ContentType};
@@ -45,6 +45,30 @@ fn test_batch_paste_clicks_keep_selection_order_in_both_layouts(cx: &mut TestApp
         })
         .unwrap();
     }
+}
+
+#[gpui_kit::test]
+fn test_batch_paste_releasing_modifier_before_mouse_up_selects_without_copying(
+    cx: &mut TestAppContext,
+) {
+    let (handle, _, copies) = open_board(cx, vec![record(1), record(2)]);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let position = window.find(("record", 1_u64)).bounds().center();
+        window.change_modifiers(Modifiers::secondary_key(cx), cx);
+        window.pointer_down(position, MouseButton::Left, cx);
+        window.change_modifiers(Modifiers::none(), cx);
+        window.pointer_up(position, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(copies.is_empty());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("batch-confirm").visible());
+        assert_eq!(window.find(("record", 1_u64)).selected(), Some(true));
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
