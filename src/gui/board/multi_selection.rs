@@ -8,6 +8,7 @@ use rust_i18n::t;
 
 use super::RopyBoard;
 use crate::{
+    gui::settings::GlobalSettings,
     repository::{ClipboardRecord, ContentType},
     utils::read_or_recover,
 };
@@ -21,7 +22,7 @@ pub(super) const fn is_text(record: &ClipboardRecord) -> bool {
 
 impl RopyBoard {
     pub(super) fn start_batch(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.copy_in_progress {
+        if self.copy_in_progress || !GlobalSettings::multi_selection_enabled(cx) {
             return;
         }
         self.batch = Some(Arc::default());
@@ -44,7 +45,7 @@ impl RopyBoard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.copy_in_progress {
+        if self.copy_in_progress || !GlobalSettings::multi_selection_enabled(cx) {
             return;
         }
         let Some(id) = self.filtered_record_id_at(index) else {

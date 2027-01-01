@@ -1360,6 +1360,7 @@ fn test_board_controls_expose_localized_accessible_names(cx: &mut TestAppContext
                 "confirm-mode-toggle",
                 t!("settings_paste_immediately", locale = "en"),
             ),
+            ("multi-selection-toggle", t!("batch_select", locale = "en")),
             (
                 "hover-preview-toggle",
                 t!("settings_hover_preview", locale = "en"),

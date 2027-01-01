@@ -147,6 +147,16 @@ fn shortcut_row(
     let recording = editor.recording.as_ref().is_some_and(|r| r.action == *id);
     let menu = shortcut_menu(shortcut, disabled || editor.recording.is_some(), cx);
     let keys = editor.keys(shortcut, cx);
+    let hint = if keys.is_empty() {
+        Some(t!("shortcuts_unassigned"))
+    } else if shortcut.is_batch_selection() && !GlobalSettings::multi_selection_enabled(cx) {
+        Some(t!(
+            "shortcuts_multi_selection_off",
+            setting = t!("batch_select")
+        ))
+    } else {
+        None
+    };
     let controls = shortcut_controls(shortcut, &keys, disabled || editor.recording.is_some(), cx);
     v_flex()
         .id(SharedString::from(format!("shortcuts-row-{id}")))
@@ -183,12 +193,12 @@ fn shortcut_row(
                 })
                 .child(menu),
         )
-        .when(keys.is_empty(), |row| {
+        .when_some(hint, |row, hint| {
             row.child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(t!("shortcuts_unassigned")),
+                    .child(hint),
             )
         })
         .child(controls)

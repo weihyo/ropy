@@ -126,6 +126,7 @@ pub(crate) fn render_settings_content(
             )
             .into_any_element(),
             render_confirm_mode_row(board, cx).into_any_element(),
+            render_multi_selection_row(cx).into_any_element(),
             render_hover_preview_row(cx).into_any_element(),
             render_space_preview_row(cx).into_any_element(),
             render_autostart_row(cx).into_any_element(),
@@ -554,6 +555,16 @@ fn render_confirm_mode_row(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> im
             board.save_confirm_mode(mode, window, cx);
         }));
     settings_row(t!("settings_paste_immediately"), toggle, cx)
+}
+
+fn render_multi_selection_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {
+    let toggle = Switch::new("multi-selection-toggle")
+        .accessibility_label(t!("batch_select"))
+        .checked(GlobalSettings::multi_selection_enabled(cx))
+        .on_change(cx.listener(|board, enabled, window, cx| {
+            board.save_multi_selection_enabled(*enabled, window, cx);
+        }));
+    settings_row(t!("batch_select"), toggle, cx)
 }
 
 fn render_hover_preview_row(cx: &Context<'_, RopyBoard>) -> impl IntoElement {

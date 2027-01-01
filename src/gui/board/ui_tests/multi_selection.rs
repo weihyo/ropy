@@ -192,6 +192,105 @@ fn test_batch_paste_cancel_discards_pending_write_and_restores_single_click(
 }
 
 #[gpui_kit::test]
+fn test_batch_paste_disabled_at_startup_ignores_gestures_but_keeps_single_click(
+    cx: &mut TestAppContext,
+) {
+    let settings =
+        toml::from_str("[multi_selection]\nenabled = false\n[layout]\nmode = 'grid'").unwrap();
+    let (handle, _, copies) = open_board_with_settings(cx, vec![record(1), record(2)], settings);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("m", cx);
+        window.click_with_modifiers(("record", 1_u64), Modifiers::secondary_key(cx), cx);
+        assert!(window.try_find("batch-confirm").is_none());
+        assert!(window.try_find("batch-select").is_none());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(copies.is_empty());
+    cx.update_window(handle, |_, window, cx| {
+        window.click("help-button", cx);
+        assert!(window.try_find("board::ToggleBatchRecord").is_none());
+        window.click("help-back-button", cx);
+        window.click(("record", 2_u64), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(matches!(copies.try_recv(), Ok(CopyRequest::Text { text, .. }) if text == "record 2"));
+}
+
+#[gpui_kit::test]
+fn test_batch_paste_switch_suspends_and_restores_custom_shortcut(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings
+        .keybindings
+        .history
+        .insert("toggle_batch_record".into(), vec!["n".into()]);
+    let (handle, _, _) = open_board_with_settings(cx, vec![record(1)], settings.clone());
+    cx.update(|cx| {
+        cx.set_global(GlobalSettings::at_path(
+            settings,
+            Some(dir.path().join("config.toml")),
+        ));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("settings-button", cx);
+        assert_eq!(window.find("multi-selection-toggle").checked(), Some(true));
+        window.click("multi-selection-toggle", cx);
+        assert_eq!(window.find("multi-selection-toggle").checked(), Some(false));
+        window.click("cancel-button", cx);
+        assert!(window.try_find("batch-select").is_none());
+        window.press("n", cx);
+        assert!(window.try_find("batch-confirm").is_none());
+        window.click("help-button", cx);
+        assert!(window.try_find("board::ToggleBatchRecord").is_none());
+        window.click("help-back-button", cx);
+    })
+    .unwrap();
+    let saved = Settings::load_from_dir(dir.path()).unwrap();
+    assert!(!saved.multi_selection.enabled);
+    assert_eq!(saved.keybindings.history["toggle_batch_record"], ["n"]);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-button", cx);
+        window.click("multi-selection-toggle", cx);
+        window.click("cancel-button", cx);
+        assert!(window.find("batch-select").visible());
+        window.click("help-button", cx);
+        assert!(window.find("board::ToggleBatchRecord").label().is_some());
+        window.click("help-back-button", cx);
+        window.press("n", cx);
+        assert!(window.find("batch-confirm").visible());
+    })
+    .unwrap();
+    assert!(
+        Settings::load_from_dir(dir.path())
+            .unwrap()
+            .multi_selection
+            .enabled
+    );
+}
+
+#[gpui_kit::test]
+fn test_batch_paste_failed_switch_keeps_selection_enabled(cx: &mut TestAppContext) {
+    let (handle, _, _) = open_board(cx, vec![record(1)]);
+    cx.update(|cx| cx.set_global(GlobalSettings::at_path(Settings::default(), None)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("settings-button", cx);
+        window.click("multi-selection-toggle", cx);
+        assert_eq!(window.find("multi-selection-toggle").checked(), Some(true));
+        assert_eq!(window.notifications(cx).len(), 1);
+        window.click("cancel-button", cx);
+        window.press("m", cx);
+        assert!(window.find("batch-confirm").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn test_batch_paste_existing_m_binding_keeps_history_shortcuts_active(cx: &mut TestAppContext) {
     let mut settings = Settings::default();
     settings
