@@ -7,7 +7,8 @@ use rust_i18n::t;
 use super::{
     ActivePanel, RopyBoard,
     actions::shortcuts::{
-        HistoryShortcut, KeybindingError, compile_history_bindings, replace_history_bindings,
+        HistoryShortcut, KeybindingError, compile_history_bindings, compile_history_draft,
+        replace_history_bindings,
     },
 };
 use crate::{config::KeybindingSettings, gui::settings::GlobalSettings};
@@ -29,7 +30,7 @@ pub(crate) struct ShortcutEditor {
 }
 
 fn normalize_key(key: &str, os: OperatingSystem) -> String {
-    gpui_kit::Keystroke::parse_with_os(key, os)
+    gpui_kit::Keystroke::parse_with_os(key.trim(), os)
         .map_or_else(|_| key.to_owned(), |stroke| stroke.unparse(os))
 }
 
@@ -61,19 +62,21 @@ impl ShortcutEditor {
         self.draft != self.baseline
     }
 
+    fn default_keys(&self, shortcut: &HistoryShortcut, cx: &App) -> Vec<String> {
+        if shortcut.inherits_batch_conflict(&self.draft, &self.baseline, cx) {
+            Vec::new()
+        } else {
+            shortcut.default_keys(cx.platform_info().os)
+        }
+    }
+
     pub(crate) fn keys(&self, shortcut: &HistoryShortcut, cx: &App) -> Vec<String> {
         let mut keys = self
             .draft
             .history
             .get(&shortcut.id)
             .cloned()
-            .unwrap_or_else(|| {
-                if shortcut.default_is_taken(&self.draft) {
-                    Vec::new()
-                } else {
-                    shortcut.default_keys(cx.platform_info().os)
-                }
-            });
+            .unwrap_or_else(|| self.default_keys(shortcut, cx));
         // A manually edited file may repeat a key; show one removable control.
         let mut seen = std::collections::HashSet::new();
         keys.retain(|key| seen.insert(key.clone()));
@@ -91,7 +94,7 @@ impl ShortcutEditor {
         self.recording = None;
         self.save_error = None;
         edit(&mut self.draft);
-        self.error = compile_history_bindings(&self.draft, cx).err();
+        self.error = compile_history_draft(&self.draft, &self.baseline, cx).err();
     }
 
     pub(crate) fn revert(&mut self, cx: &App) {
@@ -189,7 +192,7 @@ impl RopyBoard {
                         let mut seen = std::collections::HashSet::new();
                         keys.retain(|k| seen.insert(normalize_key(k, os)));
                         let matches_defaults =
-                            seen == normalized_key_set(&shortcut.default_keys(os), os);
+                            seen == normalized_key_set(&editor.default_keys(&shortcut, cx), os);
                         editor.edit(
                             |draft| {
                                 if matches_defaults {
@@ -214,7 +217,7 @@ impl RopyBoard {
         if editor.recording.is_some() || !editor.is_dirty() {
             return;
         }
-        let bindings = match compile_history_bindings(&editor.draft, cx) {
+        let bindings = match compile_history_draft(&editor.draft, &editor.baseline, cx) {
             Ok(bindings) => bindings,
             Err(error) => {
                 editor.error = Some(error);

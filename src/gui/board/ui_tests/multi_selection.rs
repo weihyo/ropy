@@ -197,10 +197,11 @@ fn test_batch_paste_existing_m_binding_keeps_history_shortcuts_active(cx: &mut T
     settings
         .keybindings
         .history
-        .insert("select_next".into(), vec!["m".into()]);
+        .insert("select_next".into(), vec![" m ".into()]);
     let (handle, _, copies) = open_board_with_settings(cx, vec![record(1), record(2)], settings);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find("keybindings-error").is_none());
         window.press("m", cx);
         window.press("enter", cx);
     })
