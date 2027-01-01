@@ -1,5 +1,6 @@
 use gpui_kit::{
     Context,
+    base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, IconName, Sizable,
         button::{Button, ButtonVariants},
@@ -29,18 +30,21 @@ fn batch_actions(board: &RopyBoard, count: usize, cx: &Context<'_, RopyBoard>) -
     };
     h_flex()
         .key_context("RopyCommand")
+        .flex_shrink_0()
         .gap_2()
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
         .child(
             Button::new("batch-cancel")
+                .small()
                 .ghost()
                 .label(t!("batch_cancel"))
                 .on_click(cx.listener(|board, _, window, cx| board.cancel_batch(window, cx))),
         )
         .child(
             Button::new("batch-confirm")
+                .small()
                 .primary()
                 .label(action)
                 .loading(board.copy_in_progress)
@@ -94,7 +98,13 @@ fn pin_button(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> Button {
 }
 
 pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
-    let header = h_flex().justify_between().items_center().mb_4().pt_4();
+    let header = h_flex()
+        .justify_between()
+        .items_center()
+        .gap_2()
+        .min_h_8()
+        .mb_4()
+        .pt_4();
 
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let header = header.on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _cx| {
@@ -108,7 +118,12 @@ pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
             .child(
                 gpui_kit::div()
                     .id("batch-count")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_sm()
+                    .text_color(cx.theme().foreground)
                     .role(gpui_kit::Role::Status)
                     .aria_label(status.clone())
                     .child(status),

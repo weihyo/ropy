@@ -97,6 +97,29 @@ impl ShortcutEditor {
         self.error = compile_history_draft(&self.draft, &self.baseline, cx).err();
     }
 
+    pub(crate) fn set_action_keys(&mut self, action: &str, mut keys: Vec<String>, cx: &App) {
+        let Some(shortcut) = super::actions::shortcuts::history_shortcuts()
+            .into_iter()
+            .find(|s| s.id == action)
+        else {
+            return;
+        };
+        let os = cx.platform_info().os;
+        let mut seen = std::collections::HashSet::new();
+        keys.retain(|k| seen.insert(normalize_key(k, os)));
+        let matches_defaults = seen == normalized_key_set(&self.default_keys(&shortcut, cx), os);
+        self.edit(
+            |draft| {
+                if matches_defaults {
+                    draft.history.remove(action);
+                } else {
+                    draft.history.insert(action.to_owned(), keys);
+                }
+            },
+            cx,
+        );
+    }
+
     pub(crate) fn revert(&mut self, cx: &App) {
         let baseline = self.baseline.clone();
         self.edit(|draft| *draft = baseline, cx);
@@ -189,20 +212,7 @@ impl RopyBoard {
                         } else {
                             keys.push(key);
                         }
-                        let mut seen = std::collections::HashSet::new();
-                        keys.retain(|k| seen.insert(normalize_key(k, os)));
-                        let matches_defaults =
-                            seen == normalized_key_set(&editor.default_keys(&shortcut, cx), os);
-                        editor.edit(
-                            |draft| {
-                                if matches_defaults {
-                                    draft.history.remove(&recording.action);
-                                } else {
-                                    draft.history.insert(recording.action, keys);
-                                }
-                            },
-                            cx,
-                        );
+                        editor.set_action_keys(&recording.action, keys, cx);
                     }
                 }
                 cx.notify();

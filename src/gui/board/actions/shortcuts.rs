@@ -93,6 +93,9 @@ impl HistoryShortcut {
                     .history
                     .get(action)
                     .is_some_and(|keys| keys.iter().any(matches_default))
+                && history_shortcuts()
+                    .iter()
+                    .any(|shortcut| &shortcut.id == action)
         })
     }
 

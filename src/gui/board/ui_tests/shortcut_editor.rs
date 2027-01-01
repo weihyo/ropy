@@ -287,6 +287,71 @@ fn test_batch_paste_new_binding_cannot_silently_take_m(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn test_batch_paste_inherited_conflict_ignores_unknown_action_and_clears_removed_draft(
+    cx: &mut TestAppContext,
+) {
+    let mut unknown = Settings::default();
+    unknown
+        .keybindings
+        .history
+        .insert("unknown_action".into(), vec!["m".into()]);
+    let (handle, _, _) = open_board_with_settings(cx, vec![record(1)], unknown);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("help-button", cx);
+        window.click("customize-shortcuts", cx);
+        assert!(
+            window
+                .try_find("shortcuts-key-toggle_batch_record-m")
+                .is_some()
+        );
+        window.remove_window();
+    })
+    .unwrap();
+
+    let mut inherited = Settings::default();
+    inherited
+        .keybindings
+        .history
+        .insert("select_next".into(), vec![" m ".into()]);
+    let (handle, board, _) = open_board_with_settings(cx, vec![record(1)], inherited);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("help-button", cx);
+        window.click("customize-shortcuts", cx);
+        assert_eq!(
+            window.find("shortcuts-key-select_next- m ").label(),
+            Some(
+                t!(
+                    "shortcuts_change_key",
+                    locale = "en",
+                    key = "M",
+                    action = t!("shortcuts_next", locale = "en")
+                )
+                .as_ref()
+            )
+        );
+        click_row_control(window, "shortcuts-add-toggle_batch_record", cx);
+        window.press("n", cx);
+        assert!(
+            window
+                .try_find("shortcuts-modified-toggle_batch_record")
+                .is_some()
+        );
+        click_row_control(window, "shortcuts-remove-toggle_batch_record-n", cx);
+        let editor = board.read(cx).shortcut_editor.as_ref().unwrap();
+        assert!(!editor.draft.history.contains_key("toggle_batch_record"));
+        assert!(!editor.is_dirty());
+        assert!(
+            window
+                .try_find("shortcuts-modified-toggle_batch_record")
+                .is_none()
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn test_shortcuts_recording_handles_delete_enter_escape_and_tab(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, board) = open_editor(cx, dir.path().join("config.toml"));

@@ -416,7 +416,7 @@ fn shortcut_controls(
         let remove_action = id.clone();
         let mut remaining = keys.to_vec();
         remaining.retain(|other| other != key);
-        let label = gpui_kit::Keystroke::parse_with_os(key, cx.platform_info().os)
+        let label = gpui_kit::Keystroke::parse_with_os(key.trim(), cx.platform_info().os)
             .map_or_else(|_| key.clone(), |key| keystroke_label(&key));
         let remove_label = t!("shortcuts_remove_key", key = label, action = shortcut.label);
         controls = controls.child(
@@ -458,14 +458,7 @@ fn shortcut_controls(
                         .on_click(cx.listener(move |board, _, _, cx| {
                             board.edit_shortcuts(
                                 |editor, cx| {
-                                    editor.edit(
-                                        |draft| {
-                                            draft
-                                                .history
-                                                .insert(remove_action.clone(), remaining.clone());
-                                        },
-                                        cx,
-                                    );
+                                    editor.set_action_keys(&remove_action, remaining.clone(), cx);
                                 },
                                 cx,
                             );

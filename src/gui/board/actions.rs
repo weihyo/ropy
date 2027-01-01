@@ -530,8 +530,10 @@ impl RopyBoard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.toggle_window_pin(window);
-        cx.notify();
+        if self.batch.is_none() {
+            self.toggle_window_pin(window);
+            cx.notify();
+        }
     }
 
     pub(crate) fn on_toggle_favorite(
