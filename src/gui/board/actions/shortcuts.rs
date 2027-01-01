@@ -1,5 +1,6 @@
 use gpui_kit::{
-    Action, App, AsKeystroke, Global, KeyBinding, KeyContext, OperatingSystem, SharedString,
+    Action, App, AsKeystroke, Global, KeyBinding, KeyContext, Keystroke, OperatingSystem,
+    SharedString,
 };
 use rust_i18n::t;
 use thiserror::Error;
@@ -66,15 +67,33 @@ impl HistoryShortcut {
         }
     }
 
-    // Existing configurations may already use M. Adding a default must not
-    // disable every history shortcut for those users.
-    pub(crate) fn default_is_taken(&self, settings: &KeybindingSettings) -> bool {
+    pub(crate) fn is_batch_selection(&self) -> bool {
         self.primary.action().as_any().is::<ToggleBatchRecord>()
-            && settings
-                .history
-                .values()
-                .flatten()
-                .any(|key| key == BATCH_KEY)
+    }
+
+    // Only a pre-existing binding may displace the new batch default.
+    // New assignments in the editor must go through normal conflict detection.
+    pub(crate) fn inherits_batch_conflict(
+        &self,
+        draft: &KeybindingSettings,
+        baseline: &KeybindingSettings,
+        cx: &App,
+    ) -> bool {
+        if !self.is_batch_selection() || baseline.history.contains_key(&self.id) {
+            return false;
+        }
+        let default = self.primary.keystrokes()[0].as_keystroke();
+        let matches_default = |key: &String| {
+            Keystroke::parse_with_os(key.trim(), cx.platform_info().os)
+                .is_ok_and(|stroke| &stroke == default)
+        };
+        baseline.history.iter().any(|(action, keys)| {
+            keys.iter().any(matches_default)
+                && draft
+                    .history
+                    .get(action)
+                    .is_some_and(|keys| keys.iter().any(matches_default))
+        })
     }
 
     pub(crate) fn default_keys(&self, os: OperatingSystem) -> Vec<String> {
@@ -331,8 +350,16 @@ pub(crate) fn compile_history_bindings(
     settings: &KeybindingSettings,
     cx: &App,
 ) -> Result<Vec<KeyBinding>, KeybindingError> {
+    compile_history_draft(settings, settings, cx)
+}
+
+pub(crate) fn compile_history_draft(
+    draft: &KeybindingSettings,
+    baseline: &KeybindingSettings,
+    cx: &App,
+) -> Result<Vec<KeyBinding>, KeybindingError> {
     let shortcuts = history_shortcuts();
-    for action in settings.history.keys() {
+    for action in draft.history.keys() {
         if !shortcuts.iter().any(|shortcut| &shortcut.id == action) {
             return Err(KeybindingError::UnknownAction {
                 action: action.clone(),
@@ -342,11 +369,11 @@ pub(crate) fn compile_history_bindings(
     let reserved = window_bindings();
     let mut result: Vec<(String, KeyBinding)> = Vec::new();
     for shortcut in shortcuts {
-        let bindings = if let Some(keys) = settings.history.get(&shortcut.id) {
+        let bindings = if let Some(keys) = draft.history.get(&shortcut.id) {
             keys.iter()
                 .map(|key| parse_history_binding(&shortcut, key, &reserved, cx))
                 .collect::<Result<Vec<_>, _>>()?
-        } else if shortcut.default_is_taken(settings) {
+        } else if shortcut.inherits_batch_conflict(draft, baseline, cx) {
             continue;
         } else {
             std::iter::once(shortcut.primary)

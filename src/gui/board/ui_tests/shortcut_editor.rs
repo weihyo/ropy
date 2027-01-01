@@ -198,6 +198,62 @@ fn test_shortcuts_conflicting_draft_can_swap_bindings_before_apply(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn test_batch_paste_recording_an_occupied_default_reports_conflict(cx: &mut TestAppContext) {
+    let mut settings = Settings::default();
+    let bindings = &mut settings.keybindings.history;
+    bindings.insert("select_next".into(), vec!["m".into()]);
+    bindings.insert("toggle_batch_record".into(), vec!["n".into()]);
+    let (handle, _, _) = open_board_with_settings(cx, vec![record(1)], settings);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("help-button", cx);
+        window.click("customize-shortcuts", cx);
+        click_row_control(window, "shortcuts-key-toggle_batch_record-n", cx);
+        window.press("m", cx);
+        assert!(
+            window
+                .find("shortcuts-error-toggle_batch_record")
+                .label()
+                .is_some()
+        );
+        assert!(window.find("shortcuts-error-select_next").label().is_some());
+        assert_eq!(window.find("shortcuts-apply").disabled(), Some(true));
+        window.click("shortcuts-revert", cx);
+        assert!(
+            window
+                .find("shortcuts-key-toggle_batch_record-n")
+                .label()
+                .is_some()
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn test_batch_paste_new_binding_cannot_silently_take_m(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, _) = open_editor(cx, dir.path().join("config.toml"));
+    cx.update_window(handle, |_, window, cx| {
+        click_row_control(window, "shortcuts-add-select_next", cx);
+        window.press("m", cx);
+        assert!(
+            window
+                .try_find("shortcuts-error-toggle_batch_record")
+                .is_some()
+        );
+        assert_eq!(window.find("shortcuts-apply").disabled(), Some(true));
+        click_row_control(window, "shortcuts-key-toggle_batch_record-m", cx);
+        window.press("n", cx);
+        assert!(window.try_find("shortcuts-error-select_next").is_none());
+        window.click("shortcuts-apply", cx);
+        let saved = GlobalSettings::read(cx, |s| s.keybindings.history.clone());
+        assert!(saved["select_next"].iter().any(|key| key == "m"));
+        assert_eq!(saved["toggle_batch_record"], ["n"]);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn test_shortcuts_recording_handles_delete_enter_escape_and_tab(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (handle, board) = open_editor(cx, dir.path().join("config.toml"));
