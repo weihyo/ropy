@@ -67,7 +67,13 @@ impl ShortcutEditor {
             .history
             .get(&shortcut.id)
             .cloned()
-            .unwrap_or_else(|| shortcut.default_keys(cx.platform_info().os));
+            .unwrap_or_else(|| {
+                if shortcut.default_is_taken(&self.draft) {
+                    Vec::new()
+                } else {
+                    shortcut.default_keys(cx.platform_info().os)
+                }
+            });
         // A manually edited file may repeat a key; show one removable control.
         let mut seen = std::collections::HashSet::new();
         keys.retain(|key| seen.insert(key.clone()));
@@ -76,8 +82,9 @@ impl ShortcutEditor {
 
     pub(crate) fn is_modified(&self, shortcut: &HistoryShortcut, cx: &App) -> bool {
         let os = cx.platform_info().os;
-        normalized_key_set(&self.keys(shortcut, cx), os)
-            != normalized_key_set(&shortcut.default_keys(os), os)
+        self.draft.history.contains_key(&shortcut.id)
+            && normalized_key_set(&self.keys(shortcut, cx), os)
+                != normalized_key_set(&shortcut.default_keys(os), os)
     }
 
     pub(crate) fn edit(&mut self, edit: impl FnOnce(&mut KeybindingSettings), cx: &App) {

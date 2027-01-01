@@ -20,6 +20,7 @@ pub(in crate::gui::board) struct HistoryRow {
     pub(in crate::gui::board) id: u64,
     pub(in crate::gui::board) grid_height: f32,
     pub(in crate::gui::board) pinned: bool,
+    pub(in crate::gui::board) is_text: bool,
 }
 
 pub(super) struct Summary {
@@ -51,6 +52,7 @@ impl Summary {
             id: self.record.id,
             grid_height: super::super::records_list::estimated_grid_card_height(&self.record),
             pinned: self.record.pinned,
+            is_text: super::super::multi_selection::is_text(&self.record),
         }
     }
 }

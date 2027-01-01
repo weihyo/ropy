@@ -27,6 +27,7 @@ use super::{
     super::{
         RopyBoard,
         color::{ClipboardColor, parse_clipboard_color},
+        multi_selection::is_text,
         record_ops::HistoryMutation,
     },
     metrics::{
@@ -183,11 +184,36 @@ struct RenderContext<'a> {
     index: usize,
     record: &'a ClipboardRecord,
     layout_mode: LayoutMode,
+    batch_position: Option<usize>,
 }
 
-impl RenderContext<'_> {
+impl<'a> RenderContext<'a> {
+    fn new(
+        state: &'a RecordsListState,
+        index: usize,
+        record: &'a ClipboardRecord,
+        layout_mode: LayoutMode,
+    ) -> Self {
+        let batch_position = state
+            .batch
+            .as_ref()
+            .and_then(|ids| ids.iter().position(|&id| id == record.id))
+            .map(|ix| ix + 1);
+        Self {
+            state,
+            index,
+            record,
+            layout_mode,
+            batch_position,
+        }
+    }
+
     const fn is_selected(&self) -> bool {
-        self.index == self.state.selected_index
+        if self.state.batch.is_some() {
+            self.batch_position.is_some()
+        } else {
+            self.index == self.state.selected_index
+        }
     }
 
     fn foreground(&self, cx: &App) -> gpui_kit::Hsla {
@@ -215,6 +241,7 @@ pub(super) struct RecordsListState {
     favorite_ids: Arc<HashSet<u64>>,
     file_counts: Arc<HashMap<u64, usize>>,
     selected_index: usize,
+    batch: Option<Arc<Vec<u64>>>,
     labels: RecordLabels,
     hover_preview_enabled: bool,
     overlay_visible: bool,
@@ -246,6 +273,7 @@ impl RecordsListState {
             favorite_ids: board.favorite_ids.clone(),
             file_counts: board.history.file_counts.clone(),
             selected_index: board.selected_index,
+            batch: board.batch.clone(),
             labels,
             hover_preview_enabled: hover_preview_setting
                 && !overlay_visible
@@ -270,20 +298,18 @@ impl RecordsListState {
             // attach a stale click target while the requested IDs are loading.
             return div().w_full().h(rems(3.5)).into_any_element();
         };
-        let ctx = RenderContext {
-            state: self,
-            index,
-            record,
-            layout_mode: LayoutMode::List,
-        };
+        let ctx = RenderContext::new(self, index, record, LayoutMode::List);
         let card = h_flex()
             .w_full()
             .p_3()
             .justify_between()
             .items_start()
             .gap_2()
+            .when(self.batch.is_some(), |el| el.child(batch_marker(&ctx, cx)))
             .child(render_record_body(&ctx, cx))
-            .child(render_record_actions(&ctx, cx));
+            .when(self.batch.is_none(), |el| {
+                el.child(render_record_actions(&ctx, cx))
+            });
         let card = decorate_record_card(card, &ctx, cx);
         drop(records);
         div().pb_2().relative().child(card).into_any_element()
@@ -296,12 +322,7 @@ impl RecordsListState {
         height: Pixels,
         cx: &App,
     ) -> AnyElement {
-        let ctx = RenderContext {
-            state: self,
-            index,
-            record,
-            layout_mode: LayoutMode::Grid,
-        };
+        let ctx = RenderContext::new(self, index, record, LayoutMode::Grid);
         let card = v_flex()
             .w_full()
             .h(height)
@@ -355,18 +376,45 @@ fn render_record_body(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
     content.into_any_element()
 }
 
+fn batch_marker(ctx: &RenderContext<'_>, cx: &App) -> impl IntoElement {
+    let eligible = is_text(ctx.record);
+    let theme = cx.theme();
+    h_flex()
+        .flex_none()
+        .min_w_5()
+        .h_5()
+        .justify_center()
+        .rounded_full()
+        .text_xs()
+        .when(eligible, |el| {
+            el.border_1().border_color(theme.muted_foreground)
+        })
+        .when(!eligible, |el| {
+            el.child(Icon::new(IconName::CircleX).small())
+        })
+        .when_some(ctx.batch_position, |el, n| {
+            el.bg(theme.primary)
+                .border_color(theme.primary)
+                .text_color(theme.primary_foreground)
+                .px_1()
+                .child(n.to_string())
+        })
+}
+
 fn render_record_meta(ctx: &RenderContext<'_>, cx: &App) -> gpui_kit::Div {
     let record = ctx.record;
-    let mut meta = h_flex().gap_1().child(
-        div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .bg(cx.theme().tokens.background)
-            .px_1()
-            .py_0()
-            .rounded_sm()
-            .child((ctx.index + 1).to_string()),
-    );
+    let mut meta = h_flex().gap_1().when(ctx.state.batch.is_none(), |el| {
+        el.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .bg(cx.theme().tokens.background)
+                .px_1()
+                .py_0()
+                .rounded_sm()
+                .child((ctx.index + 1).to_string()),
+        )
+    });
 
     if ctx.layout_mode == LayoutMode::List {
         meta = meta.child(
@@ -392,8 +440,13 @@ fn render_grid_record_header(ctx: &RenderContext<'_>, cx: &App) -> gpui_kit::Div
         .justify_between()
         .items_start()
         .gap_1()
+        .when(ctx.state.batch.is_some(), |el| {
+            el.child(batch_marker(ctx, cx))
+        })
         .child(div().flex_1().min_w_0().child(render_record_meta(ctx, cx)))
-        .child(render_record_actions(ctx, cx))
+        .when(ctx.state.batch.is_none(), |el| {
+            el.child(render_record_actions(ctx, cx))
+        })
 }
 
 fn render_record_actions(ctx: &RenderContext<'_>, cx: &App) -> AnyElement {
@@ -508,47 +561,60 @@ fn decorate_record_card(card: gpui_kit::Div, ctx: &RenderContext<'_>, cx: &App) 
     let overlay_visible = ctx.state.overlay_visible;
 
     let theme = cx.theme();
-    let (surface, border) = if ctx.is_selected() {
-        (theme.tokens.accent, theme.foreground)
+    let surface = if ctx.is_selected() {
+        theme.tokens.accent
     } else {
-        (theme.tokens.secondary, theme.border)
+        theme.tokens.secondary
     };
+    let available = ctx.state.batch.is_none() || is_text(ctx.record);
     card.bg(surface)
         .text_color(ctx.foreground(cx))
         .rounded_md()
-        .border_color(border)
+        .border_color(if ctx.index == ctx.state.selected_index {
+            theme.foreground
+        } else {
+            theme.border
+        })
         .border_1()
+        .when(!available, |el| el.opacity(0.6))
         .when(!overlay_visible, |el| {
-            el.cursor_pointer().on_mouse_move(move |event, _, cx| {
-                if event.pressed_button.is_some() {
-                    return;
-                }
-                let _ = view_move.update(cx, |board, cx| {
-                    if board.selected_index != index
-                        && !board.is_hold_preview_active()
-                        && board.filtered_record_id_at(index) == Some(record_id)
-                    {
-                        board.history.cancel_advance();
-                        board.selected_index = index;
-                        cx.notify();
+            el.when(available, Styled::cursor_pointer)
+                .on_mouse_move(move |event, _, cx| {
+                    if event.pressed_button.is_some() {
+                        return;
                     }
-                });
-            })
+                    let _ = view_move.update(cx, |board, cx| {
+                        if board.selected_index != index
+                            && !board.is_hold_preview_active()
+                            && board.filtered_record_id_at(index) == Some(record_id)
+                        {
+                            board.history.cancel_advance();
+                            board.selected_index = index;
+                            cx.notify();
+                        }
+                    });
+                })
         })
         .id(("record", ctx.record.id))
         .role(gpui_kit::Role::ListItem)
         .test_support()
         .aria_selected(ctx.is_selected())
+        .when_some(ctx.batch_position, |el, position| {
+            el.aria_description(t!("batch_position", position = position))
+        })
+        .when(!available, |el| el.aria_description(t!("batch_text_only")))
         .on_click(move |event, window, cx| {
             if overlay_visible {
                 return;
             }
-            let confirm_as_plain_text = event.modifiers().shift;
+            let modifiers = event.modifiers();
             let _ = view_click.update(cx, |this, cx| {
                 if this.filtered_record_id_at(index) != Some(record_id) {
                     return;
                 }
-                if confirm_as_plain_text {
+                if this.batch.is_some() || modifiers.secondary(cx) {
+                    this.toggle_batch_record(index, window, cx);
+                } else if modifiers.shift {
                     this.confirm_record_as_plain_text(window, cx, index);
                 } else {
                     this.confirm_record(window, cx, index);

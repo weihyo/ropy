@@ -10,6 +10,29 @@ fn refresh(f: &HistoryFixture, cx: &TestAppContext, text: &str) {
 }
 
 #[gpui_kit::test]
+fn test_batch_paste_refresh_keeps_marked_ids_and_order(cx: &mut TestAppContext) {
+    let f = fixture(cx, LayoutMode::List);
+    cx.update_window(f.handle, |_, window, cx| {
+        for key in ["j", "j", "m", "k", "k", "m"] {
+            window.press(key, cx);
+        }
+    })
+    .unwrap();
+    refresh(&f, cx, "newest");
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(f.board.read(cx).filtered_record_id_at(1), Some(f.ids[0]));
+        assert_eq!(window.find(("record", f.ids[2])).selected(), Some(true));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        matches!(f.copies.try_recv(), Ok(CopyRequest::Text { text, .. }) if text == "history 2\nhistory 0")
+    );
+}
+
+#[gpui_kit::test]
 fn test_history_refresh_uses_selection_moved_after_dispatch(cx: &mut TestAppContext) {
     let f = fixture_with_size(cx, LayoutMode::List, 400);
     f.load_through(cx, 200);

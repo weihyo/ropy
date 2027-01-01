@@ -1,24 +1,114 @@
-use std::{future::poll_fn, pin::pin, task::Poll, time::Duration};
+use std::{future::poll_fn, pin::pin, sync::Arc, task::Poll, time::Duration};
 
 use gpui_kit::{
-    AppContext, BackgroundExecutor, Context, Window,
+    AppContext, BackgroundExecutor, Context, ReadGlobal, Window,
     component::{WindowExt, notification::Notification},
 };
 use rust_i18n::t;
 
-use super::RopyBoard;
+use super::{RopyBoard, history::RecordSource, multi_selection::is_text};
 use crate::{
     clipboard::{ClipboardWriteResult, CopyRequest},
     config::ConfirmMode,
-    gui::paste,
+    gui::{SharedRecords, paste, repository::GlobalRepository},
     repository::{
-        ClipboardRecord, ContentType,
+        ClipboardRecord, ClipboardRepository, ContentType,
         assets::{load_rich_text_html, load_rich_text_rtf},
         deserialize_file_paths,
+        errors::RepositoryError,
     },
+    utils::read_or_recover,
 };
 
 const CLIPBOARD_WRITE_COMPLETION_TIMEOUT_MS: u64 = 500;
+
+enum CopySource {
+    Single(RecordSource),
+    Stored(Arc<ClipboardRepository>, Arc<Vec<u64>>),
+    Supplied(SharedRecords, Arc<Vec<u64>>),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum PrepareError {
+    #[error("record unavailable")]
+    Unavailable,
+    #[error("combined text exceeds the clipboard read budget")]
+    TooLarge,
+    #[error("history changed during preparation")]
+    Stale,
+    #[error(transparent)]
+    Read(#[from] RepositoryError),
+}
+
+fn append_text(
+    text: &mut String,
+    record: &ClipboardRecord,
+    first: bool,
+) -> Result<(), PrepareError> {
+    if !is_text(record) {
+        return Err(PrepareError::Unavailable);
+    }
+    if text.len() + usize::from(!first) + record.content.len() > clipkit::MAX_READ_BYTES {
+        return Err(PrepareError::TooLarge);
+    }
+    if !first {
+        text.push('\n');
+    }
+    text.push_str(&record.content);
+    Ok(())
+}
+
+impl CopySource {
+    fn prepare(
+        self,
+        format: ConfirmFormat,
+        completion: async_channel::Sender<ClipboardWriteResult>,
+    ) -> Result<CopyRequest, PrepareError> {
+        let mut text = String::new();
+        match self {
+            Self::Single(source) => {
+                let record = source.load()?.ok_or(PrepareError::Unavailable)?;
+                return build_copy_request_for_record(&record, format, completion)
+                    .ok_or(PrepareError::Unavailable);
+            }
+            Self::Stored(repo, ids) => {
+                let version = repo.history_version();
+                // Bound temporary storage even when many large records are selected.
+                for chunk in ids.chunks(4) {
+                    let rows = repo
+                        .history_rows_by_id(
+                            version,
+                            chunk,
+                            || completion.is_closed(),
+                            std::convert::identity,
+                        )?
+                        .ok_or_else(|| {
+                            if repo.history_version() == version {
+                                PrepareError::Unavailable
+                            } else {
+                                PrepareError::Stale
+                            }
+                        })?;
+                    for record in rows {
+                        append_text(&mut text, &record, record.id == ids[0])?;
+                    }
+                }
+            }
+            Self::Supplied(records, ids) => {
+                let records = read_or_recover(&records);
+                for &id in ids.iter() {
+                    let record = records
+                        .iter()
+                        .find(|row| row.id == id)
+                        .ok_or(PrepareError::Unavailable)?;
+                    append_text(&mut text, record, id == ids[0])?;
+                }
+                drop(records);
+            }
+        }
+        Ok(CopyRequest::text_with_completion(text, completion))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(in crate::gui::board) enum ConfirmFormat {
@@ -127,6 +217,7 @@ impl RopyBoard {
     }
 
     fn finish_copy(&mut self, mode: ConfirmMode, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.batch = None;
         self.dismiss_preview(cx);
         // A simulated acknowledgement must never trigger a native paste.
         if crate::demo::active(cx) {
@@ -149,6 +240,22 @@ impl RopyBoard {
         }
     }
 
+    fn copy_source(&self, index: usize, cx: &Context<'_, Self>) -> Option<(u64, CopySource)> {
+        if let Some(ids) = &self.batch {
+            let &id = ids.first()?;
+            let source = if ids.len() == 1 {
+                CopySource::Single(self.record_source(id, cx)?)
+            } else if self.history.stored() {
+                CopySource::Stored(GlobalRepository::global(cx).cloned()?, ids.clone())
+            } else {
+                CopySource::Supplied(self.records.clone(), ids.clone())
+            };
+            return Some((id, source));
+        }
+        let id = self.filtered_record_id_at(index)?;
+        Some((id, CopySource::Single(self.record_source(id, cx)?)))
+    }
+
     fn confirm_record_with_format(
         &mut self,
         window: &Window,
@@ -156,29 +263,21 @@ impl RopyBoard {
         index: usize,
         confirm_format: ConfirmFormat,
     ) {
-        let Some(id) = self.filtered_record_id_at(index) else {
-            return;
-        };
-        let Some(source) = self.record_source(id, cx) else {
-            return;
-        };
         if self.copy_in_progress {
             return;
         }
+        let Some((id, source)) = self.copy_source(index, cx) else {
+            return;
+        };
         self.copy_in_progress = true;
         self.copy_generation = self.copy_generation.wrapping_add(1);
         let generation = self.copy_generation;
         let mode = self.confirm_mode;
         let copy_tx = self.copy_tx.clone();
-        // Rich-text sidecars are read off the UI thread.
-        let request = cx.background_spawn(async move {
-            let (completion_tx, completion_rx) = async_channel::bounded(1);
-            let record = source.load()?;
-            let request = record.map(|record| {
-                build_copy_request_for_record(&record, confirm_format, completion_tx)
-            });
-            Ok::<_, crate::repository::errors::RepositoryError>((request, completion_rx))
-        });
+        let (completion_tx, completion) = async_channel::bounded(1);
+        self.pending_write = Some(completion.downgrade());
+        let request =
+            cx.background_spawn(async move { source.prepare(confirm_format, completion_tx) });
         cx.spawn_in(window, async move |this, cx| {
             let prepared = request.await;
             let Ok(true) = this.update_in(cx, |board, window, cx| {
@@ -187,39 +286,41 @@ impl RopyBoard {
                 }
                 if board.active_panel != super::ActivePanel::ClipboardList
                     || board.ui_state.any_overlay_visible()
-                    || board.filtered_index_for_record_id(id).is_none()
+                    || (board.batch.is_none() && board.filtered_index_for_record_id(id).is_none())
                 {
                     board.invalidate_copy_confirmation();
                     cx.notify();
                     return false;
                 }
-                let Ok((Some(_), completion)) = &prepared else {
+                if let Err(error) = &prepared {
                     board.invalidate_copy_confirmation();
-                    board.reload_history(cx);
-                    window.push_notification(
-                        Notification::error(t!("clipboard_write_unconfirmed")),
-                        cx,
-                    );
+                    let message = match error {
+                        PrepareError::TooLarge => t!("batch_too_large"),
+                        PrepareError::Unavailable if board.batch.is_some() => {
+                            board.batch = Some(Arc::default());
+                            t!("batch_unavailable")
+                        }
+                        _ => t!("clipboard_write_unconfirmed"),
+                    };
+                    if !matches!(error, PrepareError::TooLarge) {
+                        board.reload_history(cx);
+                    }
+                    window.push_notification(Notification::error(message), cx);
                     cx.notify();
                     return false;
-                };
-                board.pending_write = Some(completion.downgrade());
+                }
                 true
             }) else {
                 return;
             };
-            let Ok((Some(request), completion)) = prepared else {
+            let Ok(request) = prepared else {
                 return;
             };
-            let success = if let Some(request) = request {
-                if copy_tx.try_send(request).is_err() {
-                    tracing::warn!("failed to send clipboard write request");
-                    false
-                } else {
-                    wait_for_clipboard_write(&completion, cx.background_executor()).await
-                }
-            } else {
+            let success = if copy_tx.try_send(request).is_err() {
+                tracing::warn!("failed to send clipboard write request");
                 false
+            } else {
+                wait_for_clipboard_write(&completion, cx.background_executor()).await
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 // A reopened board may already own a different copy request.

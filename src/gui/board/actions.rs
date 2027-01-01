@@ -51,6 +51,7 @@ mod generated_actions {
             SelectRight,
             SelectPrev,
             SelectNext,
+            ToggleBatchRecord,
             ConfirmSelection,
             ConfirmSelectionPlainText,
             DeleteRecord,
@@ -233,6 +234,15 @@ impl RopyBoard {
         self.record_traced_action("select_next");
     }
 
+    pub(super) fn on_toggle_batch_record(
+        &mut self,
+        _: &ToggleBatchRecord,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.toggle_batch_record(self.selected_index, window, cx);
+    }
+
     pub(crate) fn on_confirm_selection(
         &mut self,
         _: &ConfirmSelection,
@@ -287,7 +297,9 @@ impl RopyBoard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(id) = self.filtered_record_id_at(self.selected_index) {
+        if self.batch.is_none()
+            && let Some(id) = self.filtered_record_id_at(self.selected_index)
+        {
             let showed_confirm = self.request_delete_record(id, window, cx);
             if !showed_confirm {
                 self.reveal_selected_record();
@@ -302,6 +314,7 @@ impl RopyBoard {
         }
 
         self.selected_index = 0;
+        self.batch = None;
         self.preview_key = super::preview_window::PreviewKeyState::Released;
         self.dismiss_preview(cx);
         if self.active_panel == ActivePanel::Settings {
@@ -444,6 +457,10 @@ impl RopyBoard {
             self.clear_search(window, cx);
             return;
         }
+        if self.batch.is_some() {
+            self.cancel_batch(window, cx);
+            return;
+        }
         self.dismiss_popup(window, cx);
     }
 
@@ -523,7 +540,9 @@ impl RopyBoard {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(id) = self.filtered_record_id_at(self.selected_index) {
+        if self.batch.is_none()
+            && let Some(id) = self.filtered_record_id_at(self.selected_index)
+        {
             self.toggle_record_favorite(id, cx);
             cx.notify();
         }
@@ -535,7 +554,9 @@ impl RopyBoard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.confirm_record(window, cx, action.index);
+        if self.batch.is_none() {
+            self.confirm_record(window, cx, action.index);
+        }
     }
 
     pub(crate) fn on_key_up(

@@ -63,6 +63,8 @@ Ropy 启动后隐藏在系统托盘中。使用全局快捷键、托盘图标或
 2. 按 `Enter` 退出搜索框，再用 `Up`/`Down` 或 `J`/`K` 选择记录；按住 `Space` 预览。
 3. 按 `Enter` 复制或立即粘贴，取决于确认模式。
 
+要合并多条文本，按住 `Ctrl`（macOS 上用 `⌘`）点击第一条，再依次点击其他记录。也可以用方向键移动，按 `M` 勾选。按下 `Enter` 后，Ropy 会按勾选顺序复制或粘贴纯文本，记录之间用换行分隔。
+
 <p align="center">
 <img src="https://raw.githubusercontent.com/weihyo/images/main/ropy/search-preview.png" alt="搜索“review”后，选中笔记的右侧显示完整会议议程" width="80%">
 </p>

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### New features
+
+- Add multi-selection in list and grid views. Select text items with Ctrl-click (Command-click on macOS) or M, then press Enter to copy or paste them as plain text in selection order, separated by line breaks.
+
 ## [0.9.0-alpha.1] - 2026-12-29
 
 ### Breaking changes

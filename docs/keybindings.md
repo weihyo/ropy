@@ -32,6 +32,14 @@ select_next = ["down", "n"]
 
 Saving unrelated settings preserves these overrides. Ropy does not write the resolved default bindings into the configuration. Restoring defaults removes the override; explicitly clearing an action writes an empty array. An explicit override equal to the defaults remains explicit until you restore defaults.
 
+## Copy or paste multiple items
+
+In list or grid view, click **Select multiple text items** in the header, Ctrl-click a text item (Command-click on macOS), or press `M` on the highlighted item. Click an item or press `M` again to toggle it. The numbers show the output order. Deselecting an item and selecting it again moves it to the end. Arrow keys and hover move the highlight independently.
+
+Press `Enter` to [copy or paste](configuration.md#common-changes) the selected items. Ropy joins two or more items as plain text with one line break between them. It preserves whitespace inside each item. A single rich text item keeps its formatting unless you press `Shift+Enter`. Images and files are unavailable in multi-selection. If the combined text exceeds 64 MiB, select fewer items and try again.
+
+Changing the search or filters clears the selection. With the history list focused, press `Escape` to exit multi-selection. Quick selection, delete and favorite shortcuts are suspended while selecting multiple items. If another action already uses `M`, its binding takes precedence over the new default. You can assign another key in the shortcut editor.
+
 ## Actions and defaults
 
 Action IDs are stable configuration names and are not translated.
@@ -41,6 +49,7 @@ Action IDs are stable configuration names and are not translated.
 | `hide` | `q` | Hide the window |
 | `focus_search` | `/` | Focus search |
 | `preview_selection` | `space` | Preview the selected record while held, when hold-to-preview is enabled |
+| `toggle_batch_record` | `m` | Add or remove the highlighted text item for [batch paste](#copy-or-paste-multiple-items) |
 | `toggle_window_pin` | `p` | Toggle window pinning where supported |
 | `toggle_favorite` | `f` | Toggle the selected record's favorite status |
 | `select_left` | `left`, `h` | Previous column in grid mode |

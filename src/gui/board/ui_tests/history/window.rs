@@ -63,6 +63,52 @@ impl HistoryFixture {
 }
 
 #[gpui_kit::test]
+fn test_batch_paste_loads_originals_after_summary_eviction(cx: &mut TestAppContext) {
+    let f = fixture_with_text(cx, LayoutMode::List, 800, |i| {
+        if i == 0 {
+            long_text() + "first"
+        } else {
+            format!("history {i}")
+        }
+    });
+    cx.update_window(f.handle, |_, window, cx| window.press("m", cx))
+        .unwrap();
+    f.load_through(cx, 800);
+    f.check_window(cx, 700);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.press("m", cx);
+        window.press("shift-enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let CopyRequest::Text { text, .. } = f.copies.try_recv().unwrap() else {
+        unreachable!();
+    };
+    assert_eq!(text, long_text() + "first\nhistory 700");
+}
+
+#[gpui_kit::test]
+fn test_batch_paste_missing_item_rejects_whole_request(cx: &mut TestAppContext) {
+    let f = fixture(cx, LayoutMode::Grid);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.press("m", cx);
+        window.press("j", cx);
+        window.press("m", cx);
+        f.repo.delete(f.ids[0]).unwrap();
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(f.copies.is_empty());
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.notifications(cx).len(), 1);
+        assert_eq!(window.find("batch-confirm").disabled(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn test_history_window_refills_overlaps_and_preserves_forward_cursor_in_both_layouts(
     cx: &mut TestAppContext,
 ) {
