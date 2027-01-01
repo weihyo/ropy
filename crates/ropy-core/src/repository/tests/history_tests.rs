@@ -286,6 +286,49 @@ fn test_history_refill_returns_only_complete_ordered_windows_of_the_requested_ve
 }
 
 #[test]
+fn test_get_records_by_id_preserves_order_across_unrelated_writes_and_rejects_missing() {
+    let (_dir, repo) = create_test_repo();
+    let ids: Vec<_> = (0..6)
+        .map(|i| save_text_at(&repo, format!("record {i}"), i).id)
+        .collect();
+    let requested = [ids[4], ids[1], ids[5], ids[0], ids[2]];
+    let loaded = repo
+        .get_records_by_id(&requested, || false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        loaded.iter().map(|row| row.id).collect::<Vec<_>>(),
+        requested
+    );
+
+    // Unrelated writes increment history_version without affecting existing IDs.
+    save_text_at(&repo, "unrelated newest", 100);
+    repo.toggle_pin(ids[3]).unwrap();
+    let reloaded = repo
+        .get_records_by_id(&requested, || false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reloaded
+            .iter()
+            .map(|row| row.content.as_str())
+            .collect::<Vec<_>>(),
+        ["record 4", "record 1", "record 5", "record 0", "record 2"]
+    );
+
+    assert!(
+        repo.get_records_by_id(&[ids[0], 0], || false)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.get_records_by_id(&requested, || true)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn test_cached_history_page_reuses_known_rows_and_rejects_unknown_or_invalidated_versions() {
     let (_dir, repo) = create_test_repo();
     // Use even timestamps so non-tied insertions can land strictly between existing records.

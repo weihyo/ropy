@@ -22,6 +22,8 @@ use crate::{
 
 const CLIPBOARD_WRITE_COMPLETION_TIMEOUT_MS: u64 = 500;
 
+struct BatchConfirmNotification;
+
 enum CopySource {
     Single(RecordSource),
     Stored(Arc<ClipboardRepository>, Arc<Vec<u64>>),
@@ -34,21 +36,24 @@ enum PrepareError {
     Unavailable,
     #[error("combined text exceeds the clipboard read budget")]
     TooLarge,
-    #[error("history changed during preparation")]
-    Stale,
     #[error(transparent)]
     Read(#[from] RepositoryError),
 }
 
-fn append_text(
+fn append_text_with_limit(
     text: &mut String,
     record: &ClipboardRecord,
     first: bool,
+    limit: usize,
 ) -> Result<(), PrepareError> {
     if !is_text(record) {
         return Err(PrepareError::Unavailable);
     }
-    if text.len() + usize::from(!first) + record.content.len() > clipkit::MAX_READ_BYTES {
+    let next_len = text
+        .len()
+        .saturating_add(usize::from(!first))
+        .saturating_add(record.content.len());
+    if next_len > limit {
         return Err(PrepareError::TooLarge);
     }
     if !first {
@@ -64,6 +69,15 @@ impl CopySource {
         format: ConfirmFormat,
         completion: async_channel::Sender<ClipboardWriteResult>,
     ) -> Result<CopyRequest, PrepareError> {
+        self.prepare_with_limit(format, completion, clipkit::MAX_READ_BYTES)
+    }
+
+    fn prepare_with_limit(
+        self,
+        format: ConfirmFormat,
+        completion: async_channel::Sender<ClipboardWriteResult>,
+        limit: usize,
+    ) -> Result<CopyRequest, PrepareError> {
         let mut text = String::new();
         match self {
             Self::Single(source) => {
@@ -72,25 +86,13 @@ impl CopySource {
                     .ok_or(PrepareError::Unavailable);
             }
             Self::Stored(repo, ids) => {
-                let version = repo.history_version();
                 // Bound temporary storage even when many large records are selected.
                 for chunk in ids.chunks(4) {
                     let rows = repo
-                        .history_rows_by_id(
-                            version,
-                            chunk,
-                            || completion.is_closed(),
-                            std::convert::identity,
-                        )?
-                        .ok_or_else(|| {
-                            if repo.history_version() == version {
-                                PrepareError::Unavailable
-                            } else {
-                                PrepareError::Stale
-                            }
-                        })?;
+                        .get_records_by_id(chunk, || completion.is_closed())?
+                        .ok_or(PrepareError::Unavailable)?;
                     for record in rows {
-                        append_text(&mut text, &record, record.id == ids[0])?;
+                        append_text_with_limit(&mut text, &record, record.id == ids[0], limit)?;
                     }
                 }
             }
@@ -101,7 +103,7 @@ impl CopySource {
                         .iter()
                         .find(|row| row.id == id)
                         .ok_or(PrepareError::Unavailable)?;
-                    append_text(&mut text, record, id == ids[0])?;
+                    append_text_with_limit(&mut text, record, id == ids[0], limit)?;
                 }
                 drop(records);
             }
@@ -305,7 +307,13 @@ impl RopyBoard {
                     if !matches!(error, PrepareError::TooLarge) {
                         board.reload_history(cx);
                     }
-                    window.push_notification(Notification::error(message), cx);
+                    let notification = Notification::error(message);
+                    let notification = if board.batch.is_some() {
+                        notification.id::<BatchConfirmNotification>()
+                    } else {
+                        notification
+                    };
+                    window.push_notification(notification, cx);
                     cx.notify();
                     return false;
                 }
@@ -348,5 +356,81 @@ impl RopyBoard {
         })
         .detach();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "test fixtures must create repositories and channels before asserting behavior"
+    )]
+
+    use super::*;
+
+    fn text_record(id: u64, content: &str, content_type: ContentType) -> ClipboardRecord {
+        ClipboardRecord::new(id, content.into(), chrono::Local::now(), content_type)
+    }
+
+    #[test]
+    fn test_batch_prepare_enforces_byte_limit_including_line_breaks() {
+        let records = Arc::new(std::sync::RwLock::new(vec![
+            text_record(1, "abc", ContentType::Text),
+            text_record(2, "def", ContentType::RichText),
+            text_record(3, "/tmp/a.png", ContentType::Image),
+        ]));
+        let (tx, _rx) = async_channel::bounded(1);
+        let exact = CopySource::Supplied(records.clone(), Arc::new(vec![1, 2]))
+            .prepare_with_limit(ConfirmFormat::Default, tx, 7)
+            .unwrap();
+        assert!(matches!(exact, CopyRequest::Text { text, .. } if text == "abc\ndef"));
+
+        let (tx, _rx) = async_channel::bounded(1);
+        let too_large = CopySource::Supplied(records.clone(), Arc::new(vec![1, 2]))
+            .prepare_with_limit(ConfirmFormat::Default, tx, 6);
+        assert!(matches!(too_large, Err(PrepareError::TooLarge)));
+
+        let (tx, _rx) = async_channel::bounded(1);
+        let non_text = CopySource::Supplied(records, Arc::new(vec![1, 3])).prepare_with_limit(
+            ConfirmFormat::Default,
+            tx,
+            100,
+        );
+        assert!(matches!(non_text, Err(PrepareError::Unavailable)));
+    }
+
+    #[test]
+    fn test_batch_prepare_stored_reads_chunks_even_after_unrelated_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Arc::new(
+            ClipboardRepository::open(&dir.path().join("db.redb"), dir.path().join("images"))
+                .unwrap(),
+        );
+        let ids: Vec<_> = (0..5)
+            .map(|i| repo.save_text(format!("item {i}")).unwrap().id)
+            .collect();
+        let selected = Arc::new(vec![ids[4], ids[0], ids[2], ids[1], ids[3]]);
+        // Mutating history_version with an unrelated write must not break batch copy.
+        let extra = repo.save_text("unrelated".into()).unwrap().id;
+        repo.toggle_pin(extra).unwrap();
+
+        let (tx, _rx) = async_channel::bounded(1);
+        let request = CopySource::Stored(repo.clone(), selected.clone())
+            .prepare_with_limit(ConfirmFormat::Default, tx, clipkit::MAX_READ_BYTES)
+            .unwrap();
+        assert!(matches!(
+            request,
+            CopyRequest::Text { text, .. }
+                if text == "item 4\nitem 0\nitem 2\nitem 1\nitem 3"
+        ));
+
+        repo.delete(ids[3]).unwrap();
+        let (tx, _rx) = async_channel::bounded(1);
+        let missing = CopySource::Stored(repo, selected).prepare_with_limit(
+            ConfirmFormat::Default,
+            tx,
+            clipkit::MAX_READ_BYTES,
+        );
+        assert!(matches!(missing, Err(PrepareError::Unavailable)));
     }
 }
