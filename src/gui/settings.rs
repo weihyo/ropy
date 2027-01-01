@@ -37,6 +37,10 @@ impl GlobalSettings {
         }
     }
 
+    pub(crate) fn multi_selection_enabled(cx: &App) -> bool {
+        Self::read(cx, |s| s.multi_selection.enabled)
+    }
+
     pub(crate) fn autostart(cx: &App) -> &AutoStartSync {
         &Self::global(cx).autostart
     }

@@ -74,6 +74,8 @@ pub struct Settings {
     pub preview: PreviewSettings,
     /// Behavior when a history entry is confirmed.
     pub confirm: ConfirmSettings,
+    /// Multi-selection of text entries in history.
+    pub multi_selection: MultiSelectionSettings,
     /// Runtime protection after a failed load; never persisted in config.toml.
     #[serde(skip)]
     recovery_required: bool,
@@ -274,6 +276,21 @@ pub struct LayoutSettings {
 pub struct ConfirmSettings {
     /// Selected behavior for this preference group.
     pub mode: ConfirmMode,
+}
+
+/// Preferences for selecting multiple text entries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MultiSelectionSettings {
+    /// Allow selecting text entries together in list and grid views.
+    pub enabled: bool,
+}
+
+impl Default for MultiSelectionSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Theme choices used when following the operating system's appearance.
@@ -822,6 +839,7 @@ opacity_percent = 72
         );
         assert_eq!(settings.window.opacity_percent, 72);
         assert_eq!(settings.confirm.mode, ConfirmMode::CopyToClipboard);
+        assert!(settings.multi_selection.enabled);
         assert!(settings.update.auto_check);
         assert_ne!(settings.hotkey.activation_key, "");
         assert_eq!(settings.theme.code(), "ropy-light");

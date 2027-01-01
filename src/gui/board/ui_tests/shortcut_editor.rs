@@ -198,6 +198,39 @@ fn test_shortcuts_conflicting_draft_can_swap_bindings_before_apply(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn test_batch_paste_edit_while_disabled_keeps_new_shortcut_inactive(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.multi_selection.enabled = false;
+    let (handle, _, copies) = open_board_with_settings(cx, vec![record(1)], settings.clone());
+    cx.update(|cx| {
+        cx.set_global(GlobalSettings::at_path(
+            settings,
+            Some(dir.path().join("config.toml")),
+        ));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("help-button", cx);
+        window.click("customize-shortcuts", cx);
+        click_row_control(window, "shortcuts-key-toggle_batch_record-m", cx);
+        window.press("n", cx);
+        window.click("shortcuts-apply", cx);
+        window.click("shortcuts-back", cx);
+        assert!(window.try_find("board::ToggleBatchRecord").is_none());
+        window.click("help-back-button", cx);
+        window.press("n", cx);
+        assert!(window.try_find("batch-confirm").is_none());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(matches!(copies.try_recv(), Ok(CopyRequest::Text { text, .. }) if text == "record 1"));
+    let saved = Settings::load_from_dir(dir.path()).unwrap();
+    assert_eq!(saved.keybindings.history["toggle_batch_record"], ["n"]);
+}
+
+#[gpui_kit::test]
 fn test_batch_paste_recording_an_occupied_default_reports_conflict(cx: &mut TestAppContext) {
     let mut settings = Settings::default();
     let bindings = &mut settings.keybindings.history;

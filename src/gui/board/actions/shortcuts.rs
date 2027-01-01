@@ -463,11 +463,28 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
     match GlobalSettings::read(cx, |settings| {
         compile_history_bindings(&settings.keybindings, cx)
     }) {
-        Ok(bindings) => cx.bind_keys(bindings),
+        Ok(bindings) => bind_active_history_keys(bindings, cx),
         Err(error) => {
             tracing::warn!(%error, "history shortcuts disabled; repair config.toml and restart");
             cx.set_global(KeybindingStatus(Some(error)));
         }
+    }
+}
+
+// Validate the full catalog, but only register active shortcuts. This also keeps
+// Help in sync without discarding overrides or hiding conflicts in the editor.
+fn bind_active_history_keys(mut bindings: Vec<KeyBinding>, cx: &mut App) {
+    if !GlobalSettings::multi_selection_enabled(cx) {
+        bindings.retain(|binding| !binding.action().as_any().is::<ToggleBatchRecord>());
+    }
+    cx.bind_keys(bindings);
+}
+
+pub(crate) fn refresh_history_bindings(cx: &mut App) {
+    // A settings switch cannot repair an invalid keymap. Keep its existing error.
+    if let Ok(bindings) = GlobalSettings::read(cx, |s| compile_history_bindings(&s.keybindings, cx))
+    {
+        replace_history_bindings(bindings, cx);
     }
 }
 
@@ -489,7 +506,7 @@ pub(crate) fn replace_history_bindings(bindings: Vec<KeyBinding>, cx: &mut App) 
         .collect();
     cx.clear_key_bindings();
     cx.bind_keys(retained);
-    cx.bind_keys(bindings);
+    bind_active_history_keys(bindings, cx);
     cx.set_global(KeybindingStatus::default());
 }
 

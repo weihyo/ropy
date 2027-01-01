@@ -40,6 +40,8 @@ Press `Enter` to [copy or paste](configuration.md#common-changes) the selected i
 
 Changing the search or filters clears the selection. With the history list focused, press `Escape` to exit multi-selection. Quick selection, delete and favorite shortcuts are suspended while selecting multiple items. If another action already uses `M`, its binding takes precedence over the new default. You can assign another key in the shortcut editor.
 
+To disable multi-selection, turn off **Select multiple text items** in [Settings → Behavior](configuration.md#common-changes). Ropy hides the header button and the Help entry, ignores Ctrl-click (Command-click on macOS) and suspends the shortcut. A regular click or `Enter` still confirms one item. You can edit the shortcut while the feature is off. It takes effect when you turn multi-selection back on.
+
 ## Actions and defaults
 
 Action IDs are stable configuration names and are not translated.

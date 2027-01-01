@@ -17,6 +17,7 @@ Before editing the file outside the app, quit Ropy and keep a backup. Restart af
 - [History shortcuts](keybindings.md) explains action IDs, replacement versus disabled bindings, scope and conflict recovery. The global activation shortcut is separate.
 - [Custom themes](themes.md) explains personal theme files, appearance slots and reload/fallback behavior.
 - Set confirmation mode in Settings. `copy_to_clipboard` writes the chosen record for manual paste; `paste_immediately` waits for clipboard-write completion, dismisses the popup and sends a paste to the previous application. A failed or timed-out write keeps the popup open with an error.
+- **Settings → Behavior → Select multiple text items** is on by default. Turn it off to disable [multi-selection](keybindings.md#copy-or-paste-multiple-items) without changing your shortcuts. In `config.toml`, set `enabled = false` under `[multi_selection]`.
 - [Choose which clipboard formats to save](#clipboard-formats), or turn them all off to pause capture.
 - Set the [history retention limit](#history-retention) to control how many ordinary records Ropy keeps. Search and filters cover all saved records, including those you haven’t scrolled to yet.
 - Update preferences control automatic checks and prerelease selection. Package-manager installations can check releases but do not self-replace; see [update behavior and recovery](releasing.md#update-behavior-and-recovery).

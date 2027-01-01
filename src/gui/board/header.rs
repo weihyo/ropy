@@ -14,7 +14,11 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use super::{ActivePanel, RopyBoard};
-use crate::{config::ConfirmMode, constants::APP_NAME, gui::icons::ExtraIcon};
+use crate::{
+    config::ConfirmMode,
+    constants::APP_NAME,
+    gui::{icons::ExtraIcon, settings::GlobalSettings},
+};
 
 fn batch_actions(board: &RopyBoard, count: usize, cx: &Context<'_, RopyBoard>) -> impl IntoElement {
     let action = match (board.confirm_mode, count > 1) {
@@ -45,6 +49,19 @@ fn batch_actions(board: &RopyBoard, count: usize, cx: &Context<'_, RopyBoard>) -
                     board.confirm_record(window, cx, board.selected_index);
                 })),
         )
+}
+
+fn batch_select_button(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> Button {
+    Button::new("batch-select")
+        .ghost()
+        .icon(ExtraIcon::SelectMultiple)
+        .disabled(board.copy_in_progress)
+        .accessibility_label(t!("batch_select"))
+        .tooltip(t!("batch_select"))
+        .on_click(cx.listener(|board, _, window, cx| board.start_batch(window, cx)))
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
 }
 
 fn pin_button(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> Button {
@@ -117,18 +134,9 @@ pub(super) fn render_header(board: &RopyBoard, cx: &Context<'_, RopyBoard>) -> i
                 .when(board.copy_in_progress, |this| {
                     this.child(Spinner::new().small())
                 })
-                .child(
-                    Button::new("batch-select")
-                        .ghost()
-                        .icon(ExtraIcon::SelectMultiple)
-                        .disabled(board.copy_in_progress)
-                        .accessibility_label(t!("batch_select"))
-                        .tooltip(t!("batch_select"))
-                        .on_click(cx.listener(|board, _, window, cx| board.start_batch(window, cx)))
-                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        }),
-                )
+                .when(GlobalSettings::multi_selection_enabled(cx), |this| {
+                    this.child(batch_select_button(board, cx))
+                })
                 .child(pin_button(board, cx))
                 .child(
                     Button::new("help-button")

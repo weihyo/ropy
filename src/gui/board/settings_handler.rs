@@ -8,7 +8,10 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-use super::{ContentFilter, RopyBoard, search::content_filter_cycle, settings_editor};
+use super::{
+    ContentFilter, RopyBoard, actions::shortcuts::refresh_history_bindings,
+    search::content_filter_cycle, settings_editor,
+};
 use crate::{
     config::{CaptureFormat, ConfirmMode, Settings, language_id::Language},
     gui::settings::GlobalSettings,
@@ -160,6 +163,31 @@ impl RopyBoard {
         }
 
         self.set_confirm_mode(confirm_mode, window);
+        Self::notify_settings_success(window, cx, t!("settings_save_success"));
+        cx.notify();
+    }
+
+    pub(crate) fn save_multi_selection_enabled(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if enabled == GlobalSettings::multi_selection_enabled(cx) {
+            return;
+        }
+
+        if let Err(message) = Self::persist_settings_update(cx, |settings| {
+            settings.multi_selection.enabled = enabled;
+        }) {
+            Self::notify_settings_save_failed(window, cx, &message);
+            return;
+        }
+
+        if !enabled && self.batch.take().is_some() {
+            self.invalidate_copy_confirmation();
+        }
+        refresh_history_bindings(cx);
         Self::notify_settings_success(window, cx, t!("settings_save_success"));
         cx.notify();
     }
