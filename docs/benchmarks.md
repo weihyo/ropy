@@ -4,27 +4,27 @@ Use this guide to collect and compare local performance evidence from the reposi
 
 The v1 suite is informational: it records size, three core storage operations, and isolated hidden-desktop RSS. It does not block PRs or releases.
 
-For in-memory matching, use `make bench-search`. For paged reads and refreshes, run the [headless history workload](search-performance.md#分页工作负载). The independent [search benchmark and implementation](search-performance.md) defines its fixtures, correctness contracts, measurement boundaries and before/after procedure; it does not change the storage/RSS v1 suite.
+For in-memory matching, use `mise run bench:search`. For paged reads and refreshes, run the [headless history workload](search-performance.md#分页工作负载). The independent [search benchmark and implementation](search-performance.md) defines its fixtures, correctness contracts, measurement boundaries and before/after procedure; it does not change the storage/RSS v1 suite.
 
 ## Run on the reference Mac
 
 Use Python 3.11+, the pinned Rust toolchain, and an unlocked macOS desktop. Keep the machine, power mode, OS and background workload consistent. Run one benchmark at a time, after compilation and other heavy work have stopped.
 
 ```sh
-make bench
-make bench-compare
+mise run bench
+mise run bench:compare
 ```
 
 Outputs go to `target/bench/<version>/`: `result.json`, `report.md`, and `criterion/` with raw timing samples and statistical estimates. Existing output directories are refused so a second run cannot overwrite the baseline. For a repeat or a candidate with the same version:
 
 ```sh
-make bench BENCH_ARGS='--output /tmp/ropy-bench-repeat'
-make bench-compare BASELINE=/path/to/previous/result.json CURRENT=/tmp/ropy-bench-repeat/result.json
+mise run bench --output /tmp/ropy-bench-repeat
+mise run bench:compare --baseline /path/to/previous/result.json --current /tmp/ropy-bench-repeat/result.json
 ```
 
-`make bench` uses Cargo directly with `--locked`, builds the release application, and runs the core bench profile (which inherits release optimization settings). It takes the executable path from Cargo's compiler-artifact JSON rather than assuming `target/release/ropy`, so configured target directories and build targets do not select a stale binary. The first build may take several minutes. The RSS phase waits for readiness, settles for 10 seconds, then samples the launched PID every second for 30 samples. It never attaches to a user's running instance. Process failure or invalid readiness fails the run; it is not reported as a low memory measurement.
+`mise run bench` uses Cargo directly with `--locked`, builds the release application, and runs the core bench profile (which inherits release optimization settings). It takes the executable path from Cargo's compiler-artifact JSON rather than assuming `target/release/ropy`, so configured target directories and build targets do not select a stale binary. The first build may take several minutes. The RSS phase waits for readiness, settles for 10 seconds, then samples the launched PID every second for 30 samples. It never attaches to a user's running instance. Process failure or invalid readiness fails the run; it is not reported as a low memory measurement.
 
-Use `BENCH_ARGS='--skip-memory'` for core/size collection without a desktop or on Linux/Windows. The omitted memory metric is not a zero. Full desktop RSS collection currently supports macOS only. No CPU or startup latency is measured.
+Use `--skip-memory` for core/size collection without a desktop or on Linux/Windows. The omitted memory metric is not a zero. Full desktop RSS collection currently supports macOS only. No CPU or startup latency is measured.
 
 ### Build target and Cargo configuration provenance
 
@@ -53,7 +53,7 @@ The report compares compatible schema/suite/fixture versions and identical recor
 The normal run records release executable bytes and SHA-256. Optionally include a matching downloaded release package:
 
 ```sh
-make bench BENCH_ARGS='--package /path/to/ropy-aarch64-apple-darwin.tar.xz'
+mise run bench --package /path/to/ropy-aarch64-apple-darwin.tar.xz
 ```
 
 The package must be from the same version, platform, architecture and build you are evaluating; it is measured as supplied, not rebuilt by the runner. Keep archive format consistent across comparisons. `result.json` records its name and hash for auditability.
@@ -65,18 +65,18 @@ The existing global release-artifact workflow automatically generates `bench-siz
 Run the suite on a clean implementation commit, then record the result:
 
 ```sh
-make bench
-make bench-compare
-make bench-record
+mise run bench
+mise run bench:compare
+mise run bench:record
 ```
 
-For an existing or differently located run, use `make bench-record CURRENT=/path/to/result.json`. Recording does not rerun the benchmark or relabel its commit. It requires a clean measured commit and the three sibling `criterion/<scenario>/new/sample.json` files. RSS samples are already in `result.json`.
+For an existing or differently located run, use `mise run bench:record --current /path/to/result.json`. Recording does not rerun the benchmark or relabel its commit. It requires a clean measured commit and the three sibling `criterion/<scenario>/new/sample.json` files. RSS samples are already in `result.json`.
 
 `bench-record` creates a JSON and Markdown pair under `docs/benchmarks/`. The JSON preserves the measured commit, version, environment, hashes, statistics, RSS samples and raw Criterion iteration/time samples. File names include version, OS, architecture, commit and a content digest so different machines/runs do not overwrite each other. Re-recording identical results fails without modifying them.
 
 Commit both files to the same PR as the implementation. Put the generated report's metric table and links to the two files in the PR description. After pushing, results are available on GitHub; after merging, they remain in the main branch. The measurement commit normally precedes the commit adding its report; this is intentional and avoids claiming the benchmark measured an untested commit. Do not relabel an old measurement as a new release or edit measured numbers.
 
-Both `make bench` reports and `make bench-compare` automatically select the most recent earlier clean result from `docs/benchmarks/` with the same environment and schema/suite/fixture versions, excluding the current measured commit. No match means a clearly labeled starting point, not a zero-percent improvement. Use `BASELINE=/path/to/result.json` to select a baseline explicitly; incompatible results still display `not comparable`. Refresh the repository before comparing if you need recently merged baselines.
+Both `mise run bench` reports and `mise run bench:compare` automatically select the most recent earlier clean result from `docs/benchmarks/` with the same environment and schema/suite/fixture versions, excluding the current measured commit. No match means a clearly labeled starting point, not a zero-percent improvement. Use `--baseline /path/to/result.json` to select a baseline explicitly; incompatible results still display `not comparable`. Refresh the repository before comparing if you need recently merged baselines.
 
 The first tracked baseline is [0.5.7 on macOS arm64](benchmarks/0.5.7-Darwin-arm64-0845036d448e-408f9764.md), measured at commit `0845036` on the reference Mac. It establishes a starting point; it is not a measurement of the published 0.5.7 tag. No download package was supplied for that run. Published package sizes remain attached to releases as `bench-sizes.json` by the existing artifact workflow.
 

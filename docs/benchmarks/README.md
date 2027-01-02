@@ -9,4 +9,4 @@ These records describe specific measured commits and environments, not the curre
 | [2026-11-08 release-size decision](release-size-2026-11-08/README.md) | Linux experiments informing the explicit XZ9 policy for the custom macOS update archive; not a measured macOS package saving |
 | [Frozen build-size CSV](../data/build_sizes.csv) | Historical archive with insufficient environment metadata for v1 comparisons; no longer updated |
 
-Keep generated Markdown/JSON pairs together and do not relabel old measurements. `make bench-record` owns generated storage/RSS reports; preserve raw samples and measured revisions. New runs need distinct output directories and the collection conditions specified by the corresponding guide.
+Keep generated Markdown/JSON pairs together and do not relabel old measurements. `mise run bench:record` owns generated storage/RSS reports; preserve raw samples and measured revisions. New runs need distinct output directories and the collection conditions specified by the corresponding guide.

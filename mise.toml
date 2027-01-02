@@ -1,0 +1,160 @@
+# rustup owns the channel and components pinned in rust-toolchain.toml.
+# Split CARGO into words to support wrappers such as "rtk cargo". Bash -f
+# disables filename expansion, including for the arguments supplied by a wrapper.
+[tasks.setup]
+shell = "bash -eu -c"
+run = '''
+rustup show active-toolchain
+if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux ]]; then
+  sudo apt-get update
+  sudo apt-get install -y --no-remove -- dbus pkg-config libfontconfig-dev libxkbcommon-x11-dev xauth xvfb
+fi
+'''
+
+[tasks."setup:dev"]
+description = "Install local development tools and Git hooks"
+run = "bash scripts/init.sh"
+
+[tasks.build]
+shell = "bash -ef -c"
+run = '${CARGO:-cargo} build --locked'
+
+[tasks.dev]
+shell = "bash -ef -c"
+run = '${CARGO:-cargo} run --locked'
+
+[tasks.clean]
+shell = "bash -ef -c"
+run = '${CARGO:-cargo} clean'
+
+[tasks.fmt]
+shell = "bash -ef -c"
+run = '${CARGO:-cargo} fmt --all'
+
+[tasks."fmt:check"]
+shell = "bash -ef -c"
+run = '${CARGO:-cargo} fmt --all --check'
+
+[tasks."check:workspace"]
+shell = "bash -ef -c"
+run = '${CARGO:-cargo} check --locked --workspace --all-targets --all-features'
+
+[tasks."check:light"]
+description = "Check formatting, resources, docs and scripts before compiling"
+run = [
+  { task = "fmt:check" },
+  "python3 scripts/check/check_i18n.py",
+  "python3 scripts/check/check_themes.py",
+  "python3 scripts/check/check_markdown.py",
+  "python3 scripts/check/check_agent_skills.py",
+  "python3 -m unittest discover -s scripts/tests",
+]
+
+[tasks."check:core"]
+run = "python3 scripts/check/check_core_dependencies.py"
+
+[tasks."test:core"]
+description = "Check core dependency boundaries and test without desktop libraries"
+shell = "bash -ef -c"
+run = [
+  { task = "check:core" },
+  '${CARGO:-cargo} test --locked -p ropy-core --all-features',
+]
+
+[tasks.lint]
+# Enabling Demo and Driver can hide unused code in the default build.
+shell = "bash -ef -c"
+run = [
+  '${CARGO:-cargo} clippy --locked --workspace --all-targets -- -D warnings',
+  '${CARGO:-cargo} clippy --locked --workspace --all-targets --all-features -- -D warnings',
+]
+
+[tasks.doc]
+shell = "bash -ef -c"
+env.RUSTDOCFLAGS = "-D warnings"
+run = '${CARGO:-cargo} doc --locked --workspace --no-deps'
+
+[tasks.check]
+run = [{ task = "fmt:check" }, { task = "lint" }, { task = "doc" }]
+
+[tasks."test:workspace"]
+shell = "bash -ef -c"
+run = '${CARGO:-cargo} test --locked --workspace --all-features'
+
+[tasks."test:clipboard"]
+description = "Exercise clipkit transfers on private X11 displays"
+run = "bash scripts/bench/clipboard/run.sh clipkit"
+
+[tasks."test:tray"]
+description = "Run the Linux tray lifecycle regression on a private session bus"
+shell = "bash -ef -c"
+run = '''
+if ! command -v dbus-run-session >/dev/null; then
+  echo "Linux precheck requires dbus-run-session. Install your distribution's D-Bus tools." >&2
+  exit 1
+fi
+dbus-run-session -- ${CARGO:-cargo} test --locked -p ropy test_tray_without_gtk_initializes_refreshes_and_drops -- --ignored
+'''
+
+[tasks."test:png"]
+shell = "bash -ef -c"
+run = '${CARGO:-cargo} test --locked -p ropy --all-features test_write_image_submits_valid_cached_png_larger_than_read_budget -- --ignored'
+
+[tasks."test:linux"]
+run = [
+  { task = "test:clipboard" },
+  { task = "test:workspace" },
+  { task = "test:tray" },
+  { task = "test:png" },
+]
+
+[tasks."test:cross"]
+alias = ["test:macos", "test:windows"]
+shell = "bash -ef -c"
+run = [
+  '${CARGO:-cargo} build --locked --workspace --all-targets --all-features',
+  { task = "test:workspace" },
+]
+
+[tasks.test]
+description = "Run the desktop test suite for the current platform"
+run = [{ task = 'test:{{ get_env(name="RUNNER_OS", default=os()) | lower }}' }]
+
+[tasks.verify]
+run = [{ task = "check" }, { task = "test" }]
+
+[tasks.precheck]
+description = "Run local pre-commit checks. Pass --check to leave files unchanged"
+run = "bash scripts/precheck.sh"
+
+[tasks.bench]
+run = "python3 scripts/bench.py run"
+
+[tasks."bench:compare"]
+run = "python3 scripts/bench.py compare"
+
+[tasks."bench:record"]
+run = "python3 scripts/bench.py record"
+
+[tasks."bench:search"]
+shell = "bash -ef -c"
+run = '${CARGO:-cargo} bench --locked -p ropy-core --bench search -- --noplot'
+
+[tasks."release:plan"]
+run = "python -B scripts/release.py plan --mode mise"
+
+[tasks."build:release"]
+shell = "bash -ef -c"
+run = '''
+if [[ -n "${RELEASE_TARGET:-}" ]]; then
+  python -B scripts/release.py build
+else
+  ${CARGO:-cargo} build --locked --release
+fi
+'''
+
+[tasks."release:package"]
+run = "python -B scripts/release.py package-staged"
+
+[tasks."release:verify"]
+run = "python -B scripts/release.py verify"

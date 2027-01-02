@@ -35,35 +35,27 @@ if [[ -z "${CARGO:-}" ]] && command -v rtk &>/dev/null; then
 	export CARGO="rtk cargo"
 fi
 
+task=(mise run --no-global --force)
 if [[ "$PHASE" == clippy ]]; then
-	exec ./scripts/ci.sh lint
+	exec "${task[@]}" lint
 fi
 
 if [[ "$PHASE" != rust ]]; then
-	if [[ $CHECK_ONLY -eq 1 ]]; then
-		./scripts/ci.sh fmt
-	else
-		read -r -a cargo_cmd <<<"${CARGO:-cargo}"
-		"${cargo_cmd[@]}" fmt --all
+	if [[ $CHECK_ONLY -eq 0 ]]; then
+		"${task[@]}" fmt
 		if command -v shfmt &>/dev/null; then
 			shfmt -w scripts
 		fi
 	fi
-
-	# Fail on inexpensive checks before compiling any application code.
-	python3 scripts/check/check_i18n.py
-	python3 scripts/check/check_themes.py
-	python3 scripts/check/check_markdown.py
-	python3 scripts/check/check_agent_skills.py
-	python3 -m unittest discover -s scripts/tests
+	"${task[@]}" check:light
 fi
 
 if [[ "$PHASE" != light ]]; then
-	python3 scripts/check/check_core_dependencies.py
-	./scripts/ci.sh lint
-	./scripts/ci.sh test-workspace
+	"${task[@]}" check:core
+	"${task[@]}" lint
+	"${task[@]}" test:workspace
 	if [[ "$(uname -s)" == Linux ]]; then
-		./scripts/ci.sh test-tray
+		"${task[@]}" test:tray
 	fi
-	./scripts/ci.sh doc
+	"${task[@]}" doc
 fi

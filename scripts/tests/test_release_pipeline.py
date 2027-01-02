@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import lzma
+import os
 from pathlib import Path
 import re
 import shutil
@@ -522,6 +523,96 @@ class ReleasePipelineTests(unittest.TestCase):
                 encoding="utf-8",
             )
         return staged_root
+
+    def test_mise_release_plan_requires_the_checked_out_version_and_revision(self):
+        repo = self.write_repo_fixture()
+        revision = init_git_repo(repo)
+        plan = self.work / "plan.json"
+        args = self.mod.parse_args([
+            "plan", "--mode", "mise", "--repo-root", str(repo),
+            "--cargo-toml", str(repo / "Cargo.toml"),
+        ])
+        env = {"RELEASE_PLAN": str(plan), "RELEASE_VERSION": "0.8.1-rc.1", "RELEASE_REVISION": revision}
+        with patch.dict(os.environ, env):
+            self.mod.cmd_plan(args)
+            self.assertEqual(json.loads(plan.read_bytes()), [
+                {"runner": target.runner, "target": target.triple} for target in self.config.targets
+            ])
+            for key in ("RELEASE_VERSION", "RELEASE_REVISION"):
+                with patch.dict(os.environ, {key: "wrong"}), self.assertRaises(ValueError):
+                    self.mod.cmd_plan(args)
+
+    def test_mise_build_and_package_use_the_same_binary_once(self):
+        repo = self.write_repo_fixture()
+        revision = init_git_repo(repo)
+        triple = "x86_64-unknown-linux-gnu"
+        binary = self.work / "cargo-reported"
+        binary.write_bytes(synthetic_binary(triple))
+        stage = self.work / "stage"
+        stage.mkdir()
+        env = {"RELEASE_TARGET": triple, "RELEASE_DIR": str(stage),
+               "RELEASE_VERSION": "0.8.1-rc.1", "RELEASE_REVISION": revision}
+        with (
+            patch.dict(os.environ, env),
+            patch.object(self.mod, "prepare_builder"),
+            patch.object(self.mod, "build_release_binary", return_value=binary) as build,
+            patch.object(self.mod, "inspect_dynamic_linkage", return_value=""),
+            patch.object(self.mod, "verify_packed_relative_relocations"),
+        ):
+            def run(command):
+                self.mod.cmd_target_task(self.mod.parse_args([command, "--repo-root", str(repo)]))
+
+            run("build")
+            run("package-staged")
+            run("verify")
+            build.assert_called_once()
+            self.assertEqual(build.call_args.kwargs["rustflags"], self.config.target_by_triple(triple).rustflags)
+            next(stage.glob("*.tar.xz")).write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "integrity"):
+                run("verify")
+            binary.write_bytes(b"changed after build")
+            with self.assertRaisesRegex(ValueError, "binary"):
+                run("package-staged")
+
+    def test_mise_assembly_checks_the_workflow_manifest_before_copying(self):
+        repo = self.write_repo_fixture()
+        revision = init_git_repo(repo)
+        staged = self._stage_all_targets(repo, revision, dir_prefix="")
+        files = [
+            {"path": path.relative_to(staged).as_posix(), "sha256": self.mod.sha256_file(path)}
+            for target in self.config.targets for path in sorted((staged / target.triple).iterdir())
+        ]
+        manifest = staged / "manifest.json"
+        manifest.write_text(json.dumps({
+            "revision": revision, "version": "0.8.1-rc.1", "artifacts": files,
+        }), encoding="utf-8")
+        digest = self.mod.sha256_file(manifest)
+
+        def assemble(checksum):
+            return self.mod.assemble_release(
+                self.config, staged, self.work / "output", version="0.8.1-rc.1",
+                tag="v0.8.1-rc.1", repository="weihyo/ropy", revision=revision,
+                prerelease=True, changelog_path=repo / "CHANGELOG.md", repo_root=repo,
+                manifest_sha256=checksum,
+            )
+
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            assemble("0" * 64)
+        extra = staged / ".unexpected"
+        extra.touch()
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            assemble(digest)
+        extra.unlink()
+        asset = staged / files[0]["path"]
+        original = asset.read_bytes()
+        asset.unlink()
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            assemble(digest)
+        asset.write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            assemble(digest)
+        asset.write_bytes(original)
+        self.assertEqual(len(assemble(digest)["assets"]), 16)
 
     def test_assemble_builds_complete_16_assets_and_rejects_tampering(self):
         repo = self.write_repo_fixture(version="0.8.1-rc.1")
@@ -1060,6 +1151,13 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: false", release_yml)
         # Only publish job may hold contents: write.
         self.assertEqual(release_yml.count("contents: write"), 1)
+        self.assertIn("github.event_name == 'push' && github.ref_type == 'tag'", release_yml)
+        self.assertIn("github.event_name == 'pull_request' && needs.plan.outputs.rehearsal", release_yml)
+        for job in ("reverify-ci", "publish"):
+            block = release_yml.split(f"  {job}:\n", 1)[1].split("    permissions:", 1)[0]
+            self.assertIn("if: *publishing", block)
+        self.assertIn("artifact-ids: ${{ needs.build.outputs.artifact-id }}", release_yml)
+        self.assertIn('--manifest-sha256 "$MANIFEST_SHA256"', release_yml)
         # `jobs.plan` must not override check context name so branch protection keeps matching `plan`.
         plan_block = release_yml.split("  plan:\n", 1)[1].split("  verify-ci:\n", 1)[0]
         self.assertNotRegex(plan_block, r"(?m)^ {4}name[ \t]*:", "jobs.plan must keep literal check context `plan`")

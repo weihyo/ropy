@@ -20,79 +20,75 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  scope:
-    uses: weihyo/workflows/.github/workflows/ci-scope.yml@v2
-
   light-check:
     name: Lightweight checks (fmt + resources + scripts)
-    needs: scope
-    runs-on: ${{ needs.scope.outputs.linux-runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
-
-      - name: Install pinned toolchain and components
-        run: rustup show active-toolchain
-
-      - name: Run lightweight precheck
-        run: ./scripts/precheck.sh --check --light
+      - &install
+        uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
+        env: &isolated
+          MISE_CONFIG_DIR: ${{ runner.temp }}/mise-config
+        with:
+          version: "2027.1.0"
+          add_shims_to_path: false
+          cache: false
+      - name: Run lightweight checks
+        env: *isolated
+        run: mise run --no-global --force check:light
 
   core:
     name: Core (no desktop dependencies)
-    needs: [scope, light-check]
-    runs-on: ${{ needs.scope.outputs.linux-runner }}
+    needs: light-check
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install pinned toolchain
-        run: rustup show active-toolchain
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Verify library dependency boundaries
-        run: python3 scripts/check/check_core_dependencies.py
-
-      - name: Test core without desktop system libraries
-        run: cargo test --locked -p ropy-core --all-features
+      - *checkout
+      - *install
+      - uses: actions/cache/restore@v6
+        id: cache
+        with: &core-cache
+          path: target
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'mise.toml') }}
+      - name: Check dependencies and test core without desktop system libraries
+        env: *isolated
+        run: mise run --no-global --force test:core
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with: *core-cache
 
   desktop:
-    needs: [scope, light-check]
-    # Follow compatible v2 updates only for this read-only call without secrets.
-    uses: weihyo/workflows/.github/workflows/rust-ci.yml@v2
+    needs: light-check
+    uses: weihyo/workflows/.github/workflows/mise-ci.yml@42ee23ea3e40347f641574c345c0bb3fb3b40fd6
     with:
+      platforms: '["linux","macos","windows"]'
+      setup: true
       lint-actions: true
-      plan: ${{ needs.scope.outputs.plan }}
-      linux-runner: ${{ needs.scope.outputs.linux-runner }}
-      cross-os: ${{ needs.scope.outputs.cross-os }}
-      linux-apt-packages: dbus pkg-config libfontconfig-dev libxkbcommon-x11-dev xauth xvfb
       timeout-minutes: 45
+      cache-paths: |
+        target
+        scripts/bench/clipboard/target
+      cache-inputs: |
+        Cargo.lock
+        rust-toolchain.toml
+        scripts/bench/clipboard/Cargo.lock
 
   gate:
-    # Report a failure even when an upstream job was skipped.
     name: CI
-    needs: [scope, light-check, core, desktop]
+    needs: [light-check, core, desktop]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Require a valid plan and all checks to pass
+      - name: Require the lightweight checks, core and all planned desktop jobs
         shell: bash
         env:
-          PLAN: ${{ needs.scope.outputs.plan }}
-          REASON: ${{ needs.scope.outputs.reason }}
-          SCOPE_RESULT: ${{ needs.scope.result }}
           LIGHT_RESULT: ${{ needs.light-check.result }}
           CORE_RESULT: ${{ needs.core.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
         run: |
-          set -euo pipefail
-          [[ "$PLAN" == full || ( ( "$GITHUB_EVENT_NAME" == pull_request || ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ) ) && "$PLAN" == fast ) ]]
-          [[ "$SCOPE_RESULT" == success && "$LIGHT_RESULT" == success && "$CORE_RESULT" == success && "$DESKTOP_RESULT" == success ]]
-          echo "Passed $PLAN plan ($REASON)." >> "$GITHUB_STEP_SUMMARY"
+          [[ "$LIGHT_RESULT" == success && "$CORE_RESULT" == success && "$DESKTOP_RESULT" == success ]]
