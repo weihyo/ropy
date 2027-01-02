@@ -15,6 +15,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 
@@ -25,7 +26,9 @@ def load_script_module(name: str, relative_path: str):
     spec = importlib.util.spec_from_file_location(name, ROOT / relative_path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Dataclasses resolve postponed annotations through the module registry.
+    with patch.dict(sys.modules, {name: module}):
+        spec.loader.exec_module(module)
     return module
 
 

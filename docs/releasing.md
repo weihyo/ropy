@@ -14,12 +14,17 @@ After changing `release-targets.toml`, `scripts/release.py` or release workflows
 python3 scripts/release.py plan --mode pr
 ```
 
-The PR release workflow runs `plan` (keeping the literal check context `plan` for branch protection) and validates the target table, root and macOS bundle version sync, and expected filenames without publishing. Tag pushes run the full pipeline:
+Every PR runs the required `plan` check to validate the target table, root and macOS bundle versions, and expected filenames. Changes to release configuration, tasks and packaging scripts also rehearse the four builds and 16-asset assembly with read-only permissions. Only tag pushes can publish.
+
+The tagged pipeline runs these steps.
 
 1. `plan` requires the tag to match `v` followed by the root `ropy` package version (including any prerelease suffix), dereferences `refs/tags/<tag>^{commit}` to `github.sha`, and verifies the matching `CHANGELOG.md` section is non-empty. `verify-ci` then runs `weihyo/workflows/.github/workflows/release-verify.yml@v2` to verify full 3-OS CI coverage for the exact Git tree before starting native builds.
-2. The shared read-only `.github/workflows/build-release-artifacts.yml` workflow builds `ropy` once per target with `--locked --release` (applying per-target `rustflags` from `release-targets.toml`, including `-C target-feature=+crt-static` on Windows MSVC so `ropy.exe` does not depend on `VCRUNTIME140.dll`), resolves the executable from Cargo's JSON build output, checks its binary architecture header, static MSVC CRT linkage and dynamic linkage, packs and verifies the standalone archive and `.sha256` sidecar, and stages each target separately with a target manifest. On macOS, it passes that exact prebuilt executable to `scripts/build_macos_dmg.sh --binary-path` (avoiding cargo-bundle's internal unlocked build and eliminating duplicate compilation), builds the DMG and complete `ropy-<target>-app.tar.xz` payload plus its `.sha256` sidecar, verifies matching executable digests across all three macOS outputs, and runs `hdiutil verify`.
-3. `assemble` downloads each target into its own staging directory, verifies revisions, file inventories, archive layouts and recomputed hashes, creates `source.tar.gz` (via `git archive` from the resolved commit) and its sidecar, writes `sha256.sum` (covering the four standalone archives and `source.tar.gz`), generates per-release `latest.json` (with explicit `draft` and `prerelease` flags) from the matching changelog section, and records release package sizes in `bench-sizes.json`. Any missing, extra or tampered file fails assembly.
-4. `reverify-ci` runs `release-verify.yml@v2` again right before publication. `publish` is the only job granted `contents: write` and never runs packaged binaries; it inspects existing releases via paginated REST API, creates a draft with `gh release create --verify-tag --target <sha> --draft` (or resumes a single matching draft by numeric `release_id`), uploads missing verified assets, confirms all 16 remote asset names, sizes, `uploaded` states and SHA-256 digests, and publishes by `release_id`.
+2. The pinned read-only `mise-release.yml` workflow calls `mise run release:plan` to select runners from `release-targets.toml`. Each runner executes three project tasks in sequence.
+   - `build:release` builds `ropy` once with `--locked --release` and the target's Rust flags. It records the executable from Cargo's JSON output and its digest. Windows MSVC uses `-C target-feature=+crt-static` so `ropy.exe` can run without `VCRUNTIME140.dll`.
+   - `release:package` checks that the executable is unchanged, validates its architecture and linkage, then stages a verified standalone archive and its `.sha256` sidecar. On macOS, `scripts/build_macos_dmg.sh --binary-path` reuses that executable for the DMG and the complete `ropy-<target>-app.tar.xz` bundle. The task verifies matching executable digests across all three outputs and runs `hdiutil verify`.
+   - `release:verify` checks the target manifest, revision, file inventory, sizes and digests before upload.
+3. `assemble` downloads the bundle by immutable artifact ID and checks the shared manifest digest, version, revision and complete file inventory. It verifies each target again and rejects missing, extra or modified files. It adds `source.tar.gz` from `git archive` at the resolved revision, the source checksum, `sha256.sum` for the four archives and source, `latest.json` with release notes and draft and prerelease flags, and `bench-sizes.json`.
+4. `reverify-ci` repeats the CI check immediately before publication. Only `publish` receives `contents: write`. It inspects existing releases via the paginated REST API and either creates a draft with `gh release create --verify-tag --target <sha> --draft` or resumes a single matching draft by numeric `release_id`. It uploads missing files without running packaged binaries. Before publishing by ID it checks all 16 remote asset names, sizes, `uploaded` states and SHA-256 digests.
 
 For an interrupted upload before publication, use **Re-run failed jobs** so `publish` reuses the completed build artifacts with matching digests and uploads only missing files. Re-running all jobs produces new non-reproducible digests and intentionally stops on mismatch against a partial draft; confirm the draft was never published, delete it manually, and run a clean build.
 
@@ -31,7 +36,7 @@ Run packaging regression tests without compiling or publishing:
 python3 -m unittest discover -s scripts/tests -v
 ```
 
-These tests cover architecture verification, archive layout and compression checks, staging cleanup, failure propagation, assembly, mocked draft publish/resume refusals, and the updater manifest contract. They replace cargo-bundle, hdiutil and `gh` with fixtures; an actual macOS package build and isolated desktop acceptance are still needed to validate distributed packages. `scripts/precheck.sh` also runs these tests.
+These tests cover architecture verification, archive layout and compression checks, staging cleanup, failure propagation, assembly, mocked draft publish/resume refusals, and the updater manifest contract. They replace cargo-bundle, hdiutil and `gh` with fixtures; an actual macOS package build and isolated desktop acceptance are still needed to validate distributed packages. `mise run precheck` also runs these tests.
 
 ## Update behavior and recovery
 
@@ -53,7 +58,7 @@ Old Ropy clients still use the binary-only archive contract. The first release c
 
 ## Updater verification
 
-`cargo test --test update_handoff` runs the real updater helper against isolated fixture processes. It checks that the parent is still usable before handoff, that replacement waits for process exit, and that a failed startup restores and launches the old executable. The fixture is compiled with the host `rustc` and these tests run on macOS, Windows and Linux without accessing clipboard history. Unit tests cover scheduling, selection, download bounds, staging and rollback; GUI integration tests cover retry and managed-installation controls. The full `scripts/precheck.sh` gate includes these tests.
+`cargo test --test update_handoff` runs the real updater helper against isolated fixture processes. It checks that the parent is still usable before handoff, that replacement waits for process exit, and that a failed startup restores and launches the old executable. The fixture is compiled with the host `rustc` and these tests run on macOS, Windows and Linux without accessing clipboard history. Unit tests cover scheduling, selection, download bounds, staging and rollback; GUI integration tests cover retry and managed-installation controls. The full `mise run precheck` gate includes these tests.
 
 Before publishing, smoke-test packaged upgrades on each platform, including a read-only installation, a failed download, a successful restart and a failing new executable. The process fixtures do not replace signed/notarized macOS bundle validation or testing an actual Windows installation under antivirus.
 
@@ -126,7 +131,7 @@ Prepare the version and changelog on a branch and merge them through a PR before
 
 ```sh
 python3 scripts/release.py prepare --version <version>
-./scripts/precheck.sh
+mise run precheck
 python3 scripts/release.py plan --mode pr
 ```
 

@@ -14,29 +14,29 @@ A behavior change needs a test that fails without it. Doc tests and a clean Clip
 
 ## Precheck and CI
 
-Choose the gate by what the change contains. Code, checks, templates, configuration and assets need `./scripts/precheck.sh`; Markdown and agent instructions alone use `./scripts/precheck.sh --check --light`. The local light check does not select the hosted CI plan. Every PR must pass the required checks before merge.
+Choose the gate by what the change contains. Code, checks, templates, configuration and assets need `mise run precheck`; Markdown and agent instructions alone use `mise run precheck --check --light`. The local light check does not select the hosted CI plan. Every PR must pass the required checks before merge.
 
-The full gate formats locally, checks resources, Markdown links and script tests, then checks core dependency boundaries, runs Clippy, all-feature tests whose default targets cover unit, integration and doc tests, and documentation checks across the workspace. Clippy covers the compiler checks, so a separate `cargo check` is unnecessary. Criterion benchmark binaries are type-checked by Clippy but not executed by the gate; `make bench-search` runs them.
+The full gate formats locally, checks resources, Markdown links and script tests, then checks core dependency boundaries, runs Clippy, all-feature tests whose default targets cover unit, integration and doc tests, and documentation checks across the workspace. Clippy covers the compiler checks, so a separate `cargo check` is unnecessary. Criterion benchmark binaries are type-checked by Clippy but not executed by the gate; `mise run bench:search` runs them.
 
 Use these [precheck](../scripts/precheck.sh) commands to check locally without modifying files:
 
-- `./scripts/precheck.sh --check --light` verifies Rust formatting, i18n, themes, Markdown links and anchors, the vendored GPUI Kit skill snapshots and script tests before compilation.
-- `./scripts/precheck.sh --check --rust` runs core dependency-boundary checks (`check_core_dependencies.py`), Clippy, tests, the isolated Linux tray regression and documentation checks.
-- `./scripts/precheck.sh --check --clippy` or `make clippy` runs only Clippy. It checks every workspace target with default features first, then with all features. Both runs deny warnings. Enabling Demo and Driver can hide unused code in the default build.
-- `./scripts/precheck.sh --check` runs both local phases. It does not run every platform-specific CI check.
+- `mise run precheck --check --light` verifies Rust formatting, i18n, themes, Markdown links and anchors, the vendored GPUI Kit skill snapshots and script tests before compilation.
+- `mise run precheck --check --rust` runs core dependency-boundary checks (`check_core_dependencies.py`), Clippy, tests, the isolated Linux tray regression and documentation checks.
+- `mise run precheck --check --clippy` or `mise run lint` runs only Clippy. It checks every workspace target with default features first, then with all features. Both runs deny warnings. Enabling Demo and Driver can hide unused code in the default build.
+- `mise run precheck --check` runs both local phases. It does not run every platform-specific CI check.
 
 ### Reproduce a CI job
 
-[Ropy CI](../.github/workflows/ci.yml) classifies the PR in parallel with `light-check`, which runs `./scripts/precheck.sh --check --light`. This calls [`scripts/ci.sh`](../scripts/ci.sh) for formatting, so a missing script fails before the shared workflow can fall back to generic Cargo defaults. After the light check passes, `core` and `desktop` can run in parallel. The desktop build also waits for classification.
+[Ropy CI](../.github/workflows/ci.yml) starts with `mise run check:light`. Once it succeeds, the independent core and desktop jobs can run in parallel.
 
-- `core` runs `python3 scripts/check/check_core_dependencies.py` and `cargo test --locked -p ropy-core --all-features` on Linux without installing desktop libraries.
-- `desktop` calls `weihyo/workflows/.github/workflows/rust-ci.yml@v2`. It always runs Actions lint and the Linux stages (`fmt`, `lint`, `doc` and `test`) first. When `plan` is `full` and Linux succeeds, Stage 2 runs `lint` and `test` on the centralized macOS and Windows runners.
+- `mise run test:core` checks the dependency boundaries and runs the core suite on Linux without installing desktop libraries.
+- The desktop job calls the pinned `mise-ci.yml` workflow. It classifies the change, lints the workflows and runs `mise run setup`, `mise run check` and `mise run test` on Linux. A full plan repeats those tasks on macOS and Windows after Linux succeeds. To run both desktop stages locally, use `mise run verify` with the [platform dependencies](development.md#prerequisites).
 
-Non-platform PRs matching `ci-scope@v2`'s built-in allowlist (and lockfile-free pushes to `main`) use the Linux-only `fast` plan. Code PRs, lockfile updates on `main`, manual dispatches and weekly schedules use `full`. Release tags verify full 3-OS coverage for the exact Git tree via `release-verify.yml@v2`.
+Eligible non-platform PRs and pushes to `main` without changes to mise inputs, either Cargo lockfile or the Rust toolchain use the Linux-only `fast` plan. Code PRs, changes to these inputs, manual runs and weekly schedules use `full`.
 
-To reproduce the desktop test stage, run `./scripts/ci.sh test` on the affected OS. On macOS and Windows it builds all targets with all features before running the workspace suite. On Linux it first checks [clipkit transfers on private X11 displays](#native-clipboard-tests), then runs the workspace suite, the [private D-Bus tray test](#linux-tray-backend) and the [large cached-PNG test](#native-clipboard-tests). This stage requires the [platform dependencies](development.md#prerequisites). Use `make test` for the workspace suite alone.
+On Linux, `test` runs [private X11 transfers](#native-clipboard-tests) with `test:clipboard`, the workspace suite, the [private D-Bus tray regression](#linux-tray-backend) with `test:tray` and the [large cached-PNG test](#native-clipboard-tests) with `test:png`. On macOS and Windows, it builds all targets with all features before the workspace suite. Use `mise run test:workspace` for that suite alone.
 
-Ropy's [required aggregate check](releasing.md#main-branch-protection) requires a valid plan and successful classification, `light-check`, `core` and all scheduled desktop jobs. A failed, skipped or cancelled dependency blocks it. These checks do not replace packaged GUI tests.
+The [required CI check](releasing.md#main-branch-protection) requires successful light, core and desktop jobs, including every planned platform. Release tags require full three-platform coverage for the exact Git tree via `release-verify.yml@v2`. See [release acceptance](release-acceptance.md) for packaged GUI validation.
 
 ## Packaged desktop test builds
 
@@ -68,7 +68,7 @@ The lightweight gate includes `scripts/tests/test_architecture.py`. It rejects p
 
 ## Workspace commands
 
-Makefile check, test, Clippy and documentation targets explicitly select the whole workspace; formatting targets use `--all`. Build and run targets keep the desktop application as their default member.
+The `check:workspace`, `test:workspace`, `lint` and `doc` tasks select the whole workspace. Formatting uses `--all`. The `build` and `dev` tasks select the desktop application by default.
 
 Image capture tests exercise abandoned staging, failed database commits, partial file installation and preservation of existing same-hash payloads. GPUI context tests cover history paging, search, selection, background refresh, storage limit changes and clearing history with a request pending. [Window tests](../src/gui/board/ui_tests/history/window.rs) check the 500-summary limit, reverse reads, retries, stale results and repeated captures. [Refresh tests](../src/gui/board/ui_tests/history/refresh.rs) cover navigation during reads, viewport boundaries, sparse queries, offscreen selections and backward reads after continuation errors. Run the [paging workloads](search-performance.md#分页工作负载) separately to measure candidate reads, latency and process memory.
 
@@ -80,7 +80,7 @@ On a [disposable desktop](release-acceptance.md), run the [native Driver fixture
 - `python3 scripts/check/check_core_dependencies.py`: check both library boundaries and the desktop graph, including platform-specific and test dependencies.
 - `python3 scripts/check/check_markdown.py`: verify relative links and heading anchors in repository Markdown, skipping the vendored GPUI Kit snapshots.
 - `python3 scripts/check/check_agent_skills.py`: verify both vendored snapshot digests against `.agents/official-snapshots.json`, and that the adapter records the manifest commit, the declared `gpui-kit` version and the locked `gpui` version.
-- `make fmt-check`: check formatting across the workspace.
+- `mise run fmt:check`: check formatting across the workspace.
 
 The precheck uses explicit `--workspace` selection because the default member is still the root desktop application.
 
@@ -96,7 +96,7 @@ To compare native X11 transfers, run `bash scripts/bench/clipboard/run.sh` on Li
 
 ## Release benchmarks
 
-See [Release benchmark baseline](benchmarks.md) for `make bench`, version comparison, measurement boundaries and release artifact size reports.
+See [Release benchmark baseline](benchmarks.md) for `mise run bench`, version comparison, measurement boundaries and release artifact size reports.
 
 ## Native X11 popup focus regression
 
@@ -134,7 +134,7 @@ The Rust compiler, rustfmt and Clippy share the stable version and components de
 rustup show active-toolchain
 ```
 
-Makefile and precheck Rust validation commands use `--locked`. Dependency changes must include the reviewed `Cargo.lock` update. Upgrade the shared toolchain deliberately in `rust-toolchain.toml`, then run `make fmt` and the full precheck.
+Rust validation tasks use `--locked`. Dependency changes must include the reviewed `Cargo.lock` update. Upgrade the shared toolchain deliberately in `rust-toolchain.toml`, then run `mise run fmt` and the full precheck.
 
 Formatting uses stable rustfmt defaults; imports stay sorted within each explicit group. The formatter does not regroup standard-library, external and local imports, and it does not merge crate-level `use` statements.
 

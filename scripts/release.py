@@ -1500,6 +1500,84 @@ def build_release_manifest(
     }
 
 
+def verify_target_files(
+    config: ReleaseConfig, target: TargetSpec, stage: Path, revision: str
+) -> str:
+    """Validate one target before upload and again after download."""
+    manifest_name = f"{TARGET_MANIFEST_PREFIX}{target.triple}.json"
+    manifest_path = stage / manifest_name
+    if not manifest_path.is_file():
+        raise ValueError(f"Missing target manifest: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("target") != target.triple:
+        raise ValueError(
+            f"Target manifest mismatch in {manifest_path}: {manifest.get('target')!r}"
+        )
+    if manifest.get("revision") != revision:
+        raise ValueError(
+            f"Target {target.triple} revision mismatch: "
+            f"expected {revision}, got {manifest.get('revision')!r}"
+        )
+    binary_sha = manifest.get("binary_sha256")
+    if not isinstance(binary_sha, str) or not SHA256_HEX_RE.fullmatch(binary_sha):
+        raise ValueError(f"Invalid binary_sha256 in {manifest_path}")
+
+    expected_files = set(target.output_files(config.package_name))
+    actual_entries = {
+        entry.name
+        for entry in stage.iterdir()
+        if not entry.name.startswith(".") and entry.name != manifest_name
+    }
+    if actual_entries != expected_files:
+        raise ValueError(
+            f"Unexpected or missing staged files for {target.triple}: "
+            f"expected {sorted(expected_files)}, found {sorted(actual_entries)}"
+        )
+
+    recorded_files = manifest.get("files")
+    if not isinstance(recorded_files, dict) or set(recorded_files.keys()) != expected_files:
+        raise ValueError(f"Target manifest file map mismatch in {manifest_path}")
+
+    for name in sorted(expected_files):
+        src = stage / name
+        if not src.is_file() or src.stat().st_size == 0:
+            raise ValueError(f"Missing or empty staged file: {src}")
+        meta = recorded_files[name]
+        actual_size = src.stat().st_size
+        actual_sha = sha256_file(src)
+        if meta.get("size") != actual_size or meta.get("sha256") != actual_sha:
+            raise ValueError(
+                f"Staged file {name} failed integrity check against {manifest_name}"
+            )
+    return binary_sha
+
+
+def verify_workflow_bundle(
+    config: ReleaseConfig, directory: Path, version: str, revision: str, checksum: str
+) -> None:
+    """Bind the downloaded bundle to the exact shared-workflow output."""
+    manifest = directory / "manifest.json"
+    if manifest.is_symlink() or {path.name for path in directory.iterdir()} != {
+        "manifest.json", *config.target_triples
+    }:
+        raise ValueError("Unexpected workflow manifest or target set")
+    data = manifest.read_bytes()
+    if hashlib.sha256(data).hexdigest() != checksum:
+        raise ValueError("Workflow manifest digest mismatch")
+    # The shared collector preserves plan order, then sorts relative paths per target.
+    files = []
+    for target in config.targets:
+        stage = directory / target.triple
+        if stage.is_symlink():
+            raise ValueError(f"Unexpected staged target link: {stage}")
+        for path in sorted(stage.iterdir()):
+            if path.is_symlink() or not path.is_file() or path.name.startswith("."):
+                raise ValueError(f"Unexpected staged file: {path}")
+            files.append({"path": path.relative_to(directory).as_posix(), "sha256": sha256_file(path)})
+    if json.loads(data) != {"revision": revision, "version": version, "artifacts": files}:
+        raise ValueError("Workflow manifest does not match the version, revision or target files")
+
+
 def assemble_release(
     config: ReleaseConfig,
     targets_dir: Path,
@@ -1515,10 +1593,13 @@ def assemble_release(
     repo_root: Path = REPO_ROOT,
     metadata_output: Path | None = None,
     notes_output: Path | None = None,
+    manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Verify separately staged target outputs and assemble all configured release assets."""
     if not targets_dir.is_dir():
         raise ValueError(f"Staged targets directory not found: {targets_dir}")
+    if manifest_sha256 is not None:
+        verify_workflow_bundle(config, targets_dir, version, revision, manifest_sha256)
     if output_dir.exists() and any(output_dir.iterdir()):
         raise ValueError(f"Assembly output directory must be empty: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1529,7 +1610,9 @@ def assemble_release(
         entry.name for entry in targets_dir.iterdir() if entry.is_dir() and not entry.name.startswith(".")
     }
     extra_top_files = [
-        entry.name for entry in targets_dir.iterdir() if not entry.is_dir() and not entry.name.startswith(".")
+        entry.name for entry in targets_dir.iterdir()
+        if not entry.is_dir() and not entry.name.startswith(".")
+        and not (manifest_sha256 is not None and entry.name == "manifest.json")
     ]
     if extra_top_files:
         raise ValueError(f"Unexpected top-level files in {targets_dir}: {sorted(extra_top_files)}")
@@ -1542,51 +1625,9 @@ def assemble_release(
     copied_names: set[str] = set()
     for target in config.targets:
         stage = targets_dir / f"{dir_prefix}{target.triple}"
-        manifest_name = f"{TARGET_MANIFEST_PREFIX}{target.triple}.json"
-        manifest_path = stage / manifest_name
-        if not manifest_path.is_file():
-            raise ValueError(f"Missing target manifest: {manifest_path}")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("target") != target.triple:
-            raise ValueError(
-                f"Target manifest mismatch in {manifest_path}: {manifest.get('target')!r}"
-            )
-        if manifest.get("revision") != revision:
-            raise ValueError(
-                f"Target {target.triple} revision mismatch: "
-                f"expected {revision}, got {manifest.get('revision')!r}"
-            )
-        binary_sha = manifest.get("binary_sha256")
-        if not isinstance(binary_sha, str) or not SHA256_HEX_RE.fullmatch(binary_sha):
-            raise ValueError(f"Invalid binary_sha256 in {manifest_path}")
-
-        expected_files = set(target.output_files(config.package_name))
-        actual_entries = {
-            entry.name
-            for entry in stage.iterdir()
-            if not entry.name.startswith(".") and entry.name != manifest_name
-        }
-        if actual_entries != expected_files:
-            raise ValueError(
-                f"Unexpected or missing staged files for {target.triple}: "
-                f"expected {sorted(expected_files)}, found {sorted(actual_entries)}"
-            )
-
-        recorded_files = manifest.get("files")
-        if not isinstance(recorded_files, dict) or set(recorded_files.keys()) != expected_files:
-            raise ValueError(f"Target manifest file map mismatch in {manifest_path}")
-
-        for name in sorted(expected_files):
+        binary_sha = verify_target_files(config, target, stage, revision)
+        for name in target.output_files(config.package_name):
             src = stage / name
-            if not src.is_file() or src.stat().st_size == 0:
-                raise ValueError(f"Missing or empty staged file: {src}")
-            meta = recorded_files[name]
-            actual_size = src.stat().st_size
-            actual_sha = sha256_file(src)
-            if meta.get("size") != actual_size or meta.get("sha256") != actual_sha:
-                raise ValueError(
-                    f"Staged file {name} failed integrity check against {manifest_name}"
-                )
             if name in copied_names:
                 raise ValueError(f"Duplicate artifact filename across targets: {name}")
             copied_names.add(name)
@@ -1982,6 +2023,60 @@ def publish_release(
     return release_id
 
 
+def check_release_context(repo: Path, version: str) -> str:
+    revision = git_rev_parse("HEAD", cwd=repo)
+    if revision != os.environ["RELEASE_REVISION"] or version != os.environ["RELEASE_VERSION"]:
+        raise ValueError("Release version or revision does not match this checkout")
+    return revision
+
+
+def prepare_builder(config: ReleaseConfig, target: TargetSpec) -> None:
+    """Provision the native hosted runner, never a contributor's machine."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    subprocess.run(["rustup", "show", "active-toolchain"], check=True)
+    subprocess.run(["rustup", "target", "add", target.triple], check=True)
+    if target.os_family == "linux":
+        subprocess.run(["sudo", "apt-get", "update"], check=True)
+        subprocess.run(["sudo", "apt-get", "install", "-y", "--no-remove", "--", *config.apt_packages], check=True)
+    if target.macos_bundle:
+        if not shutil.which("xz"):
+            subprocess.run(["brew", "install", "xz"], check=True)
+        subprocess.run(["cargo", "install", "cargo-bundle", "--version", "0.12.0", "--locked"], check=True)
+
+
+def cmd_target_task(args: argparse.Namespace) -> int:
+    """Pass Cargo's reported executable between the three isolated mise invocations."""
+    repo = args.repo_root.resolve()
+    config = load_release_config(repo / "release-targets.toml")
+    manifest = read_package_manifest(repo / "Cargo.toml", expected_name=config.package_name)
+    revision = check_release_context(repo, manifest.version)
+    target = config.target_by_triple(os.environ["RELEASE_TARGET"])
+    stage = Path(os.environ["RELEASE_DIR"])
+    record = repo / "target" / "release-build" / f"{target.triple}.json"
+    if args.command == "build":
+        record.unlink(missing_ok=True)
+        prepare_builder(config, target)
+        binary = build_release_binary(
+            target.triple, package_name=config.package_name, rustflags=target.rustflags, cwd=repo
+        )
+        atomic_write_text(record, json.dumps({
+            "revision": revision, "binary": str(binary), "sha256": sha256_file(binary),
+        }))
+    elif args.command == "package-staged":
+        built = json.loads(record.read_bytes())
+        binary = Path(built["binary"])
+        if built["revision"] != revision or built["sha256"] != sha256_file(binary):
+            raise ValueError("Release binary changed after the build")
+        package_target(
+            config, target.triple, stage, repo_root=repo,
+            expected_revision=revision, prebuilt_binary=binary,
+        )
+    elif args.command == "verify":
+        verify_target_files(config, target, stage, revision)
+    return 0
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
     config = load_release_config(args.targets_config)
     repo_root = args.repo_root.resolve()
@@ -1996,6 +2091,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "prerelease": "true" if manifest.semver.prerelease else "false",
     }
 
+    if args.mode == "mise":
+        check_release_context(repo_root, manifest.version)
+        targets = [{"runner": target.runner, "target": target.triple} for target in config.targets]
+        atomic_write_text(Path(os.environ["RELEASE_PLAN"]), json.dumps(targets))
+        return 0
     if args.mode == "pr":
         matrix = config.build_matrix()
         plan_payload = {
@@ -2152,6 +2252,7 @@ def cmd_assemble(args: argparse.Namespace) -> int:
         repo_root=args.repo_root.resolve(),
         metadata_output=args.metadata_output,
         notes_output=args.notes_output,
+        manifest_sha256=args.manifest_sha256,
     )
     print(
         f"Assembled {len(metadata['assets'])} release assets for {metadata['tag']} "
@@ -2184,7 +2285,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     plan_parser = subparsers.add_parser("plan", help="Validate config and emit build matrix")
-    plan_parser.add_argument("--mode", choices=("pr", "tag", "desktop-test"), required=True)
+    plan_parser.add_argument("--mode", choices=("pr", "tag", "desktop-test", "mise"), required=True)
     plan_parser.add_argument("--tag")
     plan_parser.add_argument("--expected-sha")
     plan_parser.add_argument("--include-macos-arm64", action="store_true")
@@ -2207,6 +2308,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     prepare_parser.add_argument("--targets-config", type=Path, default=DEFAULT_TARGETS_CONFIG)
     prepare_parser.add_argument("--cargo-toml", type=Path, default=DEFAULT_CARGO_TOML)
     prepare_parser.add_argument("--changelog", type=Path, default=DEFAULT_CHANGELOG)
+
+    for command in ("build", "package-staged", "verify"):
+        task = subparsers.add_parser(command, help=f"Run the {command} task for RELEASE_TARGET")
+        task.add_argument("--repo-root", type=Path, default=REPO_ROOT)
 
     package_parser = subparsers.add_parser(
         "package", help="Build, archive and verify artifacts for one target"
@@ -2231,6 +2336,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     assemble_parser.add_argument("--revision", required=True)
     assemble_parser.add_argument("--prerelease", choices=("true", "false"), required=True)
     assemble_parser.add_argument("--dir-prefix", default="")
+    assemble_parser.add_argument("--manifest-sha256")
     assemble_parser.add_argument("--metadata-output", type=Path)
     assemble_parser.add_argument("--notes-output", type=Path)
     assemble_parser.add_argument("--targets-config", type=Path, default=DEFAULT_TARGETS_CONFIG)
@@ -2261,6 +2367,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return cmd_plan(args)
         if args.command == "prepare":
             return cmd_prepare(args)
+        if args.command in ("build", "package-staged", "verify"):
+            return cmd_target_task(args)
         if args.command == "package":
             return cmd_package(args)
         if args.command == "assemble":

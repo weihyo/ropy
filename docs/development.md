@@ -6,7 +6,7 @@ Use this guide to prepare a source checkout and run local commands. For patch su
 
 - Install Rust with rustup. The stable compiler, rustfmt and Clippy components are pinned in [rust-toolchain.toml](../rust-toolchain.toml); run `rustup show active-toolchain` in the checkout to install them.
 - Install Python 3.11+ for resource checks and script tests.
-- Make targets require GNU Make, Bash and `awk`. On Windows, use a compatible shell such as MSYS2; native Windows builds still require the Windows toolchain.
+- Install [mise](https://mise.jdx.dev/) and Bash (Git Bash on Windows). Review [mise.toml](../mise.toml) before running `mise trust`, then run `mise run setup`. Windows builds also need the native toolchain.
 - Install the native build dependencies for your platform. For Linux, start with `[dependencies.apt]` in [release-targets.toml](../release-targets.toml) (including `libfontconfig-dev` for `fontconfig.pc`). Linux precheck requires `dbus-run-session` (Ubuntu package `dbus`). To reproduce the [Linux desktop CI test stage](testing.md#reproduce-a-ci-job), install `xvfb`, `xauth` and `timeout` (from `coreutils`).
 - macOS bundling and promotional capture require Xcode command-line tools. Windows resource generation requires a Windows host; cross-OS builds with a Windows host or target are rejected.
 
@@ -25,21 +25,24 @@ Ropy starts hidden. Open it with the activation shortcut or tray; Linux also sup
 
 ## Command entry points
 
-Run `make` or `make help` for the available targets. The [Makefile](../Makefile) shares formatting checks, Clippy, workspace tests and rustdoc commands with [the CI script](../scripts/ci.sh).
+Use `mise tasks` to list the [project tasks](../mise.toml). The native Cargo commands also work directly.
 
 | Command | Purpose |
 | --- | --- |
-| `make build` / `make build-release` | Build the default desktop package in debug / release mode |
-| `make run` | Build and launch the debug application |
-| `make check` | Check all workspace targets with all features enabled |
-| `make clippy` | Lint all workspace targets with default features, then with all features. Fail on warnings in either run |
-| `make test` | Run workspace unit, integration and doc tests with all features enabled |
-| `make fmt` / `make fmt-check` | Format or check Rust across the workspace |
-| `make doc` | Generate workspace rustdoc with warnings treated as errors |
-| `make precheck` | Format locally, then run the complete pre-commit gate |
-| `make clean` | Remove Cargo build artifacts |
+| `mise run build` / `mise run build:release` | Build the desktop application in debug or release mode |
+| `mise run dev` | Build and launch the debug application |
+| `mise run check:workspace` | Check all workspace targets with all features enabled |
+| `mise run check` | Check formatting, lint both feature sets and build the API documentation |
+| `mise run lint` | Run Clippy on all targets with default features, then with all features |
+| `mise run test:workspace` | Run workspace unit, integration and doc tests with all features |
+| `mise run test` | Run the desktop CI suite for the host platform |
+| `mise run verify` | Run `check` followed by `test` |
+| `mise run fmt` / `mise run fmt:check` | Format the workspace or report formatting differences |
+| `mise run doc` | Generate rustdoc and fail on warnings |
+| `mise run precheck` | Format locally and run the complete pre-commit checks |
+| `mise run clean` | Remove Cargo build artifacts |
 
-Use `CARGO` to select a Cargo wrapper, for example `make test CARGO="rtk cargo"`. Local precheck uses `rtk cargo` when available unless you set `CARGO`. The root desktop package is the default Cargo member. Use `--workspace` for both members, `-p ropy` for the desktop or `-p ropy-core` for the portable core. See [Architecture](architecture.md).
+Use `CARGO` to select a Cargo wrapper, for example `CARGO="rtk cargo" mise run test:workspace`. Local precheck uses `rtk cargo` when available unless you set `CARGO`. The root desktop package is the default Cargo member. Use `--workspace` for both members, `-p ropy` for the desktop or `-p ropy-core` for the portable core. See [Architecture](architecture.md).
 
 Cargo downloads [clipkit](https://crates.io/crates/clipkit) from crates.io. No sibling checkout is required. When upgrading it, update the [X11 benchmark](../scripts/bench/clipboard/Cargo.toml) pin and both lockfiles so CI tests the same release as Ropy.
 
@@ -50,7 +53,7 @@ For performance commands and measurement boundaries, use [release benchmarks](be
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) before running:
 
 ```sh
-make setup
+mise run setup:dev
 ```
 
 [scripts/init.sh](../scripts/init.sh) installs cargo-binstall, the hk version declared by `min_hk_version` in [hk.pkl](../hk.pkl) and cargo-outdated. `hk.pkl` loads `hk:/Config.pkl` and `hk:/Builtins.pkl` directly from the `hk` binary pinned by `min_hk_version`. The script replaces the existing pre-commit hook; review it before running in a checkout with custom hooks.

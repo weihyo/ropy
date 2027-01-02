@@ -29,10 +29,14 @@ class PrecheckTests(unittest.TestCase):
             os.environ,
             PATH=f"{self.work}:/usr/bin:/bin",
             CARGO="cargo",
+            MISE_TRUSTED_CONFIG_PATHS=str(self.work),
+            MISE_CONFIG_DIR=str(self.work / "config"),
             PRECHECK_TEST_LOG=str(self.log),
             PRECHECK_FAIL_COMMAND="",
         )
         self.env.pop("RUNNER_OS", None)
+        (self.work / "mise").symlink_to(shutil.which("mise"))
+        shutil.copy(ROOT / "mise.toml", self.work)
         for name in ("cargo", "python3", "shfmt", "dbus-run-session"):
             command = self.work / name
             command.write_text('''#!/bin/bash
@@ -52,19 +56,18 @@ fi
         self.scripts = self.work / "scripts"
         bench = self.scripts / "bench/clipboard"
         bench.mkdir(parents=True)
-        for name in ("precheck.sh", "ci.sh"):
-            shutil.copy(ROOT / "scripts" / name, self.scripts / name)
+        shutil.copy(ROOT / "scripts/precheck.sh", self.scripts)
         shutil.copy(self.work / "cargo", bench / "run.sh")
 
-    def test_light_gate_blocks_missing_ci_script_before_default_cargo_fallback(self):
-        (self.scripts / "ci.sh").unlink()
+    def test_light_gate_blocks_missing_mise_tasks_without_cargo_fallback(self):
+        (self.work / "mise.toml").unlink()
         result, commands = self.run_precheck("--check", "--light")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(commands, [])
 
     def test_ci_linux_runs_isolated_checks_and_both_ignored_tests(self):
         self.env["RUNNER_OS"] = "Linux"
-        result, commands = self.run_script("ci.sh", "test")
+        result, commands = self.run_task("test")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(commands, [
             "run.sh clipkit",
@@ -77,7 +80,7 @@ fi
         for platform in ("macOS", "Windows"):
             with self.subTest(platform=platform):
                 self.env["RUNNER_OS"] = platform
-                result, commands = self.run_script("ci.sh", "test")
+                result, commands = self.run_task("test")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(commands, [CROSS_BUILD, WORKSPACE_TEST])
 
@@ -85,9 +88,31 @@ fi
         for platform, failed in (("Linux", "run.sh clipkit"), ("Windows", CROSS_BUILD)):
             with self.subTest(platform=platform):
                 self.env["RUNNER_OS"] = platform
-                result, commands = self.run_script("ci.sh", "test", fail_command=failed)
+                result, commands = self.run_task("test", fail_command=failed)
                 self.assertEqual(result.returncode, 17, result.stderr)
                 self.assertEqual(commands, [failed])
+
+    def test_verify_runs_quality_checks_then_tests_once(self):
+        self.env["RUNNER_OS"] = "Linux"
+        check, checks = self.run_task("check")
+        test, tests = self.run_task("test")
+        verify, commands = self.run_task("verify")
+        for result in (check, test, verify):
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(checks, [FORMAT_COMMAND, *CLIPPY_COMMANDS, "cargo doc --locked --workspace --no-deps"])
+        self.assertEqual(commands, checks + tests)
+        for failed in (CLIPPY_COMMANDS[1], WORKSPACE_TEST, TRAY_TEST):
+            result, partial = self.run_task("verify", fail_command=failed)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(partial, commands[:commands.index(failed) + 1])
+
+    def test_core_uses_only_the_portable_package(self):
+        result, commands = self.run_task("test:core")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands, [
+            "python3 scripts/check/check_core_dependencies.py",
+            "cargo test --locked -p ropy-core --all-features",
+        ])
 
     def test_precheck_linux_tray_failure_blocks_later_checks(self):
         result, commands = self.run_precheck("--check", "--rust", fail_command=TRAY_TEST)
@@ -113,13 +138,13 @@ fi
         self.assertIn("requires dbus-run-session", result.stderr)
 
     def run_precheck(self, *args, fail_command=""):
-        return self.run_script("precheck.sh", *args, fail_command=fail_command)
+        return self.run_task("precheck", *args, fail_command=fail_command)
 
-    def run_script(self, name, *args, fail_command=""):
+    def run_task(self, *args, fail_command=""):
         self.log.unlink(missing_ok=True)
         self.env["PRECHECK_FAIL_COMMAND"] = fail_command
         result = subprocess.run(
-            ["bash", str(self.scripts / name), *args],
+            ["mise", "run", "--no-global", "--force", *args],
             cwd=self.work, env=self.env, capture_output=True, text=True,
         )
         commands = self.log.read_text().splitlines() if self.log.exists() else []

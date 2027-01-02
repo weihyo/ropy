@@ -65,7 +65,7 @@
 
 ## 验证与接受标准
 
-正确性优先于性能：核心单元测试、公共 API 契约测试、桌面筛选/搜索交互测试及完整 `scripts/precheck.sh` 均须通过。纯匹配重构不涉及原生剪贴板和窗口行为，不将无桌面基准解释为跨平台 GUI 验收。
+正确性优先于性能：核心单元测试、公共 API 契约测试、桌面筛选/搜索交互测试及完整 `mise run precheck` 均须通过。纯匹配重构不涉及原生剪贴板和窗口行为，不将无桌面基准解释为跨平台 GUI 验收。
 
 性能以同机中位数和置信区间判断，不对 CI 设置容易受共享运行器噪声影响的时间断言。100 条样本和压力数据都要报告；只有大数据或特制负载加速不能证明默认体验改善。重点检查全词与长文本场景，默认 ASCII、Unicode、文件和筛选路径不能出现未经解释的明显退化。低于微秒量级的绝对差异单独说明。若新搜索器有稳定回退，调整策略或撤回该部分，不用单个最好结果代表全部数据。
 
@@ -86,13 +86,13 @@ Finder 的单次子串查找有线性时间保证，但这里的全词模式可�
 使用仓库固定 Rust 工具链，停止构建和其他高负载工作，在一致的电源模式下单独运行。Criterion 默认输出在 `target/criterion/search_v1/`；基准名称不能跨不同数据或计时定义直接比较。
 
 ```sh
-make bench-search SEARCH_BENCH_ARGS='--save-baseline search-before'
+mise run bench:search --save-baseline search-before
 # 切换到待比较实现，并保留同一份 target/criterion 目录。
-make bench-search SEARCH_BENCH_ARGS='--baseline search-before'
+mise run bench:search --baseline search-before
 # 只复跑一组场景；过滤器仍由 Criterion 处理。
-make bench-search SEARCH_BENCH_ARGS='whole_word --baseline search-before'
+mise run bench:search whole_word --baseline search-before
 cargo test --locked -p ropy-core search
-./scripts/precheck.sh
+mise run precheck
 ```
 
 ## 历史测量摘要
@@ -109,7 +109,7 @@ cargo test --locked -p ropy-core search
 
 普通查询的运行间波动明显：正式全量运行中的默认 Unicode 子串慢约 10.7%，10,000 条区分大小写搜索慢约 91.7%；对同一场景成对复测后，未重现稳定回退，其中区分大小写搜索为 459.701→427.635 μs。报告保留了所有结果，未用复测覆盖较慢样本，也未将未测量的 CPU 频率或后台负载指定为原因。当前可确认的主要收益是全词和长文本匹配，不承诺所有查询都同等加速。
 
-2026-10-20 的完整门禁通过 729 项 Rust 测试与 81 项脚本测试，包含桌面搜索交互覆盖；Clippy 和文档检查通过。核心契约测试覆盖 Unicode 小写、边界、重叠、路径解码、筛选、索引顺序和内容更新。当时依赖 `block` 0.1.6 有未来兼容性警告；更新器临时进程被系统终止后，使用 `TMPDIR=/private/tmp RUST_TEST_THREADS=1 ./scripts/precheck.sh` 完成验证，未跳过测试。环境问题另见[测量报告的解读与复核](benchmarks/search/2026-10-20-macos-arm64.md#解读与复核)。这些是历史记录；后续修改须按[测试指南](testing.md)重新检查，不能沿用该次门禁结果。
+2026-10-20 的完整门禁通过 729 项 Rust 测试与 81 项脚本测试，包含桌面搜索交互覆盖；Clippy 和文档检查通过。核心契约测试覆盖 Unicode 小写、边界、重叠、路径解码、筛选、索引顺序和内容更新。当时依赖 `block` 0.1.6 有未来兼容性警告；更新器临时进程被系统终止后，使用 `TMPDIR=/private/tmp RUST_TEST_THREADS=1 mise run precheck` 完成验证，未跳过测试。环境问题另见[测量报告的解读与复核](benchmarks/search/2026-10-20-macos-arm64.md#解读与复核)。这些是历史记录；后续修改须按[测试指南](testing.md)重新检查，不能沿用该次门禁结果。
 
 ## 分页工作负载
 
